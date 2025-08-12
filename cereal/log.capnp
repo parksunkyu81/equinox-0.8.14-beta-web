@@ -628,6 +628,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   friction @86 :Float32;
   totalBucketPoints @87 :Float32;
 
+
   enum OpenpilotState @0xdbe58b96d2d1ac61 {
     disabled @0;
     preEnabled @1;
