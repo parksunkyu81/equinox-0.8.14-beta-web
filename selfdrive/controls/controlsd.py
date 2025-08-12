@@ -891,6 +891,7 @@ class Controls:
         # 최대 토크 제한
         steering_torque_cmd = max(-max_torque, min(max_torque, steering_torque_cmd))
 
+        print("steering_torque_cmd ==================== ", steering_torque_cmd)
         return steering_torque_cmd
 
     def publish_logs(self, CS, start_time, actuators, lac_log):
@@ -1068,7 +1069,7 @@ class Controls:
         controlsState.friction = self.torque_friction
         controlsState.totalBucketPoints = self.totalBucketPoints
         #controlsState.torqueCmd = self.torque_cmd
-        controlsState.torqueCmd = self.torque_cmd or car.CarControl.ActuatorsTorqueCmd()
+        controlsState.torqueCmd = self.torque_cmd or 0.
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
