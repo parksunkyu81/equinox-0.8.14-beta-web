@@ -240,6 +240,7 @@ class TorqueEstimator:
 
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
         #  self.filtered_points.add_point(float(steer), float(lateral_acc))
+        print("all(active) =========================================", all(active))
         if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
                 abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           cloudlog.info(f"[PSK] Adding point: steer={steer:.3f}, lateral_acc={lateral_acc:.3f}, vego={vego:.3f}")
