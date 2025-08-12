@@ -46,7 +46,7 @@ class LatControlTorque(LatControl):
         }
 
         dat = messaging.new_message('liveTorqueParameters')
-        lt = dat.liveTorqueParameters.add()  # .add()를 사용해야 에러 안 납니다.
+        lt = dat.liveTorqueParameters  # 리스트가 아니면 이렇게 직접 접근
 
         lt.latAccelFactorFiltered = float(latAccelFactor)
         lt.latAccelOffsetFiltered = float(latAccelOffset)
