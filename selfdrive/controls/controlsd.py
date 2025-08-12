@@ -756,6 +756,16 @@ class Controls:
                                                        torque_params.frictionCoefficientFiltered,
                                                        torque_params.totalBucketPoints)
 
+                    dat = messaging.new_message('liveTorqueParameters')
+                    lt = dat.liveTorqueParameters  # 리스트가 아니면 이렇게 직접 접근
+
+                    lt.latAccelFactorFiltered = float(latAccelFactor)
+                    lt.latAccelOffsetFiltered = float(latAccelOffset)
+                    lt.frictionCoefficientFiltered = float(friction)
+                    lt.totalBucketPoints = int(totalBucketPoints)
+
+                    self.pm.send('liveTorqueParameters', dat)
+
             """else:
                 self.torque_latAccelFactor = ntune_torque_get('latAccelFactor')  # LAT_ACCEL_FACTOR
                 self.torque_friction = ntune_torque_get('friction')  # FRICTION

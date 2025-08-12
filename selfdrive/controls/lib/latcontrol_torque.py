@@ -45,16 +45,6 @@ class LatControlTorque(LatControl):
             'totalBucketPoints': totalBucketPoints,
         }
 
-        dat = messaging.new_message('liveTorqueParameters')
-        lt = dat.liveTorqueParameters  # 리스트가 아니면 이렇게 직접 접근
-
-        lt.latAccelFactorFiltered = float(latAccelFactor)
-        lt.latAccelOffsetFiltered = float(latAccelOffset)
-        lt.frictionCoefficientFiltered = float(friction)
-        lt.totalBucketPoints = int(totalBucketPoints)
-
-        self.pm.send('liveTorqueParameters', dat)
-
     def update(self, active, CS, VM, params, last_actuators, steer_limited, desired_curvature, desired_curvature_rate,
                llk):
         pid_log = log.ControlsState.LateralTorqueState.new_message()
