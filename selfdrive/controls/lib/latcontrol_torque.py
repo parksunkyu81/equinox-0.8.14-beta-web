@@ -7,6 +7,7 @@ from selfdrive.controls.lib.pid import PIDController
 from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 from common.params import Params
 from decimal import Decimal
+import cereal.messaging as messaging
 
 # At higher speeds (25+mph) we can assume:
 # Lateral acceleration achieved by a specific car correlates to
@@ -36,12 +37,24 @@ class LatControlTorque(LatControl):
         self.update_live_torque_params(CP.lateralTuning.torque.latAccelFactor, CP.lateralTuning.torque.latAccelOffset,
                                        CP.lateralTuning.torque.friction)
 
-    def update_live_torque_params(self, latAccelFactor, latAccelOffset, friction):
+    def update_live_torque_params(self, latAccelFactor, latAccelOffset, friction, totalBucketPoints=0):
         self.live_torque_params = {
             'latAccelFactor': latAccelFactor,
             'friction': friction,
-            'latAccelOffset': latAccelOffset
+            'latAccelOffset': latAccelOffset,
+            'totalBucketPoints': totalBucketPoints,
         }
+
+        # liveTorqueParameters 메시지 생성 및 전송
+        dat = messaging.new_message('liveTorqueParameters', 1)
+        lt = dat.liveTorqueParameters[0]
+
+        lt.latAccelFactorFiltered = float(latAccelFactor)
+        lt.latAccelOffsetFiltered = float(latAccelOffset)
+        lt.frictionCoefficientFiltered = float(friction)
+        lt.totalBucketPoints = int(totalBucketPoints)
+
+        self.pm.send('liveTorqueParameters', dat)
 
     def update(self, active, CS, VM, params, last_actuators, steer_limited, desired_curvature, desired_curvature_rate,
                llk):
