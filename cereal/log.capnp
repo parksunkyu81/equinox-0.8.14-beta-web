@@ -1710,7 +1710,7 @@ struct LiveParametersData {
   roll @14 :Float32;
 }
 
-struct LiveTorqueParametersData {
+struct LiveTorqueParameters {
   liveValid @0 :Bool;
   latAccelFactorRaw @1 :Float32;
   latAccelOffsetRaw @2 :Float32;
@@ -1909,7 +1909,7 @@ struct Event {
     gpsLocationExternal @48 :GpsLocationData;
     driverState @59 :DriverState;
     liveParameters @61 :LiveParametersData;
-    liveTorqueParameters @92 :LiveTorqueParametersData;
+    liveTorqueParameters @92 :LiveTorqueParameters;
     cameraOdometry @63 :CameraOdometry;
     thumbnail @66: Thumbnail;
     carEvents @68: List(Car.CarEvent);
