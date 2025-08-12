@@ -895,15 +895,12 @@ class Controls:
 
         # 마찰 보상 적용
         steering_torque_cmd = desired_torque - friction_compensation
-        print("steering_torque_cmd ==================== ", steering_torque_cmd)
+        print("steering_torque_cmd 1 ==================== ", steering_torque_cmd)
 
         # 최대 토크 제한
         steering_torque_cmd = max(-max_torque, min(max_torque, steering_torque_cmd))
-        print("steering_torque_cmd >>> ==================== ", steering_torque_cmd)
 
-        if self.torque_cmd is None:
-            steering_torque_cmd = np.float64(0.0)
-        print("steering_torque_cmd ==================== ", steering_torque_cmd)
+        print("steering_torque_cmd 2 ==================== ", steering_torque_cmd)
         return steering_torque_cmd
 
     def publish_logs(self, CS, start_time, actuators, lac_log):
