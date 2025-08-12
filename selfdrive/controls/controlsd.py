@@ -239,7 +239,6 @@ class Controls:
         # 초기 이전 토크 값
         self.steering_torque_prev = 0.0
         self.max_steer_torque = 300
-        self.torque_cmd = 0.
 
         # TODO: no longer necessary, aside from process replay
         self.sm['liveParameters'].valid = True
@@ -1011,7 +1010,7 @@ class Controls:
         lateral_accel = CS.vEgo * yaw_rate - np.sin(roll) * GRAVITY
 
         # 조향 토크 계산
-        self.torque_cmd = self.calculate_steering_torque(
+        torque_cmd = self.calculate_steering_torque(
             lateral_accel,
             self.torque_latAccelFactor,
             self.torque_friction,
@@ -1081,8 +1080,7 @@ class Controls:
         controlsState.latAccelOffset = self.torque_latAccelOffset
         controlsState.friction = self.torque_friction
         controlsState.totalBucketPoints = self.totalBucketPoints
-        #controlsState.torqueCmd = self.torque_cmd
-        controlsState.torqueCmd = self.torque_cmd or np.float64(0.0)
+        controlsState.torqueCmd = torque_cmd
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
