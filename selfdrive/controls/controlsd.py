@@ -878,19 +878,32 @@ class Controls:
         Returns:
           조향 토크 명령 (float)
         """
+
+        print("lateral_acceleration ==================== ", lateral_acceleration)
+        print("latAccelFactor ==================== ", latAccelFactor)
+        print("friction ==================== ", friction)
+        print("steering_torque_prev ==================== ", steering_torque_cmd)
+        print("max_torque ==================== ", steering_torque_cmd)
+
         # 횡가속도 비례 기본 토크
         desired_torque = latAccelFactor * lateral_acceleration
+        print("desired_torque ==================== ", desired_torque)
 
         # 이전 토크 방향 기준 마찰 보상 (+/-)
         sign_prev = 1 if steering_torque_prev >= 0 else -1
         friction_compensation = friction * sign_prev
+        print("friction_compensation ==================== ", friction_compensation)
 
         # 마찰 보상 적용
         steering_torque_cmd = desired_torque - friction_compensation
+        print("steering_torque_cmd ==================== ", steering_torque_cmd)
 
         # 최대 토크 제한
         steering_torque_cmd = max(-max_torque, min(max_torque, steering_torque_cmd))
+        print("steering_torque_cmd >>> ==================== ", steering_torque_cmd)
 
+        if self.torque_cmd is None:
+            steering_torque_cmd = 0.0
         print("steering_torque_cmd ==================== ", steering_torque_cmd)
         return steering_torque_cmd
 
@@ -1069,7 +1082,7 @@ class Controls:
         controlsState.friction = self.torque_friction
         controlsState.totalBucketPoints = self.totalBucketPoints
         #controlsState.torqueCmd = self.torque_cmd
-        controlsState.torqueCmd = self.torque_cmd or 0.
+        controlsState.torqueCmd = self.torque_cmd
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
