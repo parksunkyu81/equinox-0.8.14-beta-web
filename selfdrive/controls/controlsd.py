@@ -903,7 +903,7 @@ class Controls:
         print("steering_torque_cmd >>> ==================== ", steering_torque_cmd)
 
         if self.torque_cmd is None:
-            steering_torque_cmd = 0.0
+            steering_torque_cmd = np.float64(0.0)
         print("steering_torque_cmd ==================== ", steering_torque_cmd)
         return steering_torque_cmd
 
@@ -1082,7 +1082,7 @@ class Controls:
         controlsState.friction = self.torque_friction
         controlsState.totalBucketPoints = self.totalBucketPoints
         #controlsState.torqueCmd = self.torque_cmd
-        controlsState.torqueCmd = self.torque_cmd or 0.0
+        controlsState.torqueCmd = self.torque_cmd or np.float64(0.0)
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
