@@ -468,12 +468,11 @@ class TorqueEstimator:
         cur = self.filtered_params['latAccelFactor'].x
         self.filtered_params['latAccelFactor'].x = (1 - MANUAL_IMMEDIATE_ALPHA) * cur + MANUAL_IMMEDIATE_ALPHA * float(lat_target)
         self.manual_override_active = True
-        ltp.manualOverrideApplied = True
       except Exception:
-        ltp.manualOverrideApplied = False
+        # keep manual_override_active as False if something fails
+        self.manual_override_active = False
     else:
       self.manual_override_active = False
-      ltp.manualOverrideApplied = False
 
     # final value for publishing
     final_lat = float(self.filtered_params['latAccelFactor'].x) if self.manual_override_active else lat_filtered * boost
