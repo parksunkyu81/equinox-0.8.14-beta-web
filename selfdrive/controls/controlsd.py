@@ -123,8 +123,7 @@ class Controls:
 
 
         # read params
-        #self.is_live_torque = params.get_bool('IsLiveTorque')
-        self.is_live_torque = True
+        self.is_live_torque = params.get_bool('IsLiveTorque')
         self.is_metric = params.get_bool("IsMetric")
         self.is_ldw_enabled = params.get_bool("IsLdwEnabled")
         openpilot_enabled_toggle = params.get_bool("OpenpilotEnabledToggle")
@@ -231,18 +230,14 @@ class Controls:
 
         self.limited_lead = False
 
+        # TODO: no longer necessary, aside from process replay
+        self.sm['liveParameters'].valid = True
+
         # Live torque
         self.torque_latAccelFactor = 0.
         self.torque_latAccelOffset = 0.
         self.torque_friction = 0.
         self.totalBucketPoints = 0.
-        # 초기 이전 토크 값
-        self.steering_torque_prev = 0.0
-        self.max_steer_torque = 300
-        self.torque_cmd = 0.
-
-        # TODO: no longer necessary, aside from process replay
-        self.sm['liveParameters'].valid = True
 
         self.startup_event = get_startup_event(car_recognized, controller_available, len(self.CP.carFw) > 0)
 
@@ -755,7 +750,6 @@ class Controls:
                                                        torque_params.latAccelOffsetFiltered,
                                                        torque_params.frictionCoefficientFiltered)
 
-
             else:
                 self.torque_latAccelFactor = ntune_torque_get('latAccelFactor')  # LAT_ACCEL_FACTOR
                 self.torque_friction = ntune_torque_get('friction')  # FRICTION
@@ -863,36 +857,6 @@ class Controls:
             if b.type.raw in self.button_timers:
                 self.button_timers[b.type.raw] = 1 if b.pressed else 0
 
-    def calculate_steering_torque(self, lateral_acceleration: float, latAccelFactor: float, friction: float,
-                                  steering_torque_prev: float, max_torque: float = 300) -> float:
-        """
-        횡가속도 기반 조향 토크 계산 함수
-
-        Args:
-          lateral_acceleration: 차량 횡가속도 (m/s²)
-          latAccelFactor: 횡가속도에 대한 조향 민감도
-          friction: 조향 마찰 계수
-          steering_torque_prev: 이전 프레임 조향 토크 (방향 판단용)
-          max_torque: 최대 조향 토크 제한
-
-        Returns:
-          조향 토크 명령 (float)
-        """
-        # 횡가속도 비례 기본 토크
-        desired_torque = latAccelFactor * lateral_acceleration
-
-        # 이전 토크 방향 기준 마찰 보상 (+/-)
-        sign_prev = 1 if steering_torque_prev >= 0 else -1
-        friction_compensation = friction * sign_prev
-
-        # 마찰 보상 적용
-        steering_torque_cmd = desired_torque - friction_compensation
-
-        # 최대 토크 제한
-        steering_torque_cmd = max(-max_torque, min(max_torque, steering_torque_cmd))
-
-        return steering_torque_cmd
-
     def publish_logs(self, CS, start_time, actuators, lac_log):
         """Send actuators and hud commands to the car, send controlsstate and MPC logging"""
 
@@ -982,28 +946,6 @@ class Controls:
         # NDA Add.. (PSK)
         road_limit_speed, left_dist, max_speed_log = self.cal_max_speed(self.sm.frame, CS.vEgo, self.sm, CS)
 
-        # 조향 토크 계산 (PSK) =========================== #
-        # liveLocationKalman 메시지에서 yaw rate와 roll 가져오기
-        kalman = self.sm['liveLocationKalman']
-        yaw_rate = kalman.angularVelocityCalibrated.value[2]  # Z축 각속도 (rad/s)
-        roll = kalman.orientationNED.value[0]  # 롤 (rad)
-
-        # 중력 가속도 상수
-        GRAVITY = 9.81
-
-        # 횡가속도 계산
-        lateral_accel = CS.vEgo * yaw_rate - np.sin(roll) * GRAVITY
-
-        # 조향 토크 계산
-        self.torque_cmd = self.calculate_steering_torque(
-            lateral_accel,
-            self.torque_latAccelFactor,
-            self.torque_friction,
-            self.steering_torque_prev,
-            self.max_steer_torque
-        )
-        # ============================================= #
-
         # controlsState
         dat = messaging.new_message('controlsState')
         dat.valid = CS.canValid
@@ -1061,11 +1003,10 @@ class Controls:
         controlsState.sccCurvatureFactor = ntune_scc_get('sccCurvatureFactor')
 
         # Live Torque
-        #controlsState.latAccelFactor = self.torque_latAccelFactor
-        #controlsState.latAccelOffset = self.torque_latAccelOffset
-        #controlsState.friction = self.torque_friction
-        #controlsState.totalBucketPoints = self.totalBucketPoints
-        controlsState.torqueCmd = self.torque_cmd
+        controlsState.latAccelFactor = self.torque_latAccelFactor
+        controlsState.latAccelOffset = self.torque_latAccelOffset
+        controlsState.friction = self.torque_friction
+        controlsState.totalBucketPoints = self.totalBucketPoints
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))

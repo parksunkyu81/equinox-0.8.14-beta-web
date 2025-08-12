@@ -524,7 +524,7 @@ void NvgWindow::drawHud(QPainter &p) {
                       device_State.getMemoryUsagePercent(),
   */
   QString infoText;
-  infoText.sprintf("%s TS(%.2f/%.2f) LTP(%.2f/%.2f/%.0f) TCO(%.2f) AO(%.2f/%.2f) SR(%.2f) SAD(%.2f)",
+  /*infoText.sprintf("%s TS(%.2f/%.2f) LTP(%.2f/%.2f/%.0f) TCO(%.2f) AO(%.2f/%.2f) SR(%.2f) SAD(%.2f)",
                       s->lat_control.c_str(),
                       torque_state.getLatAccelFactor(),
                       torque_state.getFriction(),
@@ -536,20 +536,19 @@ void NvgWindow::drawHud(QPainter &p) {
                       live_params.getAngleOffsetAverageDeg(),
                       controls_state.getSteerRatio(),
                       controls_state.getSteerActuatorDelay()
-                      );
-
-  /*infoText.sprintf("(FACT:%.2f,FRI:%.2f,PT:%.0f) TCO(%.2f) SR(%.2f) SAD(%.2f) CURVE(%.2f) MIN_TR(%.1f) DF_MOD(%.1f)",
+                      );*/
+  infoText.sprintf("(FACT:%.2f,FRI:%.2f,PT:%.0f) TCO(%.2f) SR(%.2f) SAD(%.2f) CURVE(%.2f) MIN_TR(%.1f) DF_MOD(%.1f)",
                       controls_state.getLatAccelFactor(),
                       //controls_state.getLatAccelOffset(),
                       controls_state.getFriction(),
-                      controls_state.get(),
+                      controls_state.getTotalBucketPoints(),
                       controls_state.getTotalCameraOffset(),
                       controls_state.getSteerRatio(),
                       controls_state.getSteerActuatorDelay(),
                       controls_state.getSccCurvatureFactor(),
                       controls_state.getMinTR(),
                       controls_state.getGlobalDfMod()
-                      );*/
+                      );
 
 
   // info
@@ -678,28 +677,6 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
             QColor(0, 0, 0, (255 * bg_alpha)), img_alpha);
     p.setOpacity(1.0);
   }
-
-  // 5. torque command
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
-  float torque_command = controls_state.getTorqueCmd();
-  p.setPen(Qt::NoPen);
-  p.setBrush(blackColor(200));
-  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
-
-  str.sprintf("%s", "Torque");
-  str2.sprintf("%.2f", torque_command);
-
-  configFont(p, "Open Sans", textSize, "Bold");
-  //textColor = QColor(255, 255, 255, 200);  white
-  textColor = QColor(120, 255, 120, 200);   // green
-
-
-  configFont(p, "Open Sans", 38, "Bold");
-  drawText(p, x, y2-20, str, 200);
-
-  configFont(p, "Open Sans", textSize, "Bold");
-  drawTextWithColor(p, x, y2+50, str2, textColor);
-  p.setOpacity(1.0);
 
 
   // ================================================================================================================ //
