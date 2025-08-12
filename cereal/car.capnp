@@ -682,19 +682,6 @@ struct CarParams {
     gateway @1;    # Integration at vehicle's CAN gateway
   }
 
-  # ****** car control message with timestamp *******
-  struct CarControl_t {
-    # mono-time (e.g. ns) for this message — follow your project's timestamp convention
-    monoTime @0 :UInt64;
-
-    # the actual CarControl payload
-    carControl @1 :CarControl;
-
-    # optional: mark message as valid
-    valid @2 :Bool;
-  }
-
-
   enableCameraDEPRECATED @4 :Bool;
   isPandaBlackDEPRECATED @39 :Bool;
   hasStockCameraDEPRECATED @57 :Bool;
