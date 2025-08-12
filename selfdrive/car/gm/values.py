@@ -6,7 +6,7 @@ from common.conversions import Conversions as CV
 
 
 SLOW_ON_CURVES = 1  # 슬로우 커브 사용 유무 (0,1)
-MIN_CURVE_SPEED = 50. * CV.KPH_TO_MS  # 커브 속도 설정, DEF 45 km
+MIN_CURVE_SPEED = 45. * CV.KPH_TO_MS  # 커브 속도 설정, DEF 45 km
 
 # m/s 속도로 1초당 1미터 -> 3초면 3미터를 이동
 # 2 m/s^2는 가속도 1초당 2m/s 속도 증가 -> 1초면 2미터 이동 -> <1초면 4미터 이동>
