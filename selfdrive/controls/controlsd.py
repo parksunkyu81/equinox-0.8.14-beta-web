@@ -759,10 +759,10 @@ class Controls:
                     dat = messaging.new_message('liveTorqueParameters')
                     lt = dat.liveTorqueParameters  # 리스트가 아니면 이렇게 직접 접근
 
-                    lt.latAccelFactorFiltered = float(latAccelFactor)
-                    lt.latAccelOffsetFiltered = float(latAccelOffset)
-                    lt.frictionCoefficientFiltered = float(friction)
-                    lt.totalBucketPoints = int(totalBucketPoints)
+                    lt.latAccelFactorFiltered = float(self.torque_latAccelFactor)
+                    lt.latAccelOffsetFiltered = float(self.torque_latAccelOffset)
+                    lt.frictionCoefficientFiltered = float(self.torque_friction)
+                    lt.totalBucketPoints = int(self.totalBucketPoints)
 
                     self.pm.send('liveTorqueParameters', dat)
 
