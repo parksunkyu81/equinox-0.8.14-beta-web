@@ -524,14 +524,11 @@ void NvgWindow::drawHud(QPainter &p) {
                       device_State.getMemoryUsagePercent(),
   */
   QString infoText;
-  infoText.sprintf("%s TS(%.2f/%.2f/cmd:%.2f) LTP(%.2f/%.2f/%.0f) TCO(%.2f) AO(%.2f/%.2f) SR(%.2f) SAD(%.2f)",
+  infoText.sprintf("Live %s (AccelFactor:%.2f/Friction:%.2f/BucketPoint:%.2f) TCO(%.2f) AO(%.2f/%.2f) SR(%.2f) SAD(%.2f)",
                       s->lat_control.c_str(),
                       controls_state.getLatAccelFactor(),
                       controls_state.getFriction(),
-                      controls_state.getTorqueCmd(),
-                      live_torque_params.getLatAccelFactorFiltered(),
-                      live_torque_params.getFrictionCoefficientFiltered(),
-                      live_torque_params.getTotalBucketPoints(),
+                      controls_state.getTotalBucketPoints(),
                       controls_state.getTotalCameraOffset(),
                       live_params.getAngleOffsetDeg(),
                       live_params.getAngleOffsetAverageDeg(),
@@ -554,7 +551,7 @@ void NvgWindow::drawHud(QPainter &p) {
 
 
   // info
-  configFont(p, "Open Sans", 37, "Regular");
+  configFont(p, "Open Sans", 39, "Regular");
   p.setPen(QColor(120, 255, 120, 200));
   p.drawText(rect().left() + 20, rect().height() - 15, infoText);
 

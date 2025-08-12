@@ -1114,13 +1114,14 @@ class Controls:
         self.pm.send('controlsState', dat)
 
         # live Torque
-        live_torque = messaging.new_message('liveTorqueParameters')
-        lt = live_torque.liveTorqueParameters  # 리스트가 아니면 이렇게 직접 접근
-        lt.latAccelFactorFiltered = float(self.torque_latAccelFactor)
-        lt.latAccelOffsetFiltered = float(self.torque_latAccelOffset)
-        lt.frictionCoefficientFiltered = float(self.torque_friction)
-        lt.totalBucketPoints = int(self.totalBucketPoints)
-        self.pm.send('liveTorqueParameters', live_torque)
+        #live_torque = messaging.new_message('liveTorqueParameters')
+        #lt = live_torque.liveTorqueParameters  # 리스트가 아니면 이렇게 직접 접근
+        #lt.latAccelFactorFiltered = float(self.torque_latAccelFactor)
+        #lt.latAccelOffsetFiltered = float(self.torque_latAccelOffset)
+        #lt.frictionCoefficientFiltered = float(self.torque_friction)
+        #lt.totalBucketPoints = int(self.totalBucketPoints)
+        #self.pm.send('liveTorqueParameters', live_torque)
+
 
         # carState
         car_events = self.events.to_msg()
