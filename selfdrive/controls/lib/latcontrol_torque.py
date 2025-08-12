@@ -45,9 +45,8 @@ class LatControlTorque(LatControl):
             'totalBucketPoints': totalBucketPoints,
         }
 
-        # liveTorqueParameters 메시지 생성 및 전송
-        dat = messaging.new_message('liveTorqueParameters', 1)
-        lt = dat.liveTorqueParameters[0]
+        dat = messaging.new_message('liveTorqueParameters')
+        lt = dat.liveTorqueParameters.add()  # .add()를 사용해야 에러 안 납니다.
 
         lt.latAccelFactorFiltered = float(latAccelFactor)
         lt.latAccelOffsetFiltered = float(latAccelOffset)
