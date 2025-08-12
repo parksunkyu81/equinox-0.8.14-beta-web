@@ -526,9 +526,9 @@ void NvgWindow::drawHud(QPainter &p) {
   QString infoText;
   infoText.sprintf("%s TS(%.2f/%.2f/cmd:%.2f) LTP(%.2f/%.2f/%.0f) TCO(%.2f) AO(%.2f/%.2f) SR(%.2f) SAD(%.2f)",
                       s->lat_control.c_str(),
-                      torque_state.getLatAccelFactor(),
-                      torque_state.getFriction(),
-                      torque_state.getTorqueCmd(),
+                      controls_state.getLatAccelFactor(),
+                      controls_state.getFriction(),
+                      controls_state.getTorqueCmd(),
                       live_torque_params.getLatAccelFactorRaw(),
                       live_torque_params.getFrictionCoefficientRaw(),
                       live_torque_params.getTotalBucketPoints(),
