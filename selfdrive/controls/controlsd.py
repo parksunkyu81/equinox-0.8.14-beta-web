@@ -862,8 +862,8 @@ class Controls:
             if b.type.raw in self.button_timers:
                 self.button_timers[b.type.raw] = 1 if b.pressed else 0
 
-    def calculate_steering_torque(self, lateral_acceleration: float, latAccelFactor: float, friction: float,
-                                  steering_torque_prev: float, max_torque: float = 300) -> float:
+    def calculate_steering_torque(self, lateral_acceleration, latAccelFactor, friction,
+                                  steering_torque_prev, max_torque = 300) -> float:
         """
         횡가속도 기반 조향 토크 계산 함수
 
@@ -1077,7 +1077,7 @@ class Controls:
         controlsState.latAccelOffset = self.torque_latAccelOffset
         controlsState.friction = self.torque_friction
         controlsState.totalBucketPoints = self.totalBucketPoints
-        controlsState.torqueCmd = torque_cmd
+        #controlsState.torqueCmd = torque_cmd
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
