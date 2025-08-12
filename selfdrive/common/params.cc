@@ -219,7 +219,6 @@ std::unordered_map<std::string, uint32_t> keys = {
     {"DynamicTRGap", PERSISTENT},
     {"minTR", PERSISTENT},
     {"globalDfMod", PERSISTENT},
-    {"torqueCmd", PERSISTENT},
 
     // Temp
     {"CruiseGap1", PERSISTENT},
