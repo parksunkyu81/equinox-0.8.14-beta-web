@@ -492,7 +492,7 @@ void NvgWindow::drawHud(QPainter &p) {
   const auto controls_state = sm["controlsState"].getControlsState();
   //const auto device_State = sm["deviceState"].getDeviceState();
   //const auto car_control = sm["carControl"].getCarControl();
-  //const auto live_params = sm["liveParameters"].getLiveParameters();
+  const auto live_params = sm["liveParameters"].getLiveParameters();
   const auto live_torque_params = sm["liveTorqueParameters"].getLiveTorqueParameters();
   //const auto torque_state = controls_state.getLateralControlState().getTorqueState();
 
