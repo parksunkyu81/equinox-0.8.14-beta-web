@@ -985,8 +985,10 @@ class Controls:
         # 조향 토크 계산 (PSK) =========================== #
         # liveLocationKalman 메시지에서 yaw rate와 roll 가져오기
         kalman = self.sm['liveLocationKalman']
-        yaw_rate = kalman.angularVelocityCalibrated.value[2]  # Z축 각속도 (rad/s)
-        roll = kalman.orientationNED.value[0]  # 롤 (rad)
+        #yaw_rate = kalman.angularVelocityCalibrated.value[2]  # Z축 각속도 (rad/s)
+        #roll = kalman.orientationNED.value[0]  # 롤 (rad)
+        yaw_rate = kalman.angularVelocityCalibrated.value[2] if len(kalman.angularVelocityCalibrated.value) > 2 else 0.0
+        roll = kalman.orientationNED.value[0] if len(kalman.orientationNED.value) > 0 else 0.0
 
         # 중력 가속도 상수
         GRAVITY = 9.81

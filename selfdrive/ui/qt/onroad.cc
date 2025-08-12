@@ -695,10 +695,10 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
 
   configFont(p, "Open Sans", 38, "Bold");
-  drawText(p, x, y2-20, str, 200);
+  drawText(p, x, y1-20, str, 200);
 
   configFont(p, "Open Sans", textSize, "Bold");
-  drawTextWithColor(p, x, y2+50, str2, textColor);
+  drawTextWithColor(p, x, y1+50, str2, textColor);
   p.setOpacity(1.0);
 
 
