@@ -680,6 +680,21 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     p.setOpacity(1.0);
   }
 
+  // 5. torque command
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
+  p.setPen(Qt::NoPen);
+  p.setBrush(blackColor(200));
+  p.drawEllipse(x - radius / 2, y1 - radius / 2, radius, radius);
+  textColor = QColor(255, 255, 255, 200);
+  float torque_cmd = controls_state.getTorqueCmd();
+  textSize = 48.f;
+  str.sprintf("%.2f", torque_cmd);
+  textColor = QColor(120, 255, 120, 200);
+  configFont(p, "Open Sans", 38, "Bold");
+  drawText(p, x, y1-20, "Torque", 200);
+  configFont(p, "Open Sans", textSize, "Bold");
+  drawTextWithColor(p, x, y1+50, str, textColor);
+  p.setOpacity(1.0);
 
   // ================================================================================================================ //
   x = 140;
@@ -821,7 +836,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.setOpacity(1.0);
 
   // 6. torque command
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
+  /*x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
   float torque_cmd = controls_state.getTorqueCmd();
   p.setPen(Qt::NoPen);
   p.setBrush(blackColor(200));
@@ -835,7 +850,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
   configFont(p, "Open Sans", textSize, "Bold");
   drawTextWithColor(p, x, y2+50, str, textColor);
-  p.setOpacity(1.0);
+  p.setOpacity(1.0);*/
 
 }
 

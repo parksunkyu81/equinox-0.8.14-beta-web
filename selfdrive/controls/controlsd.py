@@ -1074,15 +1074,15 @@ class Controls:
 
         # Live Torque
         controlsState.latAccelFactor = self.torque_latAccelFactor
-        print("self.torque_latAccelFactor : =============== ", self.torque_latAccelFactor)
+        #print("self.torque_latAccelFactor : =============== ", self.torque_latAccelFactor)
         controlsState.latAccelOffset = self.torque_latAccelOffset
-        print("self.torque_latAccelOffset : =============== ", self.torque_latAccelOffset)
+        #print("self.torque_latAccelOffset : =============== ", self.torque_latAccelOffset)
         controlsState.friction = self.torque_friction
-        print("self.torque_friction : =============== ", self.torque_friction)
+        #print("self.torque_friction : =============== ", self.torque_friction)
         controlsState.totalBucketPoints = self.totalBucketPoints
-        print("self.totalBucketPoints : =============== ", self.totalBucketPoints)
+        #print("self.totalBucketPoints : =============== ", self.totalBucketPoints)
         controlsState.torqueCmd = float(torque_cmd)
-        print("controlsState.torqueCmd : =============== ", controlsState.torqueCmd)
+        #print("controlsState.torqueCmd : =============== ", controlsState.torqueCmd)
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
