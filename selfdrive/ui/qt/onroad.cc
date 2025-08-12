@@ -821,7 +821,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.setOpacity(1.0);
 
   // 6. torque command
-  /*x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
   float torque_cmd = controls_state.getTorqueCmd();
   p.setPen(Qt::NoPen);
   p.setBrush(blackColor(200));
@@ -835,7 +835,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
   configFont(p, "Open Sans", textSize, "Bold");
   drawTextWithColor(p, x, y2+50, str, textColor);
-  p.setOpacity(1.0);*/
+  p.setOpacity(1.0);
 
 }
 
