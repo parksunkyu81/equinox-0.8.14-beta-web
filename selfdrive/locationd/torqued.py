@@ -13,6 +13,7 @@ from common.filter_simple import FirstOrderFilter
 from selfdrive.swaglog import cloudlog
 from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 
+# ==== 설정값 ====
 HISTORY = 5  # seconds history window
 POINTS_PER_BUCKET = 1500
 MIN_POINTS_TOTAL = 4000
@@ -22,21 +23,24 @@ FIT_POINTS_TOTAL_QLOG = 600
 
 MIN_VEL = 15  # m/s, 기본 15 유지 (필요시 8~10으로 조절 가능)
 FRICTION_FACTOR = 1.5
-FACTOR_SANITY = 0.3
+FACTOR_SANITY = 0.5  # 0.3 -> 0.5: 더 넓은 sanity 범위
 FRICTION_SANITY = 0.5
 
-STEER_MIN_THRESHOLD = 0.015  # 0.02 -> 0.015 (민감도 약간 올림)
+STEER_MIN_THRESHOLD = 0.012  # 0.015 -> 0.012 (민감도 향상)
 MIN_FILTER_DECAY = 50
 MAX_FILTER_DECAY = 250
 
-LAT_ACC_THRESHOLD = 1.5  # 1 -> 1.5 (허용 측면 가속 범위 확장)
+LAT_ACC_THRESHOLD = 2.0  # 1.5 -> 2.0 (허용 측면 가속 범위 확대)
 
+# 조향 각도 버킷 범위 ±0.8로 확장, 12개 구간
 STEER_BUCKET_BOUNDS = [
-  (-0.6, -0.4), (-0.4, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0),
-  (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.6)
+  (-0.8, -0.6), (-0.6, -0.4), (-0.4, -0.3), (-0.3, -0.2), (-0.2, -0.1),
+  (-0.1, 0), (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4),
+  (0.4, 0.6), (0.6, 0.8)
 ]
 
-MIN_BUCKET_POINTS = np.array([120, 400, 600, 600, 600, 600, 600, 400, 120, 80])
+# 각 버킷별 최소 포인트 수 재조정 (조향 각도 커짐에 따라 분포도 재조정 가능)
+MIN_BUCKET_POINTS = np.array([80, 120, 400, 600, 600, 600, 600, 600, 600, 400, 120, 80])
 
 MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
@@ -111,9 +115,9 @@ class TorqueEstimator:
       self.min_points_total = MIN_POINTS_TOTAL
       self.fit_points = FIT_POINTS_TOTAL
 
-    # 이쿼녹스 2020 디젤에 맞는 초기 파라미터 예시 (실차 데이터에 따라 튜닝 필요)
+    # 이쿼녹스 2020 디젤용 초기값 (핸들 민감도 증가, 넓은 조향 대응)
     self.offline_friction = 0.18
-    self.offline_latAccelFactor = 3.5
+    self.offline_latAccelFactor = 4.2  # 기존 3.5 -> 4.2
 
     if CP.lateralTuning.which() == 'torque':
       self.offline_friction = CP.lateralTuning.torque.friction or self.offline_friction
