@@ -4,6 +4,7 @@ import sys
 import signal
 import numpy as np
 from collections import deque, defaultdict
+import time
 
 import cereal.messaging as messaging
 from cereal import car, log
@@ -21,32 +22,30 @@ MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
 
-MIN_VEL = 15  # m/s, 기본 15 유지 (필요시 8~10으로 조절 가능)
+MIN_VEL = 15  # m/s
 FRICTION_FACTOR = 1.5
-FACTOR_SANITY = 0.5  # 0.3 -> 0.5: 더 넓은 sanity 범위
+FACTOR_SANITY = 0.5
 FRICTION_SANITY = 0.5
 
-STEER_MIN_THRESHOLD = 0.012  # 0.015 -> 0.012 (민감도 향상)
+STEER_MIN_THRESHOLD = 0.012
 MIN_FILTER_DECAY = 50
 MAX_FILTER_DECAY = 250
 
-LAT_ACC_THRESHOLD = 2.0  # 1.5 -> 2.0 (허용 측면 가속 범위 확대)
+LAT_ACC_THRESHOLD = 2.0
 
-# 조향 각도 버킷 범위 ±0.8로 확장, 12개 구간
 STEER_BUCKET_BOUNDS = [
   (-0.8, -0.6), (-0.6, -0.4), (-0.4, -0.3), (-0.3, -0.2), (-0.2, -0.1),
   (-0.1, 0), (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4),
   (0.4, 0.6), (0.6, 0.8)
 ]
 
-# 각 버킷별 최소 포인트 수 재조정 (조향 각도 커짐에 따라 분포도 재조정 가능)
 MIN_BUCKET_POINTS = np.array([80, 120, 400, 600, 600, 600, 600, 600, 600, 400, 120, 80])
 
 MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # seconds
 
-VERSION = 1  # 버전 관리용
+VERSION = 1
 
 def slope2rot(slope):
   sin = np.sqrt(slope**2 / (slope**2 + 1))
@@ -115,9 +114,9 @@ class TorqueEstimator:
       self.min_points_total = MIN_POINTS_TOTAL
       self.fit_points = FIT_POINTS_TOTAL
 
-    # 이쿼녹스 2020 디젤용 초기값 (핸들 민감도 증가, 넓은 조향 대응)
+    # 이쿼녹스 2020 디젤용 초기값 (민감도 및 조향 넓힘 반영)
     self.offline_friction = 0.18
-    self.offline_latAccelFactor = 4.2  # 기존 3.5 -> 4.2
+    self.offline_latAccelFactor = 4.2
 
     if CP.lateralTuning.which() == 'torque':
       self.offline_friction = CP.lateralTuning.torque.friction or self.offline_friction
@@ -167,6 +166,16 @@ class TorqueEstimator:
     self.filtered_params = {}
     for param in initial_params:
       self.filtered_params[param] = FirstOrderFilter(initial_params[param], self.decay, DT_MDL)
+
+    # --- 옵티마이저용 변수 ---
+    self.opt_last_update = time.time()
+    self.opt_update_interval = 30.0  # 30초마다 최적화 시도
+    self.opt_best_score = float('-inf')
+    self.opt_best_params = {
+      'latAccelFactor': self.filtered_params['latAccelFactor'].x,
+      'frictionCoefficient': self.filtered_params['frictionCoefficient'].x,
+    }
+    self.opt_explore_step = 0.05  # 파라미터 변화량
 
   def get_restore_key(self, CP, version):
     a, b = None, None
@@ -230,6 +239,69 @@ class TorqueEstimator:
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
         if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           self.filtered_points.add_point(float(steer), float(lateral_acc))
+
+    # 자동 옵티마이저 실행
+    self._run_optimizer()
+
+  def _score_params(self, latAccelFactor, friction):
+    """
+    점수 산출 기준: 최대 조향 범위를 넓히면서 파라미터가 sane 범위 내에 있을수록 점수 높게 부여.
+    (예시로 latAccelFactor가 클수록 조향 각도 커짐으로 가정, friction은 적절한 중간값 유지)
+    """
+    score = 0.0
+    # latAccelFactor가 클수록 (조향 반경 넓어짐)
+    score += latAccelFactor * 10.0
+
+    # friction이 sane 범위 중간에 가까울수록 점수 보너스
+    friction_mid = (self.min_friction + self.max_friction) / 2
+    score -= abs(friction - friction_mid) * 5.0
+
+    # sanity 범위 밖이면 큰 페널티
+    if friction < self.min_friction or friction > self.max_friction:
+      score -= 50.0
+    if latAccelFactor < self.min_lataccel_factor or latAccelFactor > self.max_lataccel_factor:
+      score -= 50.0
+
+    return score
+
+  def _run_optimizer(self):
+    now = time.time()
+    if now - self.opt_last_update < self.opt_update_interval:
+      return  # 일정 시간 간격으로 실행
+
+    self.opt_last_update = now
+
+    # 현재 파라미터 읽기
+    current_latAccel = self.filtered_params['latAccelFactor'].x
+    current_friction = self.filtered_params['frictionCoefficient'].x
+
+    # 후보 파라미터 생성 (현재값 기준 + 탐색 스텝)
+    candidates = [
+      (current_latAccel + self.opt_explore_step, current_friction),
+      (current_latAccel - self.opt_explore_step, current_friction),
+      (current_latAccel, current_friction + self.opt_explore_step),
+      (current_latAccel, current_friction - self.opt_explore_step),
+      (current_latAccel, current_friction),
+    ]
+
+    best_candidate = (current_latAccel, current_friction)
+    best_score = self.opt_best_score
+
+    for latAccel_cand, friction_cand in candidates:
+      score = self._score_params(latAccel_cand, friction_cand)
+      if score > best_score:
+        best_score = score
+        best_candidate = (latAccel_cand, friction_cand)
+
+    # 더 좋은 후보가 있으면 필터에 업데이트
+    if best_score > self.opt_best_score:
+      self.opt_best_score = best_score
+      self.opt_best_params['latAccelFactor'], self.opt_best_params['frictionCoefficient'] = best_candidate
+      self.update_params({
+        'latAccelFactor': best_candidate[0],
+        'frictionCoefficient': best_candidate[1]
+      })
+      cloudlog.info(f"Torque params optimized: latAccelFactor={best_candidate[0]:.3f}, friction={best_candidate[1]:.3f}, score={best_score:.3f}")
 
   def get_msg(self, valid=True, with_points=False):
     msg = messaging.new_message('liveTorqueParameters')
