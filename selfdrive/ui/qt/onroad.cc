@@ -524,10 +524,11 @@ void NvgWindow::drawHud(QPainter &p) {
                       device_State.getMemoryUsagePercent(),
   */
   QString infoText;
-  infoText.sprintf("%s TS(%.2f/%.2f) LTP(%.2f/%.2f/%.0f) TCO(%.2f) AO(%.2f/%.2f) SR(%.2f) SAD(%.2f)",
+  infoText.sprintf("%s TS(%.2f/%.2f/cmd:%.2f) LTP(%.2f/%.2f/%.0f) TCO(%.2f) AO(%.2f/%.2f) SR(%.2f) SAD(%.2f)",
                       s->lat_control.c_str(),
                       torque_state.getLatAccelFactor(),
                       torque_state.getFriction(),
+                      torque_state.getTorqueCmd(),
                       controls_state.getLatAccelFactorRaw(),
                       controls_state.getFrictionCoefficientRaw(),
                       controls_state.getTotalBucketPoints(),
@@ -553,7 +554,7 @@ void NvgWindow::drawHud(QPainter &p) {
 
 
   // info
-  configFont(p, "Open Sans", 40, "Regular");
+  configFont(p, "Open Sans", 30, "Regular");
   p.setPen(QColor(120, 255, 120, 200));
   p.drawText(rect().left() + 20, rect().height() - 15, infoText);
 
@@ -820,7 +821,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.setOpacity(1.0);
 
   // 6. torque command
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
+  /*x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
   float torque_cmd = controls_state.getTorqueCmd();
   p.setPen(Qt::NoPen);
   p.setBrush(blackColor(200));
@@ -834,7 +835,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
   configFont(p, "Open Sans", textSize, "Bold");
   drawTextWithColor(p, x, y2+50, str, textColor);
-  p.setOpacity(1.0);
+  p.setOpacity(1.0);*/
 
 }
 
