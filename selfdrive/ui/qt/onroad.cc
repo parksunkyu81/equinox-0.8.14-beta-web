@@ -493,7 +493,7 @@ void NvgWindow::drawHud(QPainter &p) {
   //const auto device_State = sm["deviceState"].getDeviceState();
   //const auto car_control = sm["carControl"].getCarControl();
   //const auto live_params = sm["liveParameters"].getLiveParameters();
-  const auto live_torque_params = sm["liveTorqueParameters"].getLiveTorqueParameters();
+  //const auto live_torque_params = sm["liveTorqueParameters"].getLiveTorqueParameters();
   //const auto torque_state = controls_state.getLateralControlState().getTorqueState();
 
   QColor orangeColor = QColor(52, 197, 66, 255);
@@ -529,9 +529,9 @@ void NvgWindow::drawHud(QPainter &p) {
                       torque_state.getLatAccelFactor(),
                       torque_state.getFriction(),
                       torque_state.getTorqueCmd(),
-                      live_torque_params.getLatAccelFactorRaw(),
-                      live_torque_params.getFrictionCoefficientRaw(),
-                      live_torque_params.getTotalBucketPoints(),
+                      controls_state.getLatAccelFactorRaw(),
+                      controls_state.getFrictionCoefficientRaw(),
+                      controls_state.getTotalBucketPoints(),
                       controls_state.getTotalCameraOffset(),
                       live_params.getAngleOffsetDeg(),
                       live_params.getAngleOffsetAverageDeg(),
