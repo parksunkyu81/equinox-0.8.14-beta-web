@@ -98,6 +98,7 @@ class PointBuckets:
 
 class TorqueEstimator:
   def __init__(self, CP, decimated=False):
+    self.resets = 0.0
     self.hist_len = int(HISTORY / DT_MDL)
     self.lag = CP.steerActuatorDelay + 0.2
 
