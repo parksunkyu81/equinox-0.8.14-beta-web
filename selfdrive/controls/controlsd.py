@@ -745,6 +745,7 @@ class Controls:
                 torque_params = self.sm['liveTorqueParameters']
 
                 if (torque_params.latAccelFactorFiltered > 0) and (self.sm.valid['liveTorqueParameters']):
+                    print("torqued active ==========================")
                     self.torque_latAccelFactor = torque_params.latAccelFactorFiltered
                     self.torque_latAccelOffset = torque_params.latAccelOffsetFiltered
                     self.torque_friction = torque_params.frictionCoefficientFiltered
