@@ -1067,7 +1067,8 @@ class Controls:
         controlsState.latAccelOffset = self.torque_latAccelOffset
         controlsState.friction = self.torque_friction
         controlsState.totalBucketPoints = self.totalBucketPoints
-        controlsState.torqueCmd = self.torque_cmd
+        #controlsState.torqueCmd = self.torque_cmd
+        controlsState.torqueCmd = self.torque_cmd or car.CarControl.ActuatorsTorqueCmd()
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
