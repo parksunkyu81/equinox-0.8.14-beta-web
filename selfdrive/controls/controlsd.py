@@ -756,15 +756,6 @@ class Controls:
                                                        torque_params.frictionCoefficientFiltered,
                                                        torque_params.totalBucketPoints)
 
-                    dat = messaging.new_message('liveTorqueParameters')
-                    lt = dat.liveTorqueParameters  # 리스트가 아니면 이렇게 직접 접근
-
-                    lt.latAccelFactorFiltered = float(self.torque_latAccelFactor)
-                    lt.latAccelOffsetFiltered = float(self.torque_latAccelOffset)
-                    lt.frictionCoefficientFiltered = float(self.torque_friction)
-                    lt.totalBucketPoints = int(self.totalBucketPoints)
-
-                    self.pm.send('liveTorqueParameters', dat)
 
             """else:
                 self.torque_latAccelFactor = ntune_torque_get('latAccelFactor')  # LAT_ACCEL_FACTOR
@@ -1121,6 +1112,15 @@ class Controls:
           controlsState.lateralControlState.torqueState = lac_log
 
         self.pm.send('controlsState', dat)
+
+        # live Torque
+        live_torque = messaging.new_message('liveTorqueParameters')
+        lt = live_torque.liveTorqueParameters  # 리스트가 아니면 이렇게 직접 접근
+        lt.latAccelFactorFiltered = float(self.torque_latAccelFactor)
+        lt.latAccelOffsetFiltered = float(self.torque_latAccelOffset)
+        lt.frictionCoefficientFiltered = float(self.torque_friction)
+        lt.totalBucketPoints = int(self.totalBucketPoints)
+        self.pm.send('liveTorqueParameters', live_torque)
 
         # carState
         car_events = self.events.to_msg()
