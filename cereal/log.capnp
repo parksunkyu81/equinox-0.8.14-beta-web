@@ -627,6 +627,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   latAccelOffset @85 :Float32;
   friction @86 :Float32;
   totalBucketPoints @87 :Float32;
+  torqueCmd @93 :Float32;
 
 
   enum OpenpilotState @0xdbe58b96d2d1ac61 {
