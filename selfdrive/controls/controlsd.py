@@ -882,8 +882,8 @@ class Controls:
         print("lateral_acceleration ==================== ", lateral_acceleration)
         print("latAccelFactor ==================== ", latAccelFactor)
         print("friction ==================== ", friction)
-        print("steering_torque_prev ==================== ", steering_torque_cmd)
-        print("max_torque ==================== ", steering_torque_cmd)
+        print("steering_torque_prev ==================== ", steering_torque_prev)
+        print("max_torque ==================== ", max_torque)
 
         # 횡가속도 비례 기본 토크
         desired_torque = latAccelFactor * lateral_acceleration
