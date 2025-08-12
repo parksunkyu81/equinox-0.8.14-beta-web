@@ -215,7 +215,6 @@ struct CarState {
   lkasEnable @45 :Bool;
   adaptiveCruise @46 :Bool;
   mainOn @47 :Bool;
-  torqueCmd @48 :Float32;
 
   struct Tpms {
     fl @0 :Float32;
