@@ -13,33 +13,41 @@ from common.filter_simple import FirstOrderFilter
 from selfdrive.swaglog import cloudlog
 from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 
-HISTORY = 5  # secs
+HISTORY = 5  # seconds history window
 POINTS_PER_BUCKET = 1500
 MIN_POINTS_TOTAL = 4000
 MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
-MIN_VEL = 15  # m/s
-FRICTION_FACTOR = 1.5  # ~85% of data coverage
+
+MIN_VEL = 15  # m/s, 기본 15 유지 (필요시 8~10으로 조절 가능)
+FRICTION_FACTOR = 1.5
 FACTOR_SANITY = 0.3
 FRICTION_SANITY = 0.5
-STEER_MIN_THRESHOLD = 0.02
+
+STEER_MIN_THRESHOLD = 0.015  # 0.02 -> 0.015 (민감도 약간 올림)
 MIN_FILTER_DECAY = 50
 MAX_FILTER_DECAY = 250
-LAT_ACC_THRESHOLD = 1
-STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0), (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
-MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
+
+LAT_ACC_THRESHOLD = 1.5  # 1 -> 1.5 (허용 측면 가속 범위 확장)
+
+STEER_BUCKET_BOUNDS = [
+  (-0.6, -0.4), (-0.4, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0),
+  (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.6)
+]
+
+MIN_BUCKET_POINTS = np.array([120, 400, 600, 600, 600, 600, 600, 400, 120, 80])
+
 MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
-MIN_ENGAGE_BUFFER = 2  # secs
+MIN_ENGAGE_BUFFER = 2  # seconds
 
-VERSION = 1  # bump this to invalidate old parameter caches
+VERSION = 1  # 버전 관리용
 
 def slope2rot(slope):
   sin = np.sqrt(slope**2 / (slope**2 + 1))
   cos = np.sqrt(1 / (slope**2 + 1))
   return np.array([[cos, -sin], [sin, cos]])
-
 
 class NPQueue:
   def __init__(self, maxlen, rowsize):
@@ -55,7 +63,6 @@ class NPQueue:
     else:
       self.arr[:-1] = self.arr[1:]
       self.arr[-1] = pt
-
 
 class PointBuckets:
   def __init__(self, x_bounds, min_points, min_points_total):
@@ -89,11 +96,10 @@ class PointBuckets:
     for x, y in points:
       self.add_point(x, y)
 
-
 class TorqueEstimator:
   def __init__(self, CP, decimated=False):
     self.hist_len = int(HISTORY / DT_MDL)
-    self.lag = CP.steerActuatorDelay + .2   # from controlsd
+    self.lag = CP.steerActuatorDelay + 0.2
 
     if decimated:
       self.min_bucket_points = MIN_BUCKET_POINTS / 10
@@ -104,13 +110,13 @@ class TorqueEstimator:
       self.min_points_total = MIN_POINTS_TOTAL
       self.fit_points = FIT_POINTS_TOTAL
 
-    self.offline_friction = 0.0
-    self.offline_latAccelFactor = 0.0
-    self.resets = 0.0
+    # 이쿼녹스 2020 디젤에 맞는 초기 파라미터 예시 (실차 데이터에 따라 튜닝 필요)
+    self.offline_friction = 0.18
+    self.offline_latAccelFactor = 3.5
 
     if CP.lateralTuning.which() == 'torque':
-      self.offline_friction = CP.lateralTuning.torque.friction
-      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
+      self.offline_friction = CP.lateralTuning.torque.friction or self.offline_friction
+      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor or self.offline_latAccelFactor
 
     self.reset()
 
@@ -120,13 +126,13 @@ class TorqueEstimator:
       'frictionCoefficient': self.offline_friction,
       'points': []
     }
+
     self.decay = MIN_FILTER_DECAY
     self.min_lataccel_factor = (1.0 - FACTOR_SANITY) * self.offline_latAccelFactor
     self.max_lataccel_factor = (1.0 + FACTOR_SANITY) * self.offline_latAccelFactor
     self.min_friction = (1.0 - FRICTION_SANITY) * self.offline_friction
     self.max_friction = (1.0 + FRICTION_SANITY) * self.offline_friction
 
-    # try to restore cached params
     params = Params()
     params_cache = params.get("LiveTorqueCarParams")
     torque_cache = params.get("LiveTorqueParameters")
@@ -150,7 +156,7 @@ class TorqueEstimator:
         try:
           params.remove("LiveTorqueCarParams")
           params.remove("LiveTorqueParameters")
-        except:
+        except Exception:
           print("torqued remove error.")
 
     self.filtered_params = {}
@@ -169,12 +175,12 @@ class TorqueEstimator:
     self.invalid_values_tracker = 0.0
     self.decay = MIN_FILTER_DECAY
     self.raw_points = defaultdict(lambda: deque(maxlen=self.hist_len))
-    self.filtered_points = PointBuckets(x_bounds=STEER_BUCKET_BOUNDS, min_points=self.min_bucket_points, min_points_total=self.min_points_total)
+    self.filtered_points = PointBuckets(x_bounds=STEER_BUCKET_BOUNDS,
+                                       min_points=self.min_bucket_points,
+                                       min_points_total=self.min_points_total)
 
   def estimate_params(self):
     points = self.filtered_points.get_points(self.fit_points)
-    # total least square solution as both x and y are noisy observations
-    # this is empirically the slope of the hysteresis parallelogram as opposed to the line through the diagonals
     try:
       _, _, v = np.linalg.svd(points, full_matrices=False)
       slope, offset = -v.T[0:2, 2] / v.T[2, 2]
@@ -194,8 +200,8 @@ class TorqueEstimator:
   def is_sane(self, latAccelFactor, latAccelOffset, friction):
     if any([val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, friction]]):
       return False
-    return (self.max_friction >= friction >= self.min_friction) and\
-      (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
+    return (self.max_friction >= friction >= self.min_friction) and \
+           (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
   def handle_log(self, t, which, msg):
     if which == "carControl":
@@ -210,8 +216,10 @@ class TorqueEstimator:
       if len(self.raw_points['steer_torque']) == self.hist_len:
         yaw_rate = msg.angularVelocityCalibrated.value[2]
         roll = msg.orientationNED.value[0]
-        active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
-        steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
+        active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+                           self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+        steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+                                  self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
         steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
@@ -223,7 +231,6 @@ class TorqueEstimator:
     msg.valid = valid
     liveTorqueParameters = msg.liveTorqueParameters
     liveTorqueParameters.version = VERSION
-    #liveTorqueParameters.useParams = self.use_params
 
     if self.filtered_points.is_valid():
       latAccelFactor, latAccelOffset, friction_coeff = self.estimate_params()
@@ -233,15 +240,15 @@ class TorqueEstimator:
 
       if self.is_sane(latAccelFactor, latAccelOffset, friction_coeff):
         liveTorqueParameters.liveValid = True
-        self.update_params({'latAccelFactor': latAccelFactor, 'latAccelOffset': latAccelOffset, 'frictionCoefficient': friction_coeff})
+        self.update_params({'latAccelFactor': latAccelFactor,
+                            'latAccelOffset': latAccelOffset,
+                            'frictionCoefficient': friction_coeff})
         self.invalid_values_tracker = max(0.0, self.invalid_values_tracker - 0.5)
       else:
         cloudlog.exception("Live torque parameters are outside acceptable bounds.")
         liveTorqueParameters.liveValid = False
         self.invalid_values_tracker += 1.0
-        # Reset when ~10 invalid over 5 secs
         if self.invalid_values_tracker > MAX_INVALID_THRESHOLD:
-          # Do not reset the filter as it may cause a drastic jump, just reset points
           self.reset()
     else:
       liveTorqueParameters.liveValid = False
@@ -256,7 +263,6 @@ class TorqueEstimator:
     liveTorqueParameters.decay = self.decay
     liveTorqueParameters.maxResets = self.resets
     return msg
-
 
 def main(sm=None, pm=None):
   config_realtime_process(2, Priority.CTRL_LOW)
@@ -282,23 +288,17 @@ def main(sm=None, pm=None):
     params.put("LiveTorqueParameters", msg.to_bytes())
 
     sys.exit(0)
+
   if "REPLAY" not in os.environ:
     signal.signal(signal.SIGINT, cache_params)
 
   while True:
     sm.update()
-#    if sm.all_checks():
-#      for which in sm.updated.keys():
-#        if sm.updated[which]:
-#          t = sm.logMonoTime[which] * 1e-9
-#          estimator.handle_log(t, which, sm[which])
     for which in sm.updated.keys():
       if sm.updated[which]:
         t = sm.logMonoTime[which] * 1e-9
         estimator.handle_log(t, which, sm[which])
 
-
-    # 4Hz driven by liveLocationKalman
     if sm.frame % 5 == 0:
       pm.send('liveTorqueParameters', estimator.get_msg(valid=sm.all_checks()))
 
