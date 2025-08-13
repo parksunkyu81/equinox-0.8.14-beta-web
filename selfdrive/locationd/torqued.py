@@ -274,7 +274,7 @@ class TorqueEstimator:
         #print("elf.raw_points['steer_torque'] ============================", self.raw_points['steer_torque'])
 
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
-        print("lateral_acc =========================================", lateral_acc)
+        print("lateral_acc =========================================", abs(lateral_acc))
 
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
         #  self.filtered_points.add_point(float(steer), float(lateral_acc))
