@@ -248,22 +248,33 @@ class TorqueEstimator:
         if len(self.raw_points['carControl_t']) == 0 or len(self.raw_points['active']) == 0:
           # 보간 불가. 기본값 처리
           active = np.zeros_like(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), dtype=bool)
-          print("active faile =========================================", all(active))
+          print("active fail =========================================", all(active))
         else:
+          #모두 참이면 True 반환
           active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
                              self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+          print("active success =========================================", all(active))
 
         #steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
         #                          self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
 
         interp_x = np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL)
+        # iterable 내 모든 값이 거짓(False)일 때 True가 됨
         steer_override = self.safe_interp(interp_x,
                                      self.raw_points['carState_t'],
                                      self.raw_points['steer_override']).astype(bool)
 
+        print("steer_override =========================================", steer_override)
+
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
         print("vego =========================================", vego)
-        steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
+        #steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
+
+        if 'carState' in self.sm:
+          steer = self.sm['carState'].steeringAngleDeg  # 단위 및 의미는 환경에 맞게 조정
+        else:
+          steer = 0.0  # 더 이상 대체할 데이터가 없으면 0.0으로 기본값 처리
+
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
 
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
