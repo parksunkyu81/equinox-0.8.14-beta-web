@@ -217,7 +217,7 @@ class TorqueEstimator:
     return (self.max_friction >= friction >= self.min_friction) and \
            (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
-  def safe_interp(x, xp, fp):
+  def safe_interp(self, x, xp, fp):
     if len(xp) == 0 or len(fp) == 0:
       return np.zeros_like(np.atleast_1d(x), dtype=float)
     # xp, fp 정렬 보장
@@ -257,7 +257,7 @@ class TorqueEstimator:
         #                          self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
 
         interp_x = np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL)
-        steer_override = safe_interp(interp_x,
+        steer_override = self.safe_interp(interp_x,
                                      self.raw_points['carState_t'],
                                      self.raw_points['steer_override']).astype(bool)
 
