@@ -232,8 +232,15 @@ class TorqueEstimator:
       if len(self.raw_points['steer_torque']) == self.hist_len:
         yaw_rate = msg.angularVelocityCalibrated.value[2]
         roll = msg.orientationNED.value[0]
-        active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-                           self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+        #active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+        #                   self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+        if len(self.raw_points['carControl_t']) == 0 or len(self.raw_points['active']) == 0:
+          # 보간 불가. 기본값 처리
+          active = np.zeros_like(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), dtype=bool)
+        else:
+          active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+                             self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+
         steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
                                   self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
