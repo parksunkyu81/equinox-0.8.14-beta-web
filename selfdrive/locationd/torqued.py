@@ -229,47 +229,52 @@ class TorqueEstimator:
         self.raw_points["steer_override"].append(msg.steeringPressed)
 
     elif which == "liveLocationKalman":
-        if len(self.raw_points['steer_torque']) == self.hist_len:
-            # 안전한 보간 함수 사용
-            def safe_interp(x, xp, fp):
-                if len(xp) == 0 or len(fp) == 0:
-                    return np.zeros_like(np.atleast_1d(x), dtype=float)
-                return np.interp(x, xp, fp)
+      active = np.array([False])  # 기본값 설정
+      steer_override = np.array([False])
+      vego = 0.0
+      steer = 0.0
+      lateral_acc = 0.0
 
-            yaw_rate = msg.angularVelocityCalibrated.value[2]
-            roll = msg.orientationNED.value[0]
+      if len(self.raw_points['steer_torque']) == self.hist_len:
+        def safe_interp(x, xp, fp):
+          if len(xp) == 0 or len(fp) == 0:
+            return np.zeros_like(np.atleast_1d(x), dtype=float)
+          return np.interp(x, xp, fp)
 
-            active = safe_interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-                                 self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+        yaw_rate = msg.angularVelocityCalibrated.value[2]
+        roll = msg.orientationNED.value[0]
 
-            steer_override = safe_interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-                                         self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
+        active = safe_interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+                             self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
 
-            vego = safe_interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
-            steer = safe_interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
+        steer_override = safe_interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+                                     self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
 
-            lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+        vego = safe_interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
+        steer = safe_interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
 
-        #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-        #  self.filtered_points.add_point(float(steer), float(lateral_acc))
-        print("all(active) =========================================", all(active))
-        print("not any(steer_override) => FALSE =========================================", not any(steer_override))
-        print("vego > MIN_VEL =========================================", vego > MIN_VEL)
-        print("abs(steer) =========================================", abs(steer))
-        print("abs(steer) > STEER_MIN_THRESHOLD =========================================", abs(steer) > STEER_MIN_THRESHOLD)
-        print("abs(lateral_acc) =========================================", abs(lateral_acc))
-        print("abs(lateral_acc) <= LAT_ACC_THRESHOLD =========================================", abs(lateral_acc) <= LAT_ACC_THRESHOLD)
-        #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
-        #        abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-        if (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
-          abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-          cloudlog.info(f"[PSK] Adding point: steer={steer:.3f}, lateral_acc={lateral_acc:.3f}, vego={vego:.3f}")
-          print("Adding point =========================================")
-          self.filtered_points.add_point(float(steer), float(lateral_acc))
-        else:
-          print("rejected point ======================================")
-          cloudlog.info(
-            f"[PSK]Point rejected: active={all(active)}, steer_override={any(steer_override)}, vego={vego}, steer={steer}, lateral_acc={lateral_acc}")
+        lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+
+      #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+      #  self.filtered_points.add_point(float(steer), float(lateral_acc))
+      print("all(active) =========================================", all(active))
+      print("not any(steer_override) => FALSE =========================================", not any(steer_override))
+      print("vego > MIN_VEL =========================================", vego > MIN_VEL)
+      print("abs(steer) =========================================", abs(steer))
+      print("abs(steer) > STEER_MIN_THRESHOLD =========================================", abs(steer) > STEER_MIN_THRESHOLD)
+      print("abs(lateral_acc) =========================================", abs(lateral_acc))
+      print("abs(lateral_acc) <= LAT_ACC_THRESHOLD =========================================", abs(lateral_acc) <= LAT_ACC_THRESHOLD)
+      #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
+      #        abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+      if (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
+        abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+        cloudlog.info(f"[PSK] Adding point: steer={steer:.3f}, lateral_acc={lateral_acc:.3f}, vego={vego:.3f}")
+        print("Adding point =========================================")
+        self.filtered_points.add_point(float(steer), float(lateral_acc))
+      else:
+        print("rejected point ======================================")
+        cloudlog.info(
+          f"[PSK]Point rejected: active={all(active)}, steer_override={any(steer_override)}, vego={vego}, steer={steer}, lateral_acc={lateral_acc}")
 
     # 자동 옵티마이저 실행
     self._run_optimizer()
