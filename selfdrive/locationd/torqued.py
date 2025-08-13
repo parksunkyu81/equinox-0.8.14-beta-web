@@ -22,7 +22,7 @@ MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
 
-MIN_VEL = 2.8  # 15 m/s
+MIN_VEL = 5.5  # 15 m/s
 FRICTION_FACTOR = 1.5
 FACTOR_SANITY = 0.5
 FRICTION_SANITY = 0.5
@@ -274,7 +274,7 @@ class TorqueEstimator:
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
         #        abs(lateral_acc) <= LAT_ACC_THRESHOLD):
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
-        if (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
+        if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
           abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           print("Adding point =========================================++++++++")
           self.filtered_points.add_point(float(steer), float(lateral_acc))
