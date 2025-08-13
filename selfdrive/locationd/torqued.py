@@ -264,24 +264,25 @@ class TorqueEstimator:
                                      self.raw_points['carState_t'],
                                      self.raw_points['steer_override']).astype(bool)
 
-        print("steer_override =========================================", steer_override)
+        #print("steer_override =========================================", steer_override)
 
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
-        print("vego =========================================", vego)
+        #print("vego =========================================", vego)
         steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
 
         #print("self.raw_points['carControl_t'] ============================", self.raw_points['carControl_t'])
         #print("elf.raw_points['steer_torque'] ============================", self.raw_points['steer_torque'])
 
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+        print("lateral_acc =========================================", lateral_acc)
 
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
         #  self.filtered_points.add_point(float(steer), float(lateral_acc))
         #print("all(active) =========================================", all(active))
         #print("not any(steer_override) => FALSE =========================================", not any(steer_override))
         #print("vego > MIN_VEL =========================================", vego > MIN_VEL)
-        print("abs(steer) =========================================", abs(steer))
-        print("abs(steer) > STEER_MIN_THRESHOLD =========================================", abs(steer) > STEER_MIN_THRESHOLD)
+        #print("abs(steer) =========================================", abs(steer))
+        #print("abs(steer) > STEER_MIN_THRESHOLD =========================================", abs(steer) > STEER_MIN_THRESHOLD)
         #print("abs(lateral_acc) =========================================", abs(lateral_acc))
         #print("abs(lateral_acc) <= LAT_ACC_THRESHOLD =========================================", abs(lateral_acc) <= LAT_ACC_THRESHOLD)
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
