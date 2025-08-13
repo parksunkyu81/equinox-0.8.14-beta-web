@@ -246,16 +246,11 @@ class TorqueEstimator:
         active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
                            self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
 
-        #steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-        #                          self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
-
-        interp_x = np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL)
         # iterable 내 모든 값이 거짓(False)일 때 True가 됨
-        steer_override = self.safe_interp(interp_x,
-                                     self.raw_points['carState_t'],
-                                     self.raw_points['steer_override']).astype(bool)
+        steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+                                  self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
 
-        #print("steer_override =========================================", steer_override)
+        print("steer_override =========================================", steer_override)
 
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
         #print("vego =========================================>", vego > MIN_VEL)
@@ -278,7 +273,8 @@ class TorqueEstimator:
         #print("abs(lateral_acc) <= LAT_ACC_THRESHOLD =========================================", abs(lateral_acc) <= LAT_ACC_THRESHOLD)
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
         #        abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-        if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
+        #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
+        if (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
           abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           print("Adding point =========================================++++++++")
           self.filtered_points.add_point(float(steer), float(lateral_acc))
