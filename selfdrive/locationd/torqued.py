@@ -22,7 +22,7 @@ MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
 
-MIN_VEL = 15  # m/s
+MIN_VEL = 2.8  # 15 m/s
 FRICTION_FACTOR = 1.5
 FACTOR_SANITY = 0.5
 FRICTION_SANITY = 0.5
@@ -243,17 +243,8 @@ class TorqueEstimator:
       if len(self.raw_points['steer_torque']) == self.hist_len:
         yaw_rate = msg.angularVelocityCalibrated.value[2]
         roll = msg.orientationNED.value[0]
-        #active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-        #                   self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
-        if len(self.raw_points['carControl_t']) == 0 or len(self.raw_points['active']) == 0:
-          # 보간 불가. 기본값 처리
-          active = np.zeros_like(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), dtype=bool)
-          #print("active fail =========================================", all(active))
-        else:
-          #모두 참이면 True 반환
-          active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-                             self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
-          #print("active success =========================================", all(active))
+        active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+                           self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
 
         #steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
         #                          self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
@@ -267,7 +258,7 @@ class TorqueEstimator:
         #print("steer_override =========================================", steer_override)
 
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
-        print("vego =========================================>", vego > MIN_VEL)
+        #print("vego =========================================>", vego > MIN_VEL)
         steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
 
         #print("self.raw_points['carControl_t'] ============================", self.raw_points['carControl_t'])
@@ -287,15 +278,12 @@ class TorqueEstimator:
         #print("abs(lateral_acc) <= LAT_ACC_THRESHOLD =========================================", abs(lateral_acc) <= LAT_ACC_THRESHOLD)
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
         #        abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-        if (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
+        if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
           abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-          #cloudlog.info(f"[PSK] Adding point: steer={steer:.3f}, lateral_acc={lateral_acc:.3f}, vego={vego:.3f}")
-          print("Adding point =========================================")
+          print("Adding point =========================================++++++++")
           self.filtered_points.add_point(float(steer), float(lateral_acc))
-        else:
-          print("rejected point ======================================")
-          cloudlog.info(
-            f"[PSK]Point rejected: active={all(active)}, steer_override={any(steer_override)}, vego={vego}, steer={steer}, lateral_acc={lateral_acc}")
+        #else:
+          #print("rejected point ======================================")
 
     # 자동 옵티마이저 실행
     self._run_optimizer()
