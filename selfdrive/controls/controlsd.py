@@ -751,6 +751,7 @@ class Controls:
                     self.torque_friction = torque_params.frictionCoefficientFiltered
                     self.totalBucketPoints = torque_params.totalBucketPoints
 
+                    # Lateral Controller(차선 제어 알고리즘)에 실시간으로 새 토크 파라미터 적용
                     self.LaC.update_live_torque_params(torque_params.latAccelFactorFiltered,
                                                        torque_params.latAccelOffsetFiltered,
                                                        torque_params.frictionCoefficientFiltered,
@@ -1114,14 +1115,14 @@ class Controls:
         self.pm.send('controlsState', dat)
 
         # live Torque
-        #live_torque = messaging.new_message('liveTorqueParameters')
-        #lt = live_torque.liveTorqueParameters  # 리스트가 아니면 이렇게 직접 접근
-        #lt.latAccelFactorFiltered = float(self.torque_latAccelFactor)
-        #lt.latAccelOffsetFiltered = float(self.torque_latAccelOffset)
-        #lt.frictionCoefficientFiltered = float(self.torque_friction)
-        #lt.totalBucketPoints = int(self.totalBucketPoints)
-        #self.pm.send('liveTorqueParameters', live_torque)
-
+        print("m['liveTorqueParameters'].liveValid ====== ",float(self.sm['liveTorqueParameters'].liveValid))
+        print("m['liveTorqueParameters'].latAccelFactorRaw ====== ",float(self.sm['liveTorqueParameters'].latAccelFactorRaw))
+        print("m['liveTorqueParameters'].latAccelOffsetRaw ====== ",float(self.sm['liveTorqueParameters'].latAccelOffsetRaw))
+        print("m['liveTorqueParameters'].frictionCoefficientRaw ====== ",float(self.sm['liveTorqueParameters'].frictionCoefficientRaw))
+        print("m['liveTorqueParameters'].latAccelFactorFiltered ====== ",float(self.sm['liveTorqueParameters'].latAccelFactorFiltered))
+        print("m['liveTorqueParameters'].latAccelOffsetFiltered ====== ",float(self.sm['liveTorqueParameters'].latAccelOffsetFiltered))
+        print("m['liveTorqueParameters'].frictionCoefficientFiltered ====== ",float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered))
+        print("m['liveTorqueParameters'].totalBucketPoints ====== ",float(self.sm['liveTorqueParameters'].totalBucketPoints))
 
         # carState
         car_events = self.events.to_msg()
