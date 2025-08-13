@@ -226,16 +226,20 @@ class TorqueEstimator:
     #liveTorqueParameters.useParams = self.use_params
 
     if self.filtered_points.is_valid():
+      print("if self.filtered_points.is_valid() ========= ",self.filtered_points.is_valid())
+
       latAccelFactor, latAccelOffset, friction_coeff = self.estimate_params()
       liveTorqueParameters.latAccelFactorRaw = float(latAccelFactor)
       liveTorqueParameters.latAccelOffsetRaw = float(latAccelOffset)
       liveTorqueParameters.frictionCoefficientRaw = float(friction_coeff)
 
       if self.is_sane(latAccelFactor, latAccelOffset, friction_coeff):
+        print("liveTorqueParameters.liveValid ========= ", True)
         liveTorqueParameters.liveValid = True
         self.update_params({'latAccelFactor': latAccelFactor, 'latAccelOffset': latAccelOffset, 'frictionCoefficient': friction_coeff})
         self.invalid_values_tracker = max(0.0, self.invalid_values_tracker - 0.5)
       else:
+        print("liveTorqueParameters.liveValid ========= ", False)
         cloudlog.exception("Live torque parameters are outside acceptable bounds.")
         liveTorqueParameters.liveValid = False
         self.invalid_values_tracker += 1.0
