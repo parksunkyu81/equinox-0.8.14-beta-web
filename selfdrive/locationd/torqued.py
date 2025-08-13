@@ -269,6 +269,7 @@ class TorqueEstimator:
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
         print("vego =========================================", vego)
         #steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
+        steer = 0.0
 
         print("self.raw_points['carControl_t'] ============================", self.raw_points['carControl_t'])
         print("elf.raw_points['steer_torque'] ============================", self.raw_points['steer_torque'])
