@@ -217,6 +217,17 @@ class TorqueEstimator:
     return (self.max_friction >= friction >= self.min_friction) and \
            (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
+  def safe_interp(x, xp, fp):
+    if len(xp) == 0 or len(fp) == 0:
+      return np.zeros_like(np.atleast_1d(x), dtype=float)
+    # xp, fp 정렬 보장
+    xp_arr = np.array(xp)
+    fp_arr = np.array(fp, dtype=float)
+    sorted_idx = np.argsort(xp_arr)
+    xp_sorted = xp_arr[sorted_idx]
+    fp_sorted = fp_arr[sorted_idx]
+    return np.interp(x, xp_sorted, fp_sorted)
+
   def handle_log(self, t, which, msg):
     print("which===============", which)
 
@@ -237,13 +248,21 @@ class TorqueEstimator:
         if len(self.raw_points['carControl_t']) == 0 or len(self.raw_points['active']) == 0:
           # 보간 불가. 기본값 처리
           active = np.zeros_like(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), dtype=bool)
+          print("active faile =========================================", all(active))
         else:
           active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
                              self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
 
-        steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-                                  self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
+        #steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+        #                          self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
+
+        interp_x = np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL)
+        steer_override = safe_interp(interp_x,
+                                     self.raw_points['carState_t'],
+                                     self.raw_points['steer_override']).astype(bool)
+
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
+        print("vego =========================================", vego)
         steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
 
