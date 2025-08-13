@@ -246,11 +246,14 @@ class TorqueEstimator:
         #                   self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
 
         current_lkas_enable = False
-
         if len(self.raw_points.get("lkas_enable", [])) > 0:
           current_lkas_enable = self.raw_points["lkas_enable"][-1]
 
-        print("current_lkas_enable =========================================>", current_lkas_enable)
+        #print("current_lkas_enable =========================================>", current_lkas_enable)
+
+        active = False
+        if (current_lkas_enable and (vego*3.6) >= 10):
+          active = True
 
         # iterable 내 모든 값이 거짓(False)일 때 True가 됨
         steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
@@ -278,7 +281,7 @@ class TorqueEstimator:
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
         #        abs(lateral_acc) <= LAT_ACC_THRESHOLD):
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
-        if current_lkas_enable and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
+        if active and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
           abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           print("Adding point =========================================++++++++")
           self.filtered_points.add_point(float(steer), float(lateral_acc))
