@@ -22,7 +22,7 @@ MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
 
-MIN_VEL = 5.5  # 15 m/s
+MIN_VEL = 2.8  # 15 m/s
 FRICTION_FACTOR = 1.5
 FACTOR_SANITY = 0.5
 FRICTION_SANITY = 0.5
@@ -229,8 +229,6 @@ class TorqueEstimator:
     return np.interp(x, xp_sorted, fp_sorted)
 
   def handle_log(self, t, which, msg):
-    print("which===============", which)
-
     if which == "carControl":
       self.raw_points["carControl_t"].append(t + self.lag)
       self.raw_points["steer_torque"].append(-msg.actuatorsOutput.steer)
@@ -239,18 +237,24 @@ class TorqueEstimator:
       self.raw_points["carState_t"].append(t + self.lag)
       self.raw_points["vego"].append(msg.vEgo)
       self.raw_points["steer_override"].append(msg.steeringPressed)
+      self.raw_points["lkas_enable"].append(msg.lkasEnable)
     elif which == "liveLocationKalman":
       if len(self.raw_points['steer_torque']) == self.hist_len:
         yaw_rate = msg.angularVelocityCalibrated.value[2]
         roll = msg.orientationNED.value[0]
-        active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-                           self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+        #active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+        #                   self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+
+        current_lkas_enable = False
+
+        if len(self.raw_points.get("lkas_enable", [])) > 0:
+          current_lkas_enable = self.raw_points["lkas_enable"][-1]
+
+        print("current_lkas_enable =========================================>", current_lkas_enable)
 
         # iterable 내 모든 값이 거짓(False)일 때 True가 됨
         steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
                                   self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
-
-        print("steer_override =========================================", steer_override)
 
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
         #print("vego =========================================>", vego > MIN_VEL)
@@ -274,7 +278,7 @@ class TorqueEstimator:
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
         #        abs(lateral_acc) <= LAT_ACC_THRESHOLD):
         #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
-        if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
+        if current_lkas_enable and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (
           abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           print("Adding point =========================================++++++++")
           self.filtered_points.add_point(float(steer), float(lateral_acc))
