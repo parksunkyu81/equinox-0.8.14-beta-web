@@ -271,7 +271,7 @@ class TorqueEstimator:
         #steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
 
         print("self.raw_points['carControl_t'] ============================", self.raw_points['carControl_t'])
-        print("elf.raw_points['steer_torque'] ============================", elf.raw_points['steer_torque'])
+        print("elf.raw_points['steer_torque'] ============================", self.raw_points['steer_torque'])
 
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
 
