@@ -251,10 +251,6 @@ class TorqueEstimator:
 
         #print("current_lkas_enable =========================================>", current_lkas_enable)
 
-        active = False
-        if (current_lkas_enable and (vego*3.6) >= 10):
-          active = True
-
         # iterable 내 모든 값이 거짓(False)일 때 True가 됨
         steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
                                   self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
@@ -262,6 +258,10 @@ class TorqueEstimator:
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
         #print("vego =========================================>", vego > MIN_VEL)
         steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
+
+        active = False
+        if (current_lkas_enable and abs(vego * 3.6) >= 10):
+          active = True
 
         #print("self.raw_points['carControl_t'] ============================", self.raw_points['carControl_t'])
         #print("elf.raw_points['steer_torque'] ============================", self.raw_points['steer_torque'])
