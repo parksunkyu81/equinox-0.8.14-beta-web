@@ -270,10 +270,8 @@ class TorqueEstimator:
         print("vego =========================================", vego)
         #steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
 
-        if 'carState' in self.sm:
-          steer = self.sm['carState'].steeringAngleDeg  # 단위 및 의미는 환경에 맞게 조정
-        else:
-          steer = 0.0  # 더 이상 대체할 데이터가 없으면 0.0으로 기본값 처리
+        print("self.raw_points['carControl_t'] ============================", self.raw_points['carControl_t'])
+        print("elf.raw_points['steer_torque'] ============================", elf.raw_points['steer_torque'])
 
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
 
