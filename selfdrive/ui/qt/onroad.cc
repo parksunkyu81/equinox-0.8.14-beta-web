@@ -523,33 +523,64 @@ void NvgWindow::drawHud(QPainter &p) {
                       cpuUsage,
                       device_State.getMemoryUsagePercent(),
   */
-  QString infoText;
+
   QString liveValidStr;
-  if (controls_state.getTorqueLiveValid()) {
-  // ON 상태 - 파란색
-    liveValidStr = "<font color='#0000FF'>ON</font>";
-  } else {
-    // OFF 상태 - 빨간색
-    liveValidStr = "<font color='#FF0000'>OFF</font>";
-  }
-
-  // getTotalBucketPoints 색상 조건 처리
-  float bucketPoints = controls_state.getTotalBucketPoints();
   QString bucketPointsStr;
-  if (bucketPoints < 4000) {
-    bucketPointsStr = QString("<font color='#FF0000'>%.2f</font>").arg(bucketPoints); // 빨간색
+
+  // LiveValid 상태 문자열
+  if (controls_state.getTorqueLiveValid()) {
+        liveValidStr = "ON";
   } else {
-    bucketPointsStr = QString("<font color='#0000FF'>%.2f</font>").arg(bucketPoints); // 파란색
+        liveValidStr = "OFF";
   }
 
-  infoText.sprintf("(LiveValid:%s AccelFactor:%.2f/Friction:%.2f/BucketPoint:%s) SR(%.2f) SAD(%.2f)",
-                     liveValidStr.toStdString().c_str(),
-                     controls_state.getLatAccelFactor(),
-                     controls_state.getFriction(),
-                     bucketPointsStr.toStdString().c_str(),
-                     controls_state.getSteerRatio(),
-                     controls_state.getSteerActuatorDelay()
-                     );
+  // getTotalBucketPoints 문자열
+  float bucketPoints = controls_state.getTotalBucketPoints();
+  bucketPointsStr = QString::number(bucketPoints, 'f', 2);
+
+  // 최종 infoText 문자열
+  QString infoText = QString("(LiveValid:%1 AccelFactor:%2/Friction:%3/BucketPoint:%4) SR(%5) SAD(%6)")
+                           .arg(liveValidStr)
+                           .arg(controls_state.getLatAccelFactor(), 0, 'f', 2)
+                           .arg(controls_state.getFriction(), 0, 'f', 2)
+                           .arg(bucketPointsStr)
+                           .arg(controls_state.getSteerRatio(), 0, 'f', 2)
+                           .arg(controls_state.getSteerActuatorDelay(), 0, 'f', 2);
+
+  // QLabel에 색 적용
+  QLabel* label = new QLabel(parent);
+
+  // LiveValid 색상 적용
+  QColor liveColor = controls_state.getTorqueLiveValid() ? QColor(0,0,255) : QColor(255,0,0);
+
+  // BucketPoints 색상 적용
+  QColor bucketColor = bucketPoints < 4000 ? QColor(255,0,0) : QColor(0,0,255);
+
+  // 글자별 색상을 바꾸려면 QTextDocument 또는 setTextFormat + QTextCursor 사용
+  QTextDocument* doc = new QTextDocument();
+  QTextCursor cursor(doc);
+
+  // LiveValid
+  QTextCharFormat liveFormat;
+  liveFormat.setForeground(liveColor);
+  cursor.insertText("LiveValid:", QTextCharFormat());
+  cursor.insertText(liveValidStr, liveFormat);
+
+  // 나머지 문자열
+  cursor.insertText(QString(" AccelFactor:%1/Friction:%2/BucketPoint:").arg(
+                        controls_state.getLatAccelFactor(),0,'f',2).arg(
+                        controls_state.getFriction(),0,'f',2));
+
+  QTextCharFormat bucketFormat;
+  bucketFormat.setForeground(bucketColor);
+  cursor.insertText(bucketPointsStr, bucketFormat);
+
+  cursor.insertText(QString(" SR(%1) SAD(%2)")
+                        .arg(controls_state.getSteerRatio(),0,'f',2)
+                        .arg(controls_state.getSteerActuatorDelay(),0,'f',2));
+
+  // QLabel에 적용
+  label->setDocument(doc);
 
 
   /*infoText.sprintf("(FACT:%.2f,FRI:%.2f,PT:%.0f) TCO(%.2f) SR(%.2f) SAD(%.2f) CURVE(%.2f) MIN_TR(%.1f) DF_MOD(%.1f)",
