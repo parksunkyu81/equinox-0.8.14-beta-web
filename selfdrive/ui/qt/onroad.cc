@@ -526,8 +526,16 @@ void NvgWindow::drawHud(QPainter &p) {
   QString infoText;
   QString liveValidStr;
 
-  infoText.sprintf("LiveValid:%s(AccelFactor:%.2f / Friction:%.2f / BucketPoint:%s) SR(%.2f) SAD(%.2f)",
-                     controls_state.getTorqueLiveValid(),
+  bool torqueLiveValid = controls_state.getTorqueLiveValid();
+  if(torqueLiveValid == true) {
+    liveValidStr = "ON";
+  }
+  else {
+    liveValidStr = "OFF";
+  }
+
+  infoText.sprintf("LiveValid:%s (AccelFactor:%.2f / Friction:%.2f / BucketPoint:%.0f) SR(%.2f) SAD(%.2f)",
+                     liveValidStr,
                      controls_state.getLatAccelFactor(),
                      controls_state.getFriction(),
                      controls_state.getTotalBucketPoints(),
