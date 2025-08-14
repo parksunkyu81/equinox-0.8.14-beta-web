@@ -18,7 +18,7 @@ ACCEL_MAX_ISO = 2.0
 """
 # Equinox 2020 Diesel + Comma Pedal tuned values
 EQUINOX_DIESEL_PEDAL_CONFIG = {
-  "ACCEL_MIN": -4.2,
+  "ACCEL_MIN": -4.5,
   "ACCEL_MAX": 1.0,
   "ACCEL_RISE_RATE": 0.5,
   "ACCEL_FALL_RATE": 3.0,
