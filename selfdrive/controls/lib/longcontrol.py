@@ -36,16 +36,7 @@ def get_long_tuning_config(CP):
   Applies Equinox Diesel + Comma Pedal config when detected,
   otherwise keeps safe base defaults.
   """
-  config = BASE_CONFIG.copy()
-  try:
-    car_name = (getattr(CP, "carName", "") or "").lower()
-    powertrain = (getattr(CP, "powertrain", "") or "").lower()
-    has_pedal = bool(getattr(CP, "commaPedal", False) or getattr(CP, "hasCommaPedal", False))
-  except Exception:
-    car_name, powertrain, has_pedal = "", "", False
-
-  if "equinox" in car_name and "diesel" in powertrain and has_pedal:
-    config.update(EQUINOX_DIESEL_PEDAL_CONFIG)
+  config = EQUINOX_DIESEL_PEDAL_CONFIG.copy()
 
   return config
 
