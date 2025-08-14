@@ -12,6 +12,19 @@ OpenPilot 0.8.14 – planner.py (Equinox 2020 Diesel + Comma Pedal aware, CP-bas
 이 파일은 stock 구조를 유지하면서, 차종/하드웨어(CP) 값을 바탕으로
 가속/감속 한계, Soft catch-up 상한, 연속성 제약 등을 자동 스케일링합니다.
 Equinox 2020 Diesel + Comma Pedal 조합을 감지하면 더 공격적인 엔진브레이크/더 부드러운 가속을 적용합니다.
+
+*가속 제한 확인 : A_MAX_FREE와 A_MAX_FOLLOW를 낮춰 급가속 방지
+
+*엔진 브레이크 강화 : A_MIN_FOLLOW를 낮춰 브레이크 페달 사용 최소화
+
+*연속성 확보 : CONTINUITY를 0.02~0.03 정도로 설정 → 승차감 개선
+
+*시내 주행 세팅 : LOW_SPEED_A_MAX_CAP = 0.25, SOFT_CATCH_A_MAX = 0.25~0.3, 간격 좁히면서도 부드럽게 가속
+
+*테스트 반복 : 실제 주행과 시뮬레이션 확인 후 값 미세 조정
+
+
+
 """
 
 import math
