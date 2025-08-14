@@ -158,28 +158,22 @@ class CarInterface(CarInterfaceBase):
                                                                              tire_stiffness_factor=tire_stiffness_factor)
 
         # longitudinal
-        # GPT recommand code
-        # 가속감이 줄어들고, 더 부드러운 가속 및 감속이 가능해지며, 연비가 개선
+        # --- 서울 시내용 longitudinal tuning ---
         """
-        0~50km/h : 반응 빠르지만 안정적
+        저속/고속 모두 자연스럽게 가속 억제
 
-        50~80km/h : 가속곡선 완만, 감속도 자연스러움
+        앞차와 가까워지면 c.accel 값 줄어 급가속 방지
 
-        80~130km/h : 거의 일정한 크루징 → 연비 최적화
+        상대속도 vRel 반영으로 추돌 위험 감소
         
-        * 낮은 속도에서는 반응을 살려 0~50km/h 구간을 조금 강하게
-        * 고속에서는 급가속을 억제, 부드럽게 50~130km/h 구간을 완만하게
-        -> 효과: 저속은 충분히 민감하게, 고속은 완만하게 → 편안하고 연비 개선
+        엑셀 페달 최소화 → 연비/승차감 개선
+        
+        클립 범위: 최소 -3 m/s², 최대 +1.2 m/s²
         """
-        ret.longitudinalTuning.kpBP = [0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
-                                       30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
-                                       80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
+        ret.longitudinalTuning.kpBP = [0., 5., 10., 20., 30., 50., 60., 80., 130.]
         ret.longitudinalTuning.kpV = [0.82, 0.78, 0.72, 0.68, 0.63, 0.55, 0.50, 0.44, 0.38]
-        # 저속: 오차 빠르게 보정
-        # 고속: 서서히 보정 → 급가속 억제
-        ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
+        ret.longitudinalTuning.kiBP = [0., 25., 130.]
         ret.longitudinalTuning.kiV = [0.16, 0.11, 0.065]
-        # 민감도 줄이고 부드럽게
         ret.longitudinalActuatorDelayLowerBound = 0.09
         ret.longitudinalActuatorDelayUpperBound = 0.15
 
@@ -228,27 +222,25 @@ class CarInterface(CarInterfaceBase):
         EXTRA_GEARS = [GearShifter.sport, GearShifter.low, GearShifter.eco, GearShifter.manumatic]
         events = self.create_common_events(ret, extra_gears=EXTRA_GEARS, pcm_enable=self.CS.CP.pcmCruise)
 
-        # if ret.vEgo < self.CP.minEnableSpeed:
-        #  events.add(EventName.belowEngageSpeed)
-        # if self.CS.park_brake:
-        #  events.add(EventName.parkBrake)
-        # if ret.cruiseState.standstill:
-        #  events.add(EventName.resumeRequired)
-        # if (self.CS.CP.carFingerprint not in NO_ASCM) and self.CS.pcm_acc_status == AccState.FAULTED:
-        #  events.add(EventName.accFaulted)
-        # if ret.vEgo < self.CP.minSteerSpeed:
-        #  events.add(car.CarEvent.EventName.belowSteerSpeed)
-
-        # handle button presses
-        # for b in ret.buttonEvents:
-        # do enable on both accel and decel buttons
-        #  if b.type in (ButtonType.accelCruise, ButtonType.decelCruise) and not b.pressed:
-        #    events.add(EventName.buttonEnable)
-        # do disable on button down
-        #  if b.type == ButtonType.cancel and b.pressed:
-        #    events.add(EventName.buttonCancel)
-
-        ###
+        # --- 앞차 거리 + 급가속 억제 통합 ---
+        if hasattr(ret, 'dRel') and ret.dRel is not None and hasattr(ret, 'vRel') and ret.vRel is not None:
+            # 목표 거리: 속도에 따라 최소 5m, 최대 7m
+            target_gap = max(5.0, min(ret.vEgo * 1.2, 7.0))
+            # 거리 기반 비율: 1보다 크면 1로 제한
+            gap_ratio = min(ret.dRel / target_gap, 1.0)
+            # 상대속도 기반 가속 억제: 앞차와 가까워지면 0~1 사이 비율
+            rel_factor = max(0.0, min(1.0, 1 - ret.vRel / 5.0))
+            # 최종 가속 조정: 거리 + 상대속도 반영
+            accel_mod = gap_ratio * 0.6 + 0.4
+            accel_mod *= rel_factor
+            # 엑셀 페달 최소화 + 급가속 억제
+            c.accel = np.clip(c.accel * accel_mod, -3.0, 1.2)
+        elif hasattr(ret, 'dRel') and ret.dRel is not None:
+            # 상대속도 정보 없으면 거리 기반만 적용
+            target_gap = max(5.0, min(ret.vEgo * 1.2, 7.0))
+            gap_ratio = min(ret.dRel / target_gap, 1.0)
+            accel_mod = gap_ratio * 0.6 + 0.4
+            c.accel = np.clip(c.accel * accel_mod, -3.0, 1.2)
 
         if self.CP.enableGasInterceptor:
             if not self.CS.main_on:  # lat dis-engage

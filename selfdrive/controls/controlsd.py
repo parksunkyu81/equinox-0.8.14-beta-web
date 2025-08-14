@@ -1081,6 +1081,7 @@ class Controls:
         controlsState.friction = float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered)
         controlsState.totalBucketPoints = float(self.sm['liveTorqueParameters'].totalBucketPoints)
         controlsState.torqueCmd = float(torque_cmd)
+        controlsState.torqueLiveValid = bool(self.sm['liveTorqueParameters'].liveValid)
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
@@ -1110,7 +1111,7 @@ class Controls:
         self.pm.send('controlsState', dat)
 
         # live Torque
-        print("m['liveTorqueParameters'].liveValid ====== ",float(self.sm['liveTorqueParameters'].liveValid))
+        """print("m['liveTorqueParameters'].liveValid ====== ",float(self.sm['liveTorqueParameters'].liveValid))
         print("m['liveTorqueParameters'].latAccelFactorRaw ====== ",float(self.sm['liveTorqueParameters'].latAccelFactorRaw))
         print("m['liveTorqueParameters'].latAccelOffsetRaw ====== ",float(self.sm['liveTorqueParameters'].latAccelOffsetRaw))
         print("m['liveTorqueParameters'].frictionCoefficientRaw ====== ",float(self.sm['liveTorqueParameters'].frictionCoefficientRaw))
@@ -1118,6 +1119,7 @@ class Controls:
         print("m['liveTorqueParameters'].latAccelOffsetFiltered ====== ",float(self.sm['liveTorqueParameters'].latAccelOffsetFiltered))
         print("m['liveTorqueParameters'].frictionCoefficientFiltered ====== ",float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered))
         print("m['liveTorqueParameters'].totalBucketPoints ====== ",float(self.sm['liveTorqueParameters'].totalBucketPoints))
+        """
 
         # carState
         car_events = self.events.to_msg()
