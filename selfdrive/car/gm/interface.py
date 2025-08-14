@@ -160,24 +160,64 @@ class CarInterface(CarInterfaceBase):
         # longitudinal
         # --- 서울 시내용 longitudinal tuning ---
         """
-        저속/고속 모두 자연스럽게 가속 억제
+        [안전 적용 & 미세조정 가이드]
 
-        앞차와 가까워지면 c.accel 값 줄어 급가속 방지
-
-        상대속도 vRel 반영으로 추돌 위험 감소
+        - 먼저 한산한 구간에서 0→ 50→ 0 km/h 반복해보며 급가속/급감속 흔적이 있는지 확인.
+        - 시내에서 붙는 느낌이 너무 무디다면 kpV의 0/5/10km/h 지점을 각각 +0.02씩 올려보세요.
+        - 고속에서 가속이 답답하면 50~80km/h 지점 kpV만 +0.02~+0.04 범위로 소폭 보강.
+        - 감속 시 엔진브레이크가 덜 느껴진다면 kiV(25/130 구간)를 각각 -0.01씩 낮춰 재테스트.
+        - 가능한 경우, kfV(feedforward)도 -0.02~-0.05 범위에서 추가 감쇠하면 “급히 당기는 느낌”이 더 줄어듭니다.
         
-        엑셀 페달 최소화 → 연비/승차감 개선
+        ret.longitudinalTuning.kpBP = [0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
+                                       30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
+                                       80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
+        ret.longitudinalTuning.kpV = [0.82, 0.76, 0.68, 0.63, 0.58, 0.53, 0.48, 0.43, 0.39]
+        ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
+        ret.longitudinalTuning.kiV = [0.16, 0.12, 0.08]
+        ret.longitudinalActuatorDelayLowerBound = 0.05  # 값을 줄이면 액츄에이터의 지연시간이 감소하여 보다 빠른 응답
+        ret.longitudinalActuatorDelayUpperBound = 0.1
         
-        클립 범위: 최소 -3 m/s², 최대 +1.2 m/s²
         """
-        ret.longitudinalTuning.kpBP = [0., 5., 10., 20., 30., 50., 60., 80., 130.]
-        ret.longitudinalTuning.kpV = [1.00, 0.95, 0.85, 0.75, 0.68, 0.58, 0.52, 0.46, 0.40]  # 저속 구간 강화
+        # 속도 브레이크포인트 (m/s 단위 주의)
+        ret.longitudinalTuning.kpBP = [
+            0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
+                30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
+                80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
+        ]
 
-        ret.longitudinalTuning.kiBP = [0., 25., 130.]
-        ret.longitudinalTuning.kiV = [0.20, 0.13, 0.07]  # 저속에서 적분값 강화
+        # 비례게인 (kp)
+        # - 저속(0~10km/h) 약간 상향 → 시내에서 간격을 좁게 유지하면서도 "천천히 밀어주는" 느낌
+        # - 중/고속 점진 하향 → 급가속 억제, 감속 시 스로틀 개입 최소화(엔진브레이크 체감↑)
+        ret.longitudinalTuning.kpV = [
+            0.84,  # 0 km/h
+            0.80,  # 5 km/h
+            0.74,  # 10 km/h
+            0.66,  # 20 km/h
+            0.58,  # 30 km/h
+            0.50,  # 50 km/h
+            0.46,  # 60 km/h
+            0.42,  # 80 km/h
+            0.36  # 130 km/h
+        ]
 
-        ret.longitudinalActuatorDelayLowerBound = 0.07  # 기존 0.09 → 더 민감하게
-        ret.longitudinalActuatorDelayUpperBound = 0.12  # 기존 0.15 → 반응 지연 축소
+        # 적분 브레이크포인트 (m/s)
+        ret.longitudinalTuning.kiBP = [
+            0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
+        ]
+
+        # 적분게인 (ki)
+        # - 전체적으로 소폭 하향 → 오차 보정은 하되 “급가속/튀는 보정” 억제
+        # - 감속 시 스로틀 재개입이 약화돼 엔진브레이크 유지감 강화
+        ret.longitudinalTuning.kiV = [
+            0.12,  # 0 km/h
+            0.08,  # 25 km/h
+            0.05  # 130 km/h
+        ]
+
+        # 액추에이터 지연 추정
+        # - 응답성은 확보하되 과도예민 방지(갑작스런 속도상승 억제)
+        ret.longitudinalActuatorDelayLowerBound = 0.03
+        ret.longitudinalActuatorDelayUpperBound = 0.08
 
         ret.steerLimitTimer = 0.4
         ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz instead of standard 20Hz
