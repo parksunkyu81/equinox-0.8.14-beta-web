@@ -178,6 +178,10 @@ class CarInterface(CarInterfaceBase):
         ret.longitudinalActuatorDelayUpperBound = 0.1
         
         """
+        # ------------------------------
+        # 안정적이고 인간같은 감속 중심 튜닝 (kfBP 없음)
+        # ------------------------------
+
         # 속도 브레이크포인트 (m/s)
         ret.longitudinalTuning.kpBP = [
             0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
@@ -185,44 +189,46 @@ class CarInterface(CarInterfaceBase):
                 80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
         ]
 
-        # 비례 게인(kp) - 저속 40~50% 강화
+        # 비례게인(kp)
+        # - 저속: 적당히 반응하지만 과민하지 않게 (사람처럼 반응 후 부드럽게)
+        # - 중/고속: 자연스럽게 완만하게 반응
         ret.longitudinalTuning.kpV = [
-            1.26,  # 0 km/h  (0.84 -> 1.5x)
-            1.20,  # 5 km/h
-            1.11,  # 10 km/h
-            0.99,  # 20 km/h
-            0.88,  # 30 km/h
-            0.55,  # 50 km/h
-            0.50,  # 60 km/h
-            0.45,  # 80 km/h
-            0.38  # 130 km/h
+            1.10,  # 0 km/h   (민첩성 유지)
+            1.05,  # 5 km/h
+            1.00,  # 10 km/h
+            0.92,  # 20 km/h
+            0.85,  # 30 km/h
+            0.60,  # 50 km/h
+            0.55,  # 60 km/h
+            0.48,  # 80 km/h
+            0.40  # 130 km/h
         ]
 
-        # 적분 브레이크포인트
+        # 적분 브레이크포인트 (m/s)
         ret.longitudinalTuning.kiBP = [
             0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
         ]
 
-        # 적분 게인(ki) - 저속에서 조금 보강
+        # 적분게인(ki) — 감속 시 목표를 천천히 맞추도록 보강 (저속에서 특히)
+        # ki를 키우면 '지속적 오차'를 줄여서 가속 명령을 일정하게 만들어 브레이크 사용을 줄임
         ret.longitudinalTuning.kiV = [
-            0.16,  # 0 km/h (기존 0.12 → 출발 보강)
-            0.10,  # 25 km/h
-            0.05  # 130 km/h
+            0.20,  # 0 km/h (기존보다 올려 출발/저속에서 잔여오차 보정)
+            0.12,  # 25 km/h
+            0.06  # 130 km/h
         ]
 
-        # Feed-forward (kf) - 가속 응답성 강화
-        ret.longitudinalTuning.kfBP = [
-            0., 50. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
-        ]
-        ret.longitudinalTuning.kfV = [
-            0.015,  # 저속 (기존보다 ↑)
-            0.012,  # 중속
-            0.010  # 고속
-        ]
+        # 액추에이터 지연 — 약간 더 보수적으로 해서 과도한 명령 억제
+        ret.longitudinalActuatorDelayLowerBound = 0.04
+        ret.longitudinalActuatorDelayUpperBound = 0.10
 
-        # 액추에이터 지연 (기존 유지)
-        ret.longitudinalActuatorDelayLowerBound = 0.03
-        ret.longitudinalActuatorDelayUpperBound = 0.08
+        # 정지/출발 제어 관련 (브레이크 수동이라고 했으니 서보/정지 보정 최소화)
+        # 정지 시 너무 강하게 브레이크를 유도하지 않도록 stoppingControl 설정 유지
+        try:
+            ret.stoppingControl = True
+            # 정지 시 엔진 브레이크를 활용하되, 너무 강하지 않게 설정(값이 차량/빌드마다 다름)
+            ret.stopAccel = -1.2  # 사람이 브레이크 없이 감속할 때의 편한 감속값 (m/s^2)
+        except Exception:
+            pass
 
         ret.steerLimitTimer = 0.4
         ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz instead of standard 20Hz
