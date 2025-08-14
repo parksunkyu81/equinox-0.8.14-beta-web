@@ -591,8 +591,8 @@ def recommended_torque_tune_for_equinox_2020_diesel():
   - kf 등은 torque 컨트롤러 내 기본값 사용 권장
   """
   return {
-    "latAccelFactor": 4.2,   # 기본 4.2에서 ±50% sanity 방어
-    "friction": 0.18,
+    "latAccelFactor": 2.4,   # 기본 4.2에서 ±50% sanity 방어
+    "friction": 0.175,        # 0.18
   }
 
 
