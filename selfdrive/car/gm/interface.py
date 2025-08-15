@@ -221,6 +221,15 @@ class CarInterface(CarInterfaceBase):
         ret.longitudinalActuatorDelayLowerBound = 0.04
         ret.longitudinalActuatorDelayUpperBound = 0.10
 
+        # 정지/출발 제어 관련 (브레이크 수동이라고 했으니 서보/정지 보정 최소화)
+        # 정지 시 너무 강하게 브레이크를 유도하지 않도록 stoppingControl 설정 유지
+        try:
+            ret.stoppingControl = True
+            # 정지 시 엔진 브레이크를 활용하되, 너무 강하지 않게 설정(값이 차량/빌드마다 다름)
+            ret.stopAccel = -1.2  # 사람이 브레이크 없이 감속할 때의 편한 감속값 (m/s^2)
+        except Exception:
+            pass
+
         ret.steerLimitTimer = 0.4
         ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz instead of standard 20Hz
 
