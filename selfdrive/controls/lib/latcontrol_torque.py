@@ -70,6 +70,7 @@ class LatControlTorque(LatControl):
         actual_curvature = interp(CS.vEgo, [2.0, 5.0], [actual_curvature_vm, actual_curvature_llk])
         curvature_deadzone = 0.0
       desired_lateral_accel = desired_curvature * CS.vEgo ** 2
+      desired_lateral_jerk = desired_curvature_rate * CS.vEgo ** 2
 
       # desired rate is the desired rate of change in the setpoint, not the absolute desired curvature
       # desired_lateral_jerk = desired_curvature_rate * CS.vEgo ** 2
@@ -90,16 +91,25 @@ class LatControlTorque(LatControl):
       measurement = actual_lateral_accel + low_speed_factor * actual_curvature
 
       error = setpoint - measurement
-      pid_log.error = self.torque_from_lateral_accel(lateral_accel_value=error,
-                                                     torque_params=self.live_torque_params)
+      #pid_log.error = self.torque_from_lateral_accel(lateral_accel_value=error,
+      #                                               torque_params=self.live_torque_params)
 
-      ff = self.torque_from_lateral_accel(
+
+
+      """ff = self.torque_from_lateral_accel(
         lateral_accel_value=desired_lateral_accel - params.roll * ACCELERATION_DUE_TO_GRAVITY,
         torque_params=self.live_torque_params,
         lateral_accel_error=error,
         lateral_accel_deadzone=lateral_accel_deadzone,
         friction_compensation=True
-      )
+      )"""
+      ff = desired_lateral_accel - params.roll * ACCELERATION_DUE_TO_GRAVITY
+      # convert friction into lateral accel units for feedforward
+      friction_compensation = interp(desired_lateral_jerk, [-JERK_THRESHOLD, JERK_THRESHOLD],
+                                     [-self.friction, self.friction])
+
+      ff += friction_compensation / self.CP.lateralTuning.torque.kf
+
       freeze_integrator = steer_limited or CS.steeringPressed or CS.vEgo < 5
       output_torque = self.pid.update(pid_log.error,
                                       feedforward=ff,
