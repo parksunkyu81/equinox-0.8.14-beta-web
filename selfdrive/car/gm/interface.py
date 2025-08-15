@@ -191,26 +191,26 @@ class CarInterface(CarInterfaceBase):
             130. * CV.KPH_TO_MS
         ]
 
-        # 전체적으로 절반 이하로 감소, 저속부만 약간 더 유지
+        # 기존 안정형 대비 20% 증가
         ret.longitudinalTuning.kpV = [
-            0.60,  # 0 km/h
-            0.58,  # 5 km/h
-            0.55,  # 10 km/h
-            0.50,  # 20 km/h
-            0.45,  # 30 km/h
-            0.40,  # 40 km/h
-            0.38,  # 50 km/h
-            0.36,  # 60 km/h
-            0.34,  # 70 km/h
-            0.32,  # 80 km/h
-            0.30,  # 90 km/h
-            0.28,  # 100 km/h
-            0.27,  # 110 km/h
-            0.25  # 130 km/h
+            0.72,  # 0 km/h
+            0.70,  # 5 km/h
+            0.66,  # 10 km/h
+            0.60,  # 20 km/h
+            0.54,  # 30 km/h
+            0.48,  # 40 km/h
+            0.46,  # 50 km/h
+            0.43,  # 60 km/h
+            0.41,  # 70 km/h
+            0.38,  # 80 km/h
+            0.36,  # 90 km/h
+            0.34,  # 100 km/h
+            0.32,  # 110 km/h
+            0.30  # 130 km/h
         ]
 
         ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        ret.longitudinalTuning.kiV = [0.12, 0.09, 0.06]
+        ret.longitudinalTuning.kiV = [0.14, 0.11, 0.072]
 
         ret.longitudinalActuatorDelayLowerBound = 0.05
         ret.longitudinalActuatorDelayUpperBound = 0.1

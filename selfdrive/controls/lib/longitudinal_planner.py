@@ -39,12 +39,12 @@ _A_CRUISE_MIN_V_FOLLOWING = [-1.5, -1.5, -1.2, -1.0, -0.8]
 _A_CRUISE_MIN_V = [-0.8, -1.0, -0.8, -0.5, -0.3]
 _A_CRUISE_MIN_BP = [0., 15., 30., 55., 85.]
 
-# 최대 가속도를 기존 대비 절반 수준으로 축소
-_A_CRUISE_MAX_V = [0.45, 0.40, 0.35, 0.30, 0.25]
-_A_CRUISE_MAX_V_FOLLOWING = [0.50, 0.45, 0.38, 0.30, 0.25]
+# 안정형 대비 20% 증가
+_A_CRUISE_MAX_V = [0.54, 0.48, 0.42, 0.36, 0.30]
+_A_CRUISE_MAX_V_FOLLOWING = [0.60, 0.54, 0.46, 0.36, 0.30]
 _A_CRUISE_MAX_BP = _A_CRUISE_MIN_BP
 
-_A_TOTAL_MAX_V = [1.2, 1.5, 2.0]  # 회전시 가속도도 절반으로
+_A_TOTAL_MAX_V = [1.44, 1.8, 2.4]
 _A_TOTAL_MAX_BP = [0., 25., 55.]
 
 def calc_cruise_accel_limits(v_ego):

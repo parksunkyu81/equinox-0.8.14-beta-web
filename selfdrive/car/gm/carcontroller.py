@@ -77,10 +77,10 @@ class CarController():
           acc_mult = interp(CS.out.vEgo,
                             [0., 10.0 * CV.KPH_TO_MS, 18.0 * CV.KPH_TO_MS, 30 * CV.KPH_TO_MS,
                              60 * CV.KPH_TO_MS, 80 * CV.KPH_TO_MS, 100 * CV.KPH_TO_MS],
-                            [0.10, 0.11, 0.12, 0.14, 0.15, 0.16, 0.17]
+                            [0.12, 0.132, 0.144, 0.168, 0.18, 0.192, 0.204]  # +20% 상승
                             )
           pedal_command = acc_mult * actuators.accel
-          self.comma_pedal = clip(pedal_command, 0., 0.60)  # 최대 0.6으로 제한
+          self.comma_pedal = clip(pedal_command, 0., 0.72)  # 최대치도 +20%
 
           # longitudinal with FrogPilot
           """zero = 0.15625  # 40/256
