@@ -7,25 +7,35 @@ from selfdrive.modeld.constants import T_IDXS
 
 LongCtrlState = car.CarControl.Actuators.LongControlState
 
+"""
+저속 0~10 km/h 구간에서 [ACCEL_RISE_RATE_LOW] = 5.0 → 목표 속도 도달 빠름.
+
+[CITY_SPEED_KPH_MIN] = 0 → 도심 boost 0 km/h부터 적용.
+
+[DEADZONE_ADD] = 0.05 → 저속에서 PID 민감도 증가.
+"""
+
 # ISO 기반 최소/최대 가속
 ACCEL_MIN_ISO = -3.5
 ACCEL_MAX_ISO = 2.0
 
-# 상수값으로 구간별 가속 최적화
+# 구간별 가속 최적화
 ACCEL_MIN = -4.5
 ACCEL_MAX = 2.5
-ACCEL_RISE_RATE = 2.7  # 단일 rate, 저속/고속 구분 제거
+ACCEL_RISE_RATE_LOW = 4.0    # 0~10 km/h 민첩 가속
+ACCEL_RISE_RATE_HIGH = 2.5   # 10 km/h 이상 안정적 가속
 ACCEL_FALL_RATE = 3.0
-CITY_VTARGET_BOOST_MIN = 0.015
-CITY_VTARGET_BOOST_MAX = 0.025
-CITY_SPEED_KPH_MIN = 10
+CITY_VTARGET_BOOST_MIN = 0.02
+CITY_VTARGET_BOOST_MAX = 0.03
+CITY_SPEED_KPH_MIN = 0
 CITY_SPEED_KPH_MAX = 60
-DEADZONE_ADD = 0.10
+DEADZONE_ADD = 0.05
 
 EQUINOX_DIESEL_PEDAL_CONFIG = {
     "ACCEL_MIN": ACCEL_MIN,
     "ACCEL_MAX": ACCEL_MAX,
-    "ACCEL_RISE_RATE": ACCEL_RISE_RATE,
+    "ACCEL_RISE_RATE_LOW": ACCEL_RISE_RATE_LOW,
+    "ACCEL_RISE_RATE_HIGH": ACCEL_RISE_RATE_HIGH,
     "ACCEL_FALL_RATE": ACCEL_FALL_RATE,
     "CITY_VTARGET_BOOST_MIN": CITY_VTARGET_BOOST_MIN,
     "CITY_VTARGET_BOOST_MAX": CITY_VTARGET_BOOST_MAX,
@@ -35,12 +45,10 @@ EQUINOX_DIESEL_PEDAL_CONFIG = {
 }
 
 def get_long_tuning_config(CP):
-    """차량 파라미터 기반 튜닝 설정 선택"""
     return EQUINOX_DIESEL_PEDAL_CONFIG.copy()
 
 def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
                              v_target_future, brake_pressed, cruise_standstill):
-    """LongControl 상태 전환"""
     accelerating = v_target_future > v_target
     stopping_condition = (v_ego < 2.0 and cruise_standstill) or \
                          (v_ego < CP.vEgoStopping and
@@ -61,7 +69,6 @@ class LongControl:
     def __init__(self, CP):
         self.CP = CP
         self.cfg = get_long_tuning_config(CP)
-
         self.long_control_state = LongCtrlState.off
         self.pid = PIDController(
             (CP.longitudinalTuning.kpBP, CP.longitudinalTuning.kpV),
@@ -80,7 +87,6 @@ class LongControl:
         self._last_v_target = v_pid
 
     def _city_vtarget_boost(self, v_ego):
-        """도심 주행 시 앞차 간격 타이트하게"""
         kph = v_ego * 3.6
         if kph <= self.cfg["CITY_SPEED_KPH_MIN"] or kph >= self.cfg["CITY_SPEED_KPH_MAX"]:
             return 0.0
@@ -88,8 +94,9 @@ class LongControl:
         return self.cfg["CITY_VTARGET_BOOST_MIN"] + frac * (self.cfg["CITY_VTARGET_BOOST_MAX"] - self.cfg["CITY_VTARGET_BOOST_MIN"])
 
     def _rate_limit(self, desired, last, v_ego):
-        """가속 command 단일 rate-limit 적용 (30km/h 이하 안정적인 구간 제거)"""
-        dv_max_up = self.cfg["ACCEL_RISE_RATE"] * DT_CTRL
+        kph = v_ego * 3.6
+        rise_rate = self.cfg["ACCEL_RISE_RATE_LOW"] if kph <= 10 else self.cfg["ACCEL_RISE_RATE_HIGH"]
+        dv_max_up = rise_rate * DT_CTRL
         dv_max_dn = self.cfg["ACCEL_FALL_RATE"] * DT_CTRL
         if desired > last:
             return min(desired, last + dv_max_up)
@@ -97,7 +104,6 @@ class LongControl:
             return max(desired, last - dv_max_dn)
 
     def update(self, active, CS, long_plan, accel_limits, t_since_plan):
-        """LongControl 업데이트 (상태 전환 + PID + rate limit 적용)"""
         speeds = long_plan.speeds
         if len(speeds) == CONTROL_N:
             v_target = interp(t_since_plan, T_IDXS[:CONTROL_N], speeds)
@@ -116,10 +122,8 @@ class LongControl:
             v_target_future = 0.0
             a_target = 0.0
 
-        # ISO 안전 범위 clip
         a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
 
-        # 가속 제한 합치기
         req_min, req_max = accel_limits
         tuned_min = self.cfg["ACCEL_MIN"]
         tuned_max = self.cfg["ACCEL_MAX"]
@@ -143,7 +147,6 @@ class LongControl:
             if boost > 0.0:
                 v_target *= (1.0 + boost)
 
-            # Rate-limit 적용
             v_target_ramped = self._rate_limit(v_target, self._last_v_target, CS.vEgo)
             self._last_v_target = v_target_ramped
             self.v_pid = v_target_ramped
@@ -162,7 +165,6 @@ class LongControl:
             if prevent_overshoot:
                 cmd = min(cmd, 0.0)
 
-            # 최종 clip + rate-limit
             cmd = clip(cmd, accel_limits[0], accel_limits[1])
             cmd = self._rate_limit(cmd, self._last_cmd_accel, CS.vEgo)
             self._last_cmd_accel = cmd
