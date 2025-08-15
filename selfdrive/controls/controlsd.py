@@ -740,7 +740,7 @@ class Controls:
         self.VM.update_params(x, sr)
 
         # Update Torque Params
-        if self.CP.lateralTuning.which() == 'torque':
+        """if self.CP.lateralTuning.which() == 'torque':
             if self.is_live_torque:
                 torque_params = self.sm['liveTorqueParameters']
 
@@ -758,7 +758,7 @@ class Controls:
                                                        torque_params.totalBucketPoints)
 
 
-            """else:
+            else:
                 self.torque_latAccelFactor = ntune_torque_get('latAccelFactor')  # LAT_ACCEL_FACTOR
                 self.torque_friction = ntune_torque_get('friction')  # FRICTION
                 self.torque_latAccelOffset = 1
