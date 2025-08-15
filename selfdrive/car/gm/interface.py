@@ -103,6 +103,9 @@ class CarInterface(CarInterfaceBase):
         ret.lateralTuning.torque.ki = 0.009054123646805178 / max_lat_accel
         ret.lateralTuning.torque.friction = 0.175
 
+        ret.lateralTuning.torque.kd = 1.0
+        ret.lateralTuning.torque.deadzone = 0.03
+
         """lateral_control = Params().get("LateralControl", encoding='utf-8')
         if lateral_control == 'INDI':
             ret.lateralTuning.init('indi')
