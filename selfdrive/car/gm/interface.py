@@ -173,29 +173,45 @@ class CarInterface(CarInterfaceBase):
 
         # --- Longitudinal PID 튜닝 ---
         """
-        50km/h 이상 전속도 구간 가속 민감도 낮춤 → 울컥 없이 부드럽게
+        [저속 (0~10km/h)]
 
-        Deadzone 확장으로 미세 오차 반응 억제 → 속도 유지 안정화
+        kpV를 30% 올려서 출발 가속 반응을 확 높임
+        kiV를 0.20로 상향 → 목표 속도 도달 속도 빨라짐
+        
+        [중·고속 (50~120km/h)]
+        
+        kpV를 기존 대비 5~10% 낮춤 → 튀는 느낌 억제
+        deadzone을 50km/h 이상에서 조금 키움 → 불필요한 엑셀 변동 감소
+        이 방식은 저속 출발은 빠르고, 고속은 부드럽고 안정적인 세팅
         """
         ret.longitudinalTuning.kpBP = [
             0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
                 30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
                 80. * CV.KPH_TO_MS, 100. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
         ]
+
+        # 1~10km/h 구간은 기존 대비 약 30% 상향
+        # 50~120km/h 구간은 기존보다 5~10% 하향 조정
         ret.longitudinalTuning.kpV = [
-            0.81,  # 0 km/h
-            0.75,  # 5
-            0.67,  # 10
-            0.62,  # 20
-            0.57,  # 30
-            0.46,  # 50
-            0.42,  # 60
-            0.39,  # 80
-            0.37,  # 100
-            0.34  # 130
+            1.05,  # 0 km/h (기존 0.81 → 약 30%↑)
+            0.98,  # 5 km/h (0.75 → 0.98)
+            0.87,  # 10 km/h (0.67 → 0.87)
+            0.64,  # 20 km/h (0.62 → 소폭↑)
+            0.58,  # 30 km/h
+            0.44,  # 50 km/h (0.46 → 하향)
+            0.40,  # 60 km/h (0.42 → 하향)
+            0.38,  # 80 km/h (0.39 → 하향)
+            0.36,  # 100 km/h (0.37 → 하향)
+            0.33  # 130 km/h (0.34 → 하향)
         ]
+
         ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        ret.longitudinalTuning.kiV = [0.15, 0.11, 0.08]
+        # 저속 Ki는 살짝 올려 응답성 향상, 고속 Ki는 유지 또는 완화
+        ret.longitudinalTuning.kiV = [
+            0.20,  # 저속 더 적극적
+            0.12,
+            0.08
+        ]
 
         # --- Deadzone (속도별 확대) ---
         ret.longitudinalTuning.deadzoneBP = [
@@ -204,17 +220,18 @@ class CarInterface(CarInterfaceBase):
         ret.longitudinalTuning.deadzoneV = [
             0.10,  # 0-30 km/h
             0.12,  # ~30
-            0.15,  # ~50
-            0.18,  # ~80
-            0.22  # ~130
+            0.16,  # ~50 (조금 더 키움 → 고속 안정성↑)
+            0.19,  # ~80
+            0.23  # ~130
         ]
 
         # --- Actuator Delay ---
         ret.longitudinalActuatorDelayLowerBound = 0.05
         ret.longitudinalActuatorDelayUpperBound = 0.10
 
+        # 기타
         ret.steerLimitTimer = 0.4
-        ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz instead of standard 20Hz
+        ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz
 
         return ret
 
