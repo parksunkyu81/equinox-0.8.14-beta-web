@@ -77,12 +77,11 @@ class CarInterface(CarInterfaceBase):
         #ret.minEnableSpeed = 18 * CV.MPH_TO_MS
         ret.minSteerSpeed = 11 * CV.KPH_TO_MS
         ret.minEnableSpeed = -1
-        ret.steerRateCost = 0.2  # def : 2.0
+        #ret.steerRateCost = 0.35  # def : 2.0
 
         # steerActuatorDelay, steerMaxV 커질수록 인으로 붙고, scale 작을수록 인으로 붙는다.
         # steeractuatordelay는 계산된 주행곡선을 좀더 빠르게 혹은 느리게 반영할지를 결정합니다
-        #ret.steerActuatorDelay = max(ntune_common_get('steerActuatorDelay'), 0.1)
-        ret.steerActuatorDelay = 0.2  # def: 0.2 Default delay, not measured yet
+        ret.steerActuatorDelay = max(ntune_common_get('steerActuatorDelay'), 0.1)
 
         ret.mass = 3500. * CV.LB_TO_KG + STD_CARGO_KG
         ret.wheelbase = 2.72
@@ -96,18 +95,7 @@ class CarInterface(CarInterfaceBase):
         ret.maxSteeringAngleDeg = 1000.  # 최대 조향 각도
         #ret.disableLateralLiveTuning = True
 
-        ret.lateralTuning.init('torque')
-        ret.lateralTuning.torque.useSteeringAngle = True
-        max_lat_accel = 2.6531724862969748
-        ret.lateralTuning.torque.kp = 1.0 / max_lat_accel
-        ret.lateralTuning.torque.kf = 0.1919764879840985 / max_lat_accel
-        ret.lateralTuning.torque.ki = 0.009054123646805178 / max_lat_accel
-        ret.lateralTuning.torque.friction = 0.175
-
-        ret.lateralTuning.torque.kd = 1.0
-        ret.lateralTuning.torque.deadzone = 0.03
-
-        """lateral_control = Params().get("LateralControl", encoding='utf-8')
+        lateral_control = Params().get("LateralControl", encoding='utf-8')
         if lateral_control == 'INDI':
             ret.lateralTuning.init('indi')
             ret.lateralTuning.indi.innerLoopGainBP = [0.]
@@ -158,7 +146,7 @@ class CarInterface(CarInterfaceBase):
               torque_friction = float(
                     Decimal(params.get("TorqueFriction", encoding="utf8")) * Decimal('0.001'))  # FRICTION
             CarInterfaceBase.configure_torque_tune(ret.lateralTuning, torque_lat_accel_factor, torque_friction)
-            """
+
 
         # TODO: get actual value, for now starting with reasonable value for
         # civic and scaling by mass and wheelbase
@@ -193,7 +181,7 @@ class CarInterface(CarInterfaceBase):
         # ------------------------------
         # 안정적이고 인간같은 감속 중심 튜닝 (kfBP 없음)
         # ------------------------------
-        """
+
         # 속도 브레이크포인트 (m/s)
         ret.longitudinalTuning.kpBP = [
             0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
@@ -232,22 +220,6 @@ class CarInterface(CarInterfaceBase):
         # 액추에이터 지연 — 약간 더 보수적으로 해서 과도한 명령 억제
         ret.longitudinalActuatorDelayLowerBound = 0.04
         ret.longitudinalActuatorDelayUpperBound = 0.10
-        """
-
-        ret.longitudinalTuning.kpBP = [0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
-                                       30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
-                                       80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        ret.longitudinalTuning.kpV = [0.82, 0.76, 0.68, 0.63, 0.58, 0.53, 0.48, 0.43, 0.39]
-        ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        ret.longitudinalTuning.kiV = [0.16, 0.12, 0.08]
-        ret.longitudinalActuatorDelayLowerBound = 0.15
-        ret.longitudinalActuatorDelayUpperBound = 0.15
-
-        ret.stopAccel = -2.0
-        ret.stoppingDecelRate = 0.8
-        ret.vEgoStopping = 0.5
-        ret.vEgoStarting = 0.5
-        ret.stoppingControl = True
 
         ret.steerLimitTimer = 0.4
         ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz instead of standard 20Hz
