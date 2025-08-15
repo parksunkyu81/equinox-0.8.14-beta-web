@@ -99,7 +99,7 @@ class Controls:
             self.sm = messaging.SubMaster(
                 ['deviceState', 'pandaStates', 'peripheralState', 'modelV2', 'liveCalibration',
                  'driverMonitoringState', 'longitudinalPlan', 'lateralPlan', 'liveLocationKalman', 'dynamicFollowData',
-                 'managerState', 'liveParameters', 'radarState', 'liveTorqueParameters'] + self.camera_packets + joystick_packet,
+                 'managerState', 'liveParameters', 'radarState'] + self.camera_packets + joystick_packet,
                 ignore_alive=ignore, ignore_avg_freq=['radarState', 'longitudinalPlan'])
 
         self.df_manager = dfManager()
@@ -1071,11 +1071,11 @@ class Controls:
         controlsState.sccCurvatureFactor = ntune_scc_get('sccCurvatureFactor')
 
         # Live Torque
-        controlsState.latAccelFactor = float(self.sm['liveTorqueParameters'].latAccelFactorFiltered)
-        controlsState.latAccelOffset = float(self.sm['liveTorqueParameters'].latAccelOffsetRaw)
-        controlsState.friction = float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered)
-        controlsState.totalBucketPoints = float(self.sm['liveTorqueParameters'].totalBucketPoints)
-        controlsState.torqueCmd = float(torque_cmd)
+        #controlsState.latAccelFactor = float(self.sm['liveTorqueParametersliveTorqueParameters'].latAccelFactorFiltered)
+        #controlsState.latAccelOffset = float(self.sm['liveTorqueParameters'].latAccelOffsetRaw)
+        #controlsState.friction = float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered)
+        #controlsState.totalBucketPoints = float(self.sm['liveTorqueParameters'].totalBucketPoints)
+        #controlsState.torqueCmd = float(torque_cmd)
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
@@ -1103,16 +1103,6 @@ class Controls:
           controlsState.lateralControlState.torqueState = lac_log
 
         self.pm.send('controlsState', dat)
-
-        # live Torque
-        print("m['liveTorqueParameters'].liveValid ====== ",float(self.sm['liveTorqueParameters'].liveValid))
-        print("m['liveTorqueParameters'].latAccelFactorRaw ====== ",float(self.sm['liveTorqueParameters'].latAccelFactorRaw))
-        print("m['liveTorqueParameters'].latAccelOffsetRaw ====== ",float(self.sm['liveTorqueParameters'].latAccelOffsetRaw))
-        print("m['liveTorqueParameters'].frictionCoefficientRaw ====== ",float(self.sm['liveTorqueParameters'].frictionCoefficientRaw))
-        print("m['liveTorqueParameters'].latAccelFactorFiltered ====== ",float(self.sm['liveTorqueParameters'].latAccelFactorFiltered))
-        print("m['liveTorqueParameters'].latAccelOffsetFiltered ====== ",float(self.sm['liveTorqueParameters'].latAccelOffsetFiltered))
-        print("m['liveTorqueParameters'].frictionCoefficientFiltered ====== ",float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered))
-        print("m['liveTorqueParameters'].totalBucketPoints ====== ",float(self.sm['liveTorqueParameters'].totalBucketPoints))
 
         # carState
         car_events = self.events.to_msg()
