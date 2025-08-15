@@ -171,63 +171,20 @@ class CarInterface(CarInterfaceBase):
         ret.longitudinalActuatorDelayLowerBound = 0.05  # 값을 줄이면 액츄에이터의 지연시간이 감소하여 보다 빠른 응답
         ret.longitudinalActuatorDelayUpperBound = 0.1"""
 
-        # --- Longitudinal PID 튜닝 ---
-        """
-        [저속 (0~10km/h)]
-
-        kpV를 30% 올려서 출발 가속 반응을 확 높임
-        kiV를 0.20로 상향 → 목표 속도 도달 속도 빨라짐
-        
-        [중·고속 (50~120km/h)]
-        
-        kpV를 기존 대비 5~10% 낮춤 → 튀는 느낌 억제
-        deadzone을 50km/h 이상에서 조금 키움 → 불필요한 엑셀 변동 감소
-        이 방식은 저속 출발은 빠르고, 고속은 부드럽고 안정적인 세팅
-        """
-        ret.longitudinalTuning.kpBP = [
-            0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
-                30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
-                80. * CV.KPH_TO_MS, 100. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
-        ]
-
-        # 1~10km/h 구간은 기존 대비 약 30% 상향
-        # 50~120km/h 구간은 기존보다 5~10% 하향 조정
-        ret.longitudinalTuning.kpV = [
-            1.05,  # 0 km/h (기존 0.81 → 약 30%↑)
-            0.98,  # 5 km/h (0.75 → 0.98)
-            0.87,  # 10 km/h (0.67 → 0.87)
-            0.64,  # 20 km/h (0.62 → 소폭↑)
-            0.58,  # 30 km/h
-            0.44,  # 50 km/h (0.46 → 하향)
-            0.40,  # 60 km/h (0.42 → 하향)
-            0.38,  # 80 km/h (0.39 → 하향)
-            0.36,  # 100 km/h (0.37 → 하향)
-            0.33  # 130 km/h (0.34 → 하향)
-        ]
+        # ------------------ Long PID ------------------
+        ret.longitudinalTuning.kpBP = [0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
+                                       30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
+                                       80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
+        # 저속 kp ↑, 고속 kp ↓
+        ret.longitudinalTuning.kpV = [0.86, 0.80, 0.72, 0.62, 0.57, 0.50, 0.46, 0.42, 0.37]
 
         ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        # 저속 Ki는 살짝 올려 응답성 향상, 고속 Ki는 유지 또는 완화
-        ret.longitudinalTuning.kiV = [
-            0.20,  # 저속 더 적극적
-            0.12,
-            0.08
-        ]
+        # 저속 ki ↑, 고속 ki ↓
+        ret.longitudinalTuning.kiV = [0.18, 0.13, 0.08]
 
-        # --- Deadzone (속도별 확대) ---
-        ret.longitudinalTuning.deadzoneBP = [
-            0. * CV.KPH_TO_MS, 30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
-        ]
-        ret.longitudinalTuning.deadzoneV = [
-            0.10,  # 0-30 km/h
-            0.12,  # ~30
-            0.16,  # ~50 (조금 더 키움 → 고속 안정성↑)
-            0.19,  # ~80
-            0.23  # ~130
-        ]
-
-        # --- Actuator Delay ---
-        ret.longitudinalActuatorDelayLowerBound = 0.05
-        ret.longitudinalActuatorDelayUpperBound = 0.10
+        # 액츄에이터 지연: 저속 반응 살짝 증가
+        ret.longitudinalActuatorDelayLowerBound = 0.04
+        ret.longitudinalActuatorDelayUpperBound = 0.08
 
         # 기타
         ret.steerLimitTimer = 0.4

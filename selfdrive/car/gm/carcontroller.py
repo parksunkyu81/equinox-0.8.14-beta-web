@@ -74,13 +74,17 @@ class CarController():
 
           # 가속 멀티플라이어 설정
           acc_mult = interp(CS.out.vEgo,
-                            [0., 10.0 * CV.KPH_TO_MS, 18.0 * CV.KPH_TO_MS, 30 * CV.KPH_TO_MS, 60 * CV.KPH_TO_MS, 80 * CV.KPH_TO_MS],
-                            [0.15, 0.165, 0.18, 0.21, 0.23, 0.25]
+                            #[0., 10.0 * CV.KPH_TO_MS, 18.0 * CV.KPH_TO_MS, 30 * CV.KPH_TO_MS, 60 * CV.KPH_TO_MS, 80 * CV.KPH_TO_MS],
+                            #[0.15, 0.165, 0.18, 0.21, 0.23, 0.25]
+                            [0., 10.0 * CV.KPH_TO_MS, 18.0 * CV.KPH_TO_MS, 30 * CV.KPH_TO_MS, 60 * CV.KPH_TO_MS,
+                             80 * CV.KPH_TO_MS],
+                            [0.18, 0.20, 0.22, 0.21, 0.20, 0.19]  # 저속 ↑, 고속 ↓
                             )
           # 원래 가속 명령 계산
           pedal_command = acc_mult * actuators.accel
           # 연비 향상을 위해 클리핑
-          self.comma_pedal = clip(pedal_command, 0., 0.85)  # 최대 0.8까지만 허용하여 연비 개선
+          #self.comma_pedal = clip(pedal_command, 0., 0.85)  # 최대 0.8까지만 허용하여 연비 개선
+          self.comma_pedal = clip(pedal_command, 0., 0.82)  # 최대 제한
 
           # longitudinal with FrogPilot
           """zero = 0.15625  # 40/256
