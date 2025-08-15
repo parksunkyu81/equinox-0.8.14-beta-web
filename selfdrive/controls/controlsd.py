@@ -808,11 +808,11 @@ class Controls:
             v_kph = CS.vEgo * 3.6  # m/s → km/h 변환
 
             if 1 <= v_kph <= 30:
-                actuators.accel *= 0.80  # 20% 감소
+                actuators.accel *= 0.70  # 20% 감소
             #elif 40 <= v_kph < 70:
             #    actuators.accel *= 0.90  # 10% 감소
             elif 70 <= v_kph <= 100:
-                actuators.accel *= 0.85  # 15% 감소
+                actuators.accel *= 0.75  # 15% 감소
 
             # 액츄에이터 제한 적용
             actuators.accel = clip(actuators.accel, -3.0, 2.0)
