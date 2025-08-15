@@ -11,21 +11,26 @@ LongCtrlState = car.CarControl.Actuators.LongControlState
 ACCEL_MIN_ISO = -3.5
 ACCEL_MAX_ISO = 2.0
 
+# ------------------------------
 # 상수값으로 구간별 가속 최적화
-ACCEL_MIN = -4.5
-ACCEL_MAX = 2.5
-ACCEL_RISE_RATE = 2.7  # 단일 rate, 저속/고속 구분 제거
-ACCEL_FALL_RATE = 3.0
+# ------------------------------
+ACCEL_MIN = -4.5           # 엔진브레이크 최대
+ACCEL_MAX = 2.5            # 최대 가속
+ACCEL_RISE_RATE_LOW = 2.7  # 1~30 km/h 빠른 가속
+ACCEL_RISE_RATE_HIGH = 0.5 # 30+ km/h 안정적 가속
+ACCEL_FALL_RATE = 3.0      # 감속 시 최대 엔진브레이크
 CITY_VTARGET_BOOST_MIN = 0.015
 CITY_VTARGET_BOOST_MAX = 0.025
 CITY_SPEED_KPH_MIN = 10
 CITY_SPEED_KPH_MAX = 60
 DEADZONE_ADD = 0.10
 
+# Equinox 2020 Diesel + Comma Pedal config
 EQUINOX_DIESEL_PEDAL_CONFIG = {
     "ACCEL_MIN": ACCEL_MIN,
     "ACCEL_MAX": ACCEL_MAX,
-    "ACCEL_RISE_RATE": ACCEL_RISE_RATE,
+    "ACCEL_RISE_RATE_LOW": ACCEL_RISE_RATE_LOW,
+    "ACCEL_RISE_RATE_HIGH": ACCEL_RISE_RATE_HIGH,
     "ACCEL_FALL_RATE": ACCEL_FALL_RATE,
     "CITY_VTARGET_BOOST_MIN": CITY_VTARGET_BOOST_MIN,
     "CITY_VTARGET_BOOST_MAX": CITY_VTARGET_BOOST_MAX,
@@ -88,8 +93,14 @@ class LongControl:
         return self.cfg["CITY_VTARGET_BOOST_MIN"] + frac * (self.cfg["CITY_VTARGET_BOOST_MAX"] - self.cfg["CITY_VTARGET_BOOST_MIN"])
 
     def _rate_limit(self, desired, last, v_ego):
-        """가속 command 단일 rate-limit 적용 (30km/h 이하 안정적인 구간 제거)"""
-        dv_max_up = self.cfg["ACCEL_RISE_RATE"] * DT_CTRL
+        """
+        가속 command rate 제한
+        - 저속: 빠르게
+        - 고속: 안정적
+        """
+        kph = v_ego * 3.6
+        rise_rate = self.cfg["ACCEL_RISE_RATE_LOW"] if kph <= 30 else self.cfg["ACCEL_RISE_RATE_HIGH"]
+        dv_max_up = rise_rate * DT_CTRL
         dv_max_dn = self.cfg["ACCEL_FALL_RATE"] * DT_CTRL
         if desired > last:
             return min(desired, last + dv_max_up)
@@ -143,7 +154,7 @@ class LongControl:
             if boost > 0.0:
                 v_target *= (1.0 + boost)
 
-            # Rate-limit 적용
+            # Rate-limit 적용 (구간별 최적화)
             v_target_ramped = self._rate_limit(v_target, self._last_v_target, CS.vEgo)
             self._last_v_target = v_target_ramped
             self.v_pid = v_target_ramped
