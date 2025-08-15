@@ -171,13 +171,11 @@ class CarInterface(CarInterfaceBase):
         클립 범위: 최소 -3 m/s², 최대 +1.2 m/s²
         """
         ret.longitudinalTuning.kpBP = [0., 5., 10., 20., 30., 50., 60., 80., 130.]
-        ret.longitudinalTuning.kpV = [1.00, 0.95, 0.85, 0.75, 0.68, 0.58, 0.52, 0.46, 0.40]  # 저속 구간 강화
-
+        ret.longitudinalTuning.kpV = [0.82, 0.78, 0.72, 0.68, 0.63, 0.55, 0.50, 0.44, 0.38]
         ret.longitudinalTuning.kiBP = [0., 25., 130.]
-        ret.longitudinalTuning.kiV = [0.20, 0.13, 0.07]  # 저속에서 적분값 강화
-
-        ret.longitudinalActuatorDelayLowerBound = 0.07  # 기존 0.09 → 더 민감하게
-        ret.longitudinalActuatorDelayUpperBound = 0.12  # 기존 0.15 → 반응 지연 축소
+        ret.longitudinalTuning.kiV = [0.16, 0.11, 0.065]
+        ret.longitudinalActuatorDelayLowerBound = 0.09
+        ret.longitudinalActuatorDelayUpperBound = 0.15
 
         ret.steerLimitTimer = 0.4
         ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz instead of standard 20Hz
