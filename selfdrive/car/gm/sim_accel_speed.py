@@ -8,8 +8,8 @@ DT_CTRL = 0.01  # 제어 주기 10ms
 # 상수값
 # ------------------------------
 ACCEL_MIN = -4.5
-ACCEL_MAX = 2.5
-ACCEL_RISE_RATE_LOW = 2.7   # 1~30 km/h 빠른 가속
+ACCEL_MAX = 2.0
+ACCEL_RISE_RATE_LOW = 2.5   # 1~30 km/h 빠른 가속
 ACCEL_RISE_RATE_HIGH = 0.5  # 30+ km/h 안정적 가속
 ACCEL_FALL_RATE = 3.0
 
