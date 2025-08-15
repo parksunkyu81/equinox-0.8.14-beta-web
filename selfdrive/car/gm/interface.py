@@ -77,11 +77,11 @@ class CarInterface(CarInterfaceBase):
         #ret.minEnableSpeed = 18 * CV.MPH_TO_MS
         ret.minSteerSpeed = 11 * CV.KPH_TO_MS
         ret.minEnableSpeed = -1
-        #ret.steerRateCost = 0.35  # def : 2.0
 
         # steerActuatorDelay, steerMaxV 커질수록 인으로 붙고, scale 작을수록 인으로 붙는다.
         # steeractuatordelay는 계산된 주행곡선을 좀더 빠르게 혹은 느리게 반영할지를 결정합니다
-        ret.steerActuatorDelay = max(ntune_common_get('steerActuatorDelay'), 0.1)
+        #ret.steerActuatorDelay = max(ntune_common_get('steerActuatorDelay'), 0.1)
+        ret.steerActuatorDelay = 0.2  # def: 0.2 Default delay, not measured yet
 
         ret.mass = 3500. * CV.LB_TO_KG + STD_CARGO_KG
         ret.wheelbase = 2.72
@@ -95,7 +95,15 @@ class CarInterface(CarInterfaceBase):
         ret.maxSteeringAngleDeg = 1000.  # 최대 조향 각도
         #ret.disableLateralLiveTuning = True
 
-        lateral_control = Params().get("LateralControl", encoding='utf-8')
+        ret.lateralTuning.init('torque')
+        ret.lateralTuning.torque.useSteeringAngle = True
+        max_lat_accel = 2.6531724862969748
+        ret.lateralTuning.torque.kp = 1.0 / max_lat_accel
+        ret.lateralTuning.torque.kf = 0.1919764879840985 / max_lat_accel
+        ret.lateralTuning.torque.ki = 0.009054123646805178 / max_lat_accel
+        ret.lateralTuning.torque.friction = 0.175
+
+        """lateral_control = Params().get("LateralControl", encoding='utf-8')
         if lateral_control == 'INDI':
             ret.lateralTuning.init('indi')
             ret.lateralTuning.indi.innerLoopGainBP = [0.]
@@ -146,7 +154,7 @@ class CarInterface(CarInterfaceBase):
               torque_friction = float(
                     Decimal(params.get("TorqueFriction", encoding="utf8")) * Decimal('0.001'))  # FRICTION
             CarInterfaceBase.configure_torque_tune(ret.lateralTuning, torque_lat_accel_factor, torque_friction)
-
+            """
 
         # TODO: get actual value, for now starting with reasonable value for
         # civic and scaling by mass and wheelbase
@@ -158,18 +166,84 @@ class CarInterface(CarInterfaceBase):
                                                                              tire_stiffness_factor=tire_stiffness_factor)
 
         # longitudinal
-        # GPT recommand code
-        # 가속감이 줄어들고, 더 부드러운 가속 및 감속이 가능해지며, 연비가 개선
+        # --- 서울 시내용 longitudinal tuning ---
+        """
+        [안전 적용 & 미세조정 가이드]
+
+        - 먼저 한산한 구간에서 0→ 50→ 0 km/h 반복해보며 급가속/급감속 흔적이 있는지 확인.
+        - 시내에서 붙는 느낌이 너무 무디다면 kpV의 0/5/10km/h 지점을 각각 +0.02씩 올려보세요.
+        - 고속에서 가속이 답답하면 50~80km/h 지점 kpV만 +0.02~+0.04 범위로 소폭 보강.
+        - 감속 시 엔진브레이크가 덜 느껴진다면 kiV(25/130 구간)를 각각 -0.01씩 낮춰 재테스트.
+        - 가능한 경우, kfV(feedforward)도 -0.02~-0.05 범위에서 추가 감쇠하면 “급히 당기는 느낌”이 더 줄어듭니다.
+        
         ret.longitudinalTuning.kpBP = [0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
                                        30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
                                        80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        #ret.longitudinalTuning.kpV = [0.86, 0.79, 0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4]  # Reduced kpV values for smoother acceleration
-        ret.longitudinalTuning.kpV = [0.81, 0.75, 0.67, 0.62, 0.57, 0.52, 0.47, 0.43, 0.39]
+        ret.longitudinalTuning.kpV = [0.82, 0.76, 0.68, 0.63, 0.58, 0.53, 0.48, 0.43, 0.39]
         ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        #ret.longitudinalTuning.kiV = [0.18, 0.13, 0.1]  # [0.1, 0.075, 0.05] Ki 값을 높이면 시스템이 오차를 빠르게 보상하려고 하여 반응이 빨라짐
         ret.longitudinalTuning.kiV = [0.16, 0.12, 0.08]
         ret.longitudinalActuatorDelayLowerBound = 0.05  # 값을 줄이면 액츄에이터의 지연시간이 감소하여 보다 빠른 응답
         ret.longitudinalActuatorDelayUpperBound = 0.1
+        
+        """
+        # ------------------------------
+        # 안정적이고 인간같은 감속 중심 튜닝 (kfBP 없음)
+        # ------------------------------
+        """
+        # 속도 브레이크포인트 (m/s)
+        ret.longitudinalTuning.kpBP = [
+            0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
+                30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
+                80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
+        ]
+
+        # 비례게인(kp)
+        # - 저속: 적당히 반응하지만 과민하지 않게 (사람처럼 반응 후 부드럽게)
+        # - 중/고속: 자연스럽게 완만하게 반응
+        ret.longitudinalTuning.kpV = [
+            1.10,  # 0 km/h   (민첩성 유지)
+            1.05,  # 5 km/h
+            1.00,  # 10 km/h
+            0.92,  # 20 km/h
+            0.85,  # 30 km/h
+            0.60,  # 50 km/h
+            0.55,  # 60 km/h
+            0.48,  # 80 km/h
+            0.40  # 130 km/h
+        ]
+
+        # 적분 브레이크포인트 (m/s)
+        ret.longitudinalTuning.kiBP = [
+            0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
+        ]
+
+        # 적분게인(ki) — 감속 시 목표를 천천히 맞추도록 보강 (저속에서 특히)
+        # ki를 키우면 '지속적 오차'를 줄여서 가속 명령을 일정하게 만들어 브레이크 사용을 줄임
+        ret.longitudinalTuning.kiV = [
+            0.20,  # 0 km/h (기존보다 올려 출발/저속에서 잔여오차 보정)
+            0.12,  # 25 km/h
+            0.06  # 130 km/h
+        ]
+
+        # 액추에이터 지연 — 약간 더 보수적으로 해서 과도한 명령 억제
+        ret.longitudinalActuatorDelayLowerBound = 0.04
+        ret.longitudinalActuatorDelayUpperBound = 0.10
+        """
+
+        ret.longitudinalTuning.kpBP = [0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
+                                       30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
+                                       80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
+        ret.longitudinalTuning.kpV = [0.82, 0.76, 0.68, 0.63, 0.58, 0.53, 0.48, 0.43, 0.39]
+        ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
+        ret.longitudinalTuning.kiV = [0.16, 0.12, 0.08]
+        ret.longitudinalActuatorDelayLowerBound = 0.15
+        ret.longitudinalActuatorDelayUpperBound = 0.15
+
+        ret.stopAccel = -2.0
+        ret.stoppingDecelRate = 0.8
+        ret.vEgoStopping = 0.5
+        ret.vEgoStarting = 0.5
+        ret.stoppingControl = True
 
         ret.steerLimitTimer = 0.4
         ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz instead of standard 20Hz
@@ -216,27 +290,25 @@ class CarInterface(CarInterfaceBase):
         EXTRA_GEARS = [GearShifter.sport, GearShifter.low, GearShifter.eco, GearShifter.manumatic]
         events = self.create_common_events(ret, extra_gears=EXTRA_GEARS, pcm_enable=self.CS.CP.pcmCruise)
 
-        # if ret.vEgo < self.CP.minEnableSpeed:
-        #  events.add(EventName.belowEngageSpeed)
-        # if self.CS.park_brake:
-        #  events.add(EventName.parkBrake)
-        # if ret.cruiseState.standstill:
-        #  events.add(EventName.resumeRequired)
-        # if (self.CS.CP.carFingerprint not in NO_ASCM) and self.CS.pcm_acc_status == AccState.FAULTED:
-        #  events.add(EventName.accFaulted)
-        # if ret.vEgo < self.CP.minSteerSpeed:
-        #  events.add(car.CarEvent.EventName.belowSteerSpeed)
-
-        # handle button presses
-        # for b in ret.buttonEvents:
-        # do enable on both accel and decel buttons
-        #  if b.type in (ButtonType.accelCruise, ButtonType.decelCruise) and not b.pressed:
-        #    events.add(EventName.buttonEnable)
-        # do disable on button down
-        #  if b.type == ButtonType.cancel and b.pressed:
-        #    events.add(EventName.buttonCancel)
-
-        ###
+        # --- 앞차 거리 + 급가속 억제 통합 ---
+        if hasattr(ret, 'dRel') and ret.dRel is not None and hasattr(ret, 'vRel') and ret.vRel is not None:
+            # 목표 거리: 속도에 따라 최소 5m, 최대 7m
+            target_gap = max(5.0, min(ret.vEgo * 1.2, 7.0))
+            # 거리 기반 비율: 1보다 크면 1로 제한
+            gap_ratio = min(ret.dRel / target_gap, 1.0)
+            # 상대속도 기반 가속 억제: 앞차와 가까워지면 0~1 사이 비율
+            rel_factor = max(0.0, min(1.0, 1 - ret.vRel / 5.0))
+            # 최종 가속 조정: 거리 + 상대속도 반영
+            accel_mod = gap_ratio * 0.6 + 0.4
+            accel_mod *= rel_factor
+            # 엑셀 페달 최소화 + 급가속 억제
+            c.accel = np.clip(c.accel * accel_mod, -3.0, 1.2)
+        elif hasattr(ret, 'dRel') and ret.dRel is not None:
+            # 상대속도 정보 없으면 거리 기반만 적용
+            target_gap = max(5.0, min(ret.vEgo * 1.2, 7.0))
+            gap_ratio = min(ret.dRel / target_gap, 1.0)
+            accel_mod = gap_ratio * 0.6 + 0.4
+            c.accel = np.clip(c.accel * accel_mod, -3.0, 1.2)
 
         if self.CP.enableGasInterceptor:
             if not self.CS.main_on:  # lat dis-engage
