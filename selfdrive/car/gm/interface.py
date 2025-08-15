@@ -178,49 +178,45 @@ class CarInterface(CarInterfaceBase):
         ret.longitudinalActuatorDelayUpperBound = 0.1
         
         """
-        # 속도 브레이크포인트 (m/s)
+        # ------------------------------
+        # 1~30 km/h 구간을 30% 빠르게 반응하도록 튜닝
+        # ------------------------------
+
+        # 속도 브레이크포인트 (m/s 단위)
         ret.longitudinalTuning.kpBP = [
             0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
                 30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
                 80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
         ]
 
-        # 비례 게인(kp) - 저속 40~50% 강화
+        # 비례게인 (kp)
+        #  - 0 ~ 30 km/h (해당 인덱스) 값을 1.30배 (30% 증가)
+        #  - 나머지 속도는 기존 값 유지
         ret.longitudinalTuning.kpV = [
-            1.26,  # 0 km/h  (0.84 -> 1.5x)
-            1.20,  # 5 km/h
-            1.11,  # 10 km/h
-            0.99,  # 20 km/h
-            0.88,  # 30 km/h
-            0.55,  # 50 km/h
-            0.50,  # 60 km/h
-            0.45,  # 80 km/h
-            0.38  # 130 km/h
+            1.092,  # 0 km/h  (0.84 * 1.30)
+            1.040,  # 5 km/h  (0.80 * 1.30)
+            0.962,  # 10 km/h (0.74 * 1.30)
+            0.858,  # 20 km/h (0.66 * 1.30)
+            0.754,  # 30 km/h (0.58 * 1.30)
+            0.50,  # 50 km/h (유지)
+            0.46,  # 60 km/h (유지)
+            0.42,  # 80 km/h (유지)
+            0.36  # 130 km/h (유지)
         ]
 
-        # 적분 브레이크포인트
+        # 적분 브레이크포인트 (m/s) — 기존 값 유지
         ret.longitudinalTuning.kiBP = [
             0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
         ]
 
-        # 적분 게인(ki) - 저속에서 조금 보강
+        # 적분게인 (ki) — 기존 값 유지 (원하면 저속 약간 보강 가능)
         ret.longitudinalTuning.kiV = [
-            0.16,  # 0 km/h (기존 0.12 → 출발 보강)
-            0.10,  # 25 km/h
+            0.12,  # 0 km/h
+            0.08,  # 25 km/h
             0.05  # 130 km/h
         ]
 
-        # Feed-forward (kf) - 가속 응답성 강화
-        ret.longitudinalTuning.kfBP = [
-            0., 50. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
-        ]
-        ret.longitudinalTuning.kfV = [
-            0.015,  # 저속 (기존보다 ↑)
-            0.012,  # 중속
-            0.010  # 고속
-        ]
-
-        # 액추에이터 지연 (기존 유지)
+        # 액추에이터 지연 추정 — 기존 값 유지
         ret.longitudinalActuatorDelayLowerBound = 0.03
         ret.longitudinalActuatorDelayUpperBound = 0.08
 
