@@ -84,4 +84,3 @@ build/
 !**/.gitkeep
 *.patch
 /models/
-*.png
