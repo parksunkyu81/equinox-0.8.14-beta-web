@@ -77,7 +77,6 @@ class CarInterface(CarInterfaceBase):
         #ret.minEnableSpeed = 18 * CV.MPH_TO_MS
         ret.minSteerSpeed = 11 * CV.KPH_TO_MS
         ret.minEnableSpeed = -1
-        ret.steerRateCost = 0.2  # def : 2.0
 
         # steerActuatorDelay, steerMaxV 커질수록 인으로 붙고, scale 작을수록 인으로 붙는다.
         # steeractuatordelay는 계산된 주행곡선을 좀더 빠르게 혹은 느리게 반영할지를 결정합니다
