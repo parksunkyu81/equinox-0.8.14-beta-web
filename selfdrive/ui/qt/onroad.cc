@@ -557,7 +557,7 @@ void NvgWindow::drawHud(QPainter &p) {
 
 
   // info
-  configFont(p, "Open Sans", 44, "Regular");
+  configFont(p, "Open Sans", 40, "Regular");
   p.setPen(QColor(255, 165, 0, 200));
   p.drawText(rect().left() + 20, rect().height() - 15, infoText);
 
