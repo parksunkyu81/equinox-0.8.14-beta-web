@@ -75,12 +75,13 @@ class CarController():
           # 가속 멀티플라이어 설정
           # 속도별 가속 배율 - 전체적으로 절반으로 줄임
           acc_mult = interp(CS.out.vEgo,
-                            [0., 10.0 * CV.KPH_TO_MS, 18.0 * CV.KPH_TO_MS, 30 * CV.KPH_TO_MS,
-                             60 * CV.KPH_TO_MS, 80 * CV.KPH_TO_MS, 100 * CV.KPH_TO_MS],
-                            [0.12, 0.132, 0.144, 0.168, 0.18, 0.192, 0.204]  # +20% 상승
+                            [0., 10.0 * CV.KPH_TO_MS, 18.0 * CV.KPH_TO_MS, 30.0 * CV.KPH_TO_MS,
+                             60.0 * CV.KPH_TO_MS, 80.0 * CV.KPH_TO_MS, 100.0 * CV.KPH_TO_MS],
+                            [0.132, 0.145, 0.158, 0.185, 0.162, 0.173, 0.184]
+                            # (기존: 0.12,0.132,0.144,0.168,0.18,0.192,0.204)
                             )
           pedal_command = acc_mult * actuators.accel
-          self.comma_pedal = clip(pedal_command, 0., 0.72)  # 최대치도 +20%
+          self.comma_pedal = clip(pedal_command, 0., 0.72)  # 캡은 유지
 
           # longitudinal with FrogPilot
           """zero = 0.15625  # 40/256

@@ -172,7 +172,7 @@ class CarInterface(CarInterfaceBase):
         ret.longitudinalActuatorDelayUpperBound = 0.1"""
 
         # ------------------------------
-        # Longitudinal PID Tuning
+        # Longitudinal PID Tuning (1~40km/h +10%, 40~100km/h -10%)
         # ------------------------------
         ret.longitudinalTuning.kpBP = [
             0.,
@@ -191,24 +191,25 @@ class CarInterface(CarInterfaceBase):
             130. * CV.KPH_TO_MS
         ]
 
-        # 기존 안정형 대비 20% 증가
+        # 기준(직전 20% 상승형)에서 1~40km/h +10%, 40~100km/h -10%, 100km/h 초과는 유지
         ret.longitudinalTuning.kpV = [
-            0.72,  # 0 km/h
-            0.70,  # 5 km/h
-            0.66,  # 10 km/h
-            0.60,  # 20 km/h
-            0.54,  # 30 km/h
-            0.48,  # 40 km/h
-            0.46,  # 50 km/h
-            0.43,  # 60 km/h
-            0.41,  # 70 km/h
-            0.38,  # 80 km/h
-            0.36,  # 90 km/h
-            0.34,  # 100 km/h
-            0.32,  # 110 km/h
-            0.30  # 130 km/h
+            0.79,  # 0 km/h   (0.72 * 1.1)
+            0.77,  # 5        (0.70 * 1.1)
+            0.73,  # 10       (0.66 * 1.1)
+            0.66,  # 20       (0.60 * 1.1)
+            0.59,  # 30       (0.54 * 1.1)
+            0.53,  # 40       (0.48 * 1.1)
+            0.41,  # 50       (0.46 * 0.9)
+            0.39,  # 60       (0.43 * 0.9)
+            0.37,  # 70       (0.41 * 0.9)
+            0.34,  # 80       (0.38 * 0.9)
+            0.32,  # 90       (0.36 * 0.9)
+            0.31,  # 100      (0.34 * 0.9)
+            0.32,  # 110      (유지)
+            0.30  # 130      (유지)
         ]
 
+        # ki는 유지 (원하시면 같은 비율로 미세조정 가능)
         ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
         ret.longitudinalTuning.kiV = [0.14, 0.11, 0.072]
 
