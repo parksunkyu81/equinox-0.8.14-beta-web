@@ -412,5 +412,5 @@ def recommended_torque_tune_for_equinox_2020_diesel():
         "friction": 0.175,
     }
 
-#if __name__ == "__main__":
-#    main()
+if __name__ == "__main__":
+    main()
