@@ -171,20 +171,48 @@ class CarInterface(CarInterfaceBase):
         ret.longitudinalActuatorDelayLowerBound = 0.05  # 값을 줄이면 액츄에이터의 지연시간이 감소하여 보다 빠른 응답
         ret.longitudinalActuatorDelayUpperBound = 0.1"""
 
-        # ------------------ Long PID ------------------
-        ret.longitudinalTuning.kpBP = [0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
-                                       30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
-                                       80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        # 저속 kp ↑, 고속 kp ↓
-        ret.longitudinalTuning.kpV = [0.86, 0.80, 0.72, 0.62, 0.57, 0.50, 0.46, 0.42, 0.37]
+        # ------------------------------
+        # Longitudinal PID Tuning
+        # ------------------------------
+        ret.longitudinalTuning.kpBP = [
+            0.,
+            5. * CV.KPH_TO_MS,
+            10. * CV.KPH_TO_MS,
+            20. * CV.KPH_TO_MS,
+            30. * CV.KPH_TO_MS,
+            40. * CV.KPH_TO_MS,
+            50. * CV.KPH_TO_MS,
+            60. * CV.KPH_TO_MS,
+            70. * CV.KPH_TO_MS,
+            80. * CV.KPH_TO_MS,
+            90. * CV.KPH_TO_MS,
+            100. * CV.KPH_TO_MS,
+            110. * CV.KPH_TO_MS,
+            130. * CV.KPH_TO_MS
+        ]
+
+        ret.longitudinalTuning.kpV = [
+            0.81,  # 0 km/h
+            0.78,  # 5 km/h
+            0.70,  # 10 km/h
+            0.62,  # 20 km/h
+            0.57,  # 30 km/h
+            0.50,  # 40 km/h
+            0.48,  # 50 km/h
+            0.45,  # 60 km/h
+            0.43,  # 70 km/h
+            0.41,  # 80 km/h
+            0.39,  # 90 km/h
+            0.37,  # 100 km/h
+            0.36,  # 110 km/h
+            0.34  # 130 km/h
+        ]
 
         ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        # 저속 ki ↑, 고속 ki ↓
-        ret.longitudinalTuning.kiV = [0.18, 0.13, 0.08]
+        ret.longitudinalTuning.kiV = [0.16, 0.12, 0.08]
 
-        # 액츄에이터 지연: 저속 반응 살짝 증가
-        ret.longitudinalActuatorDelayLowerBound = 0.04
-        ret.longitudinalActuatorDelayUpperBound = 0.08
+        ret.longitudinalActuatorDelayLowerBound = 0.05
+        ret.longitudinalActuatorDelayUpperBound = 0.1
 
         # 기타
         ret.steerLimitTimer = 0.4
