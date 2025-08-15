@@ -752,7 +752,7 @@ class Controls:
         CC.longActive = self.active and not self.events.any(ET.OVERRIDE) and self.CP.openpilotLongitudinalControl
 
         actuators = CC.actuators
-        actuators.longControlState = self.LoC.long_control_state
+        #actuators.longControlState = self.LoC.long_control_state
 
         #actuators = car.CarControl.Actuators.new_message()
         #actuators.longControlState = self.LoC.long_control_state
