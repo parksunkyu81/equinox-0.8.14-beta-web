@@ -114,7 +114,7 @@ def _build_cfg(CP):
 
     # Extra low-speed cap (urban Seoul traffic, reduce cut-in anxiety)
     # 저속(30km/h 이하)에서 최대 가속을 제한
-    cfg["LOW_SPEED_A_MAX_CAP"] = 1.45   # 0.35~0.4  # 저속 가속 완화
+    cfg["LOW_SPEED_A_MAX_CAP"] = 1.85   # 0.35~0.4  # 저속 가속 완화
     cfg["LOW_SPEED_KPH"] = 30.0
 
   return cfg
