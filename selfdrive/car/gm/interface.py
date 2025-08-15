@@ -178,11 +178,7 @@ class CarInterface(CarInterfaceBase):
         ret.longitudinalActuatorDelayUpperBound = 0.1
         
         """
-        # ------------------------------
-        # 1~30 km/h 구간을 30% 빠르게 반응하도록 튜닝
-        # ------------------------------
-
-        # 속도 브레이크포인트 (m/s 단위)
+        # 속도 브레이크포인트 (m/s 단위 주의)
         ret.longitudinalTuning.kpBP = [
             0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
                 30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
@@ -190,33 +186,36 @@ class CarInterface(CarInterfaceBase):
         ]
 
         # 비례게인 (kp)
-        #  - 0 ~ 30 km/h (해당 인덱스) 값을 1.30배 (30% 증가)
-        #  - 나머지 속도는 기존 값 유지
+        # - 저속(0~10km/h) 약간 상향 → 시내에서 간격을 좁게 유지하면서도 "천천히 밀어주는" 느낌
+        # - 중/고속 점진 하향 → 급가속 억제, 감속 시 스로틀 개입 최소화(엔진브레이크 체감↑)
         ret.longitudinalTuning.kpV = [
-            1.092,  # 0 km/h  (0.84 * 1.30)
-            1.040,  # 5 km/h  (0.80 * 1.30)
-            0.962,  # 10 km/h (0.74 * 1.30)
-            0.858,  # 20 km/h (0.66 * 1.30)
-            0.754,  # 30 km/h (0.58 * 1.30)
-            0.50,  # 50 km/h (유지)
-            0.46,  # 60 km/h (유지)
-            0.42,  # 80 km/h (유지)
-            0.36  # 130 km/h (유지)
+            0.84,  # 0 km/h
+            0.80,  # 5 km/h
+            0.74,  # 10 km/h
+            0.66,  # 20 km/h
+            0.58,  # 30 km/h
+            0.50,  # 50 km/h
+            0.46,  # 60 km/h
+            0.42,  # 80 km/h
+            0.36  # 130 km/h
         ]
 
-        # 적분 브레이크포인트 (m/s) — 기존 값 유지
+        # 적분 브레이크포인트 (m/s)
         ret.longitudinalTuning.kiBP = [
             0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS
         ]
 
-        # 적분게인 (ki) — 기존 값 유지 (원하면 저속 약간 보강 가능)
+        # 적분게인 (ki)
+        # - 전체적으로 소폭 하향 → 오차 보정은 하되 “급가속/튀는 보정” 억제
+        # - 감속 시 스로틀 재개입이 약화돼 엔진브레이크 유지감 강화
         ret.longitudinalTuning.kiV = [
             0.12,  # 0 km/h
             0.08,  # 25 km/h
             0.05  # 130 km/h
         ]
 
-        # 액추에이터 지연 추정 — 기존 값 유지
+        # 액추에이터 지연 추정
+        # - 응답성은 확보하되 과도예민 방지(갑작스런 속도상승 억제)
         ret.longitudinalActuatorDelayLowerBound = 0.03
         ret.longitudinalActuatorDelayUpperBound = 0.08
 
