@@ -739,6 +739,32 @@ class Controls:
 
         self.VM.update_params(x, sr)
 
+        # Update Torque Params
+        """if self.CP.lateralTuning.which() == 'torque':
+            if self.is_live_torque:
+                torque_params = self.sm['liveTorqueParameters']
+
+                if (torque_params.latAccelFactorFiltered > 0) and (self.sm.valid['liveTorqueParameters']):
+                    #print("torqued active ==========================")
+                    self.torque_latAccelFactor = torque_params.latAccelFactorFiltered
+                    self.torque_latAccelOffset = torque_params.latAccelOffsetFiltered
+                    self.torque_friction = torque_params.frictionCoefficientFiltered
+                    self.totalBucketPoints = torque_params.totalBucketPoints
+
+                    # Lateral Controller(차선 제어 알고리즘)에 실시간으로 새 토크 파라미터 적용
+                    self.LaC.update_live_torque_params(torque_params.latAccelFactorFiltered,
+                                                       torque_params.latAccelOffsetFiltered,
+                                                       torque_params.frictionCoefficientFiltered,
+                                                       torque_params.totalBucketPoints)
+
+
+            else:
+                self.torque_latAccelFactor = ntune_torque_get('latAccelFactor')  # LAT_ACCEL_FACTOR
+                self.torque_friction = ntune_torque_get('friction')  # FRICTION
+                self.torque_latAccelOffset = 1
+                self.LaC.update_live_torque_params(self.torque_latAccelFactor, self.torque_latAccelOffset,
+                                                   self.torque_friction)"""
+
 
         lat_plan = self.sm['lateralPlan']
         long_plan = self.sm['longitudinalPlan']
