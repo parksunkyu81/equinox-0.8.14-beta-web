@@ -18,23 +18,36 @@ OpenPilot 0.8.14 compatible
    - 일반적으로 “총 2~4천 포인트 + 버킷 최소치 만족” 시 조향 정확도가 눈에 띄게 좋아집니다.
 
 3) 50km/h 이상에서만 포인트가 오르던 문제
-   - 기존 코드의 MIN_VEL은 m/s 기준 15 m/s(≈54km/h)였습니다.
+   - 기존 코드의 MIN_VEL은 **m/s(초당 미터)** 기준 15 m/s(≈54km/h)였습니다.
    - 본 개선판은 ‘동적 속도 게이트’를 도입:
        * 기본: 50km/h 게이트(≈13.9 m/s)
        * 저속: 10~40km/h(≈2.8~11.1 m/s) 구간에서도 ‘유효한 차선/조향/횡가속 조건’이면
                낮은 가중치로 학습 포인트를 허용합니다.
+     → 즉, 10km/h로 설정해도 “조건을 만족하면” 포인트가 쌓입니다.
 
-4) 저속 포인트의 과적합 방지
-   - 저속 포인트는 가중치 0.35로 제한, 필터 Decay도 보수적으로 유지하여
-     저속 데이터만으로 튜닝 값이 과도하게 커지지 않도록 방어합니다.
+4) 10km/h에서 포인트가 올라가면 튜닝 값이 높아지나?
+   - 저속 포인트는 노이즈가 크고 차선 곡률이 불충분해 과적합 위험이 큽니다.
+   - 그래서 본 파일은 “저속 포인트에는 가중치를 낮게” 적용하고,
+     필터 Decay(평활)도 보수적으로 유지합니다.
+   - 결론적으로 10km/h에서 포인트가 조금 올라가도 **튜닝 값이 과도하게 커지지 않도록**
+     (sanity 범위 + 저속 가중 + 느린 필터)로 방어합니다.
+   - 포인트가 충분히 쌓이고(특히 50km/h 이상 데이터), 버킷/총량 조건을 만족하면
+     점차 정확도와 반응성이 개선됩니다.
 
-5) 재부팅 시 버킷 포인트 유지(핵심 수정)
-   - 캐시 저장 시 **반드시 with_points=True**로 포인트를 함께 저장
-   - 주행 중 **주기적 자동 저장(기본 60초)** 추가
-   - 복원 시 저장된 **points를 PointBuckets로 정확히 로드**
+5) 현재 조향이 불안/부정확할 때 권장 절차
+   - (1) 본 파일 적용 후 캐시 초기화(시그널 SIGINT 캐시 저장/복구 포함)
+   - (2) 60~90km/h 구간에서 10~20분 정도 차선이 선명한 도로를 주행(급가감속/수동조향 최소화)
+   - (3) 포인트 총량/버킷 최소를 만족시키며 안정화 → 조향 흔들림이 완화되는지 확인
+
+6) Longitudinal 관련 주의
+   - 별도 요청에서 언급된 “감속시 PID P,I 과대 → 브레이크 느낌” 이슈는
+     본 파일(토크 튠)과는 별개로 long PID에서 deadzone/anti-windup으로 제어하길 권장.
+
 
 [적용 위치]
 - 저장 경로: selfdrive/controls/lib/torqued.py
+- 실행/퍼블리시: controlsd가 실행되면 이 모듈의 main 루프가
+  liveTorqueParameters 를 5프레임마다 퍼블리시함.
 
 [외부 인터페이스]
 - Params:
@@ -79,9 +92,9 @@ MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL_QLOG = 600
 
 # 속도 게이트(m/s) — 동적: 고속/저속 두 문턱을 모두 둠
-GATE_HIGH_MS = 13.9    # ≈ 50 km/h
-GATE_LOW_MS  = 2.8     # ≈ 10 km/h
-GATE_LOW_MAX_MS = 11.1 # ≈ 40 km/h (저속 허용 상한)
+GATE_HIGH_MS = 13.9   # ≈ 50 km/h
+GATE_LOW_MS  =  2.8   # ≈ 10 km/h
+GATE_LOW_MAX_MS = 11.1  # ≈ 40 km/h (저속 허용 상한)
 
 # 마찰 추정 계수/안정성 범위
 FRICTION_FACTOR = 1.5
@@ -93,7 +106,7 @@ STEER_MIN_THRESHOLD = 0.012     # 무의미한 미세 토크 무시
 LAT_ACC_THRESHOLD_HI = 2.0      # 고속 횡가속 한계
 LAT_ACC_THRESHOLD_LO = 1.2      # 저속 횡가속 한계(더 엄격)
 
-# 조향율(steer rate) 기반 아웃라이어 제거 (rad/s 근사)
+# 조향율(steer rate) 기반 아웃라이어 제거 (rad/s 에 상응하는 근사치)
 MAX_STEER_RATE = 0.3
 
 # 필터 감쇠(Decay) — 필터가 너무 빠르면 소음에 취약, 너무 느리면 반응 둔함
@@ -113,10 +126,7 @@ MIN_BUCKET_POINTS = np.array([80, 120, 400, 600, 600, 600, 600, 600, 600, 400, 1
 # 기타 상태 한계
 MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
-MIN_ENGAGE_BUFFER = 2          # 최근 N초 간 조건 연속 만족 필요
-
-# 캐시/자동 저장 설정
-AUTOSAVE_INTERVAL_SEC = 60.0   # 주기적 자동 저장 간격(초)
+MIN_ENGAGE_BUFFER = 2  # 최근 N초 간 조건 연속 만족 필요
 
 VERSION = 2  # 포맷/로직 변경 시 올립니다.
 
@@ -257,17 +267,14 @@ class TorqueEstimator:
         cache_CP = car.CarParams.from_bytes(params_cache)
         if self.get_restore_key(cache_CP, cache_ltp.version) == self.get_restore_key(CP, VERSION):
           if cache_ltp.liveValid:
-            initial_params.update({
+            initial_params = {
               'latAccelFactor': cache_ltp.latAccelFactorFiltered,
               'latAccelOffset': cache_ltp.latAccelOffsetFiltered,
               'frictionCoefficient': cache_ltp.frictionCoefficientFiltered,
-            })
-          # 포인트 반드시 복원
-          if len(cache_ltp.points) > 0:
-            self.filtered_points.load_points(cache_ltp.points)
-            cloudlog.info(f"torqued: restored {len(self.filtered_points)} bucket points from cache")
-          # decay 복원
+              'points': cache_ltp.points
+            }
           self.decay = max(MIN_FILTER_DECAY, min(cache_ltp.decay, MAX_FILTER_DECAY))
+          self.filtered_points.load_points(initial_params.get('points', []))
           cloudlog.info("torqued: restored live torque params from cache")
       except Exception:
         cloudlog.exception("torqued: failed to restore cached torque params")
@@ -320,7 +327,7 @@ class TorqueEstimator:
   def estimate_params(self):
     """
     points: [steer, weight, latAcc] 형태
-    가중치 벡터를 고려해 최소자승으로 직선 적합 → 기울기/오프셋 및 마찰 추정
+    가중치 벡터를 고려해 SVD로 직선 적합 → 기울기/오프셋 및 마찰 추정
     """
     P = self.filtered_points.get_points(self.fit_points)
     if len(P) == 0:
@@ -429,9 +436,10 @@ class TorqueEstimator:
   # ---- 소규모 탐색(옵티마이저) ----
 
   def _score_params(self, latAccelFactor, friction):
-    # 기본값 대비 약간 큰 latAccelFactor 가산, friction은 중간치 선호
+    # 큰 latAccelFactor는 더 강한 조향 — 너무 과하면 과민해짐
+    # friction은 sanity 범위 중간에 가까울수록 좋음
     score = 0.0
-    score += (latAccelFactor - self.offline_latAccelFactor) * 6.0
+    score += (latAccelFactor - self.offline_latAccelFactor) * 6.0  # 기본보다 살짝 큰 쪽을 가벼운 가산
     friction_mid = (self.min_friction + self.max_friction) / 2
     score -= abs(friction - friction_mid) * 5.0
 
@@ -546,36 +554,17 @@ def main(sm=None, pm=None):
   CP = car.CarParams.from_bytes(params.get("CarParams", block=True))
   estimator = TorqueEstimator(CP)
 
-  # ---- 캐시 저장 유틸 (반드시 with_points=True) ----
-  def save_cache():
-    try:
-      params.put("LiveTorqueCarParams", CP.as_builder().to_bytes())
-      msg = estimator.get_msg(with_points=True)  # 반드시 포인트 포함 저장
-      params.put("LiveTorqueParameters", msg.to_bytes())
-      cloudlog.info(f"torqued: saved cache with {len(estimator.filtered_points)} points")
-    except Exception as e:
-      cloudlog.exception(f"torqued: failed to save cache: {e}")
-
-  # 종료 시그널에서도 캐시 저장
-  def cache_params(sig=None, frame=None):
-    try:
-      if sig is not None:
-        signal.signal(sig, signal.SIG_DFL)
-    except Exception:
-      pass
-    cloudlog.warning("torqued: caching torque params to Params (signal)")
-    save_cache()
+  def cache_params(sig, frame):
+    # Ctrl+C 등으로 종료 시 캐시 저장
+    signal.signal(sig, signal.SIG_DFL)
+    cloudlog.warning("torqued: caching torque params to Params")
+    params.put("LiveTorqueCarParams", CP.as_builder().to_bytes())
+    msg = estimator.get_msg(with_points=True)
+    params.put("LiveTorqueParameters", msg.to_bytes())
     sys.exit(0)
 
-  # REPLAY가 아니면 SIGINT/SIGTERM 핸들링
   if "REPLAY" not in os.environ:
     signal.signal(signal.SIGINT, cache_params)
-    try:
-      signal.signal(signal.SIGTERM, cache_params)
-    except Exception:
-      pass
-
-  last_save_t = time.time()
 
   while True:
     sm.update()
@@ -587,12 +576,6 @@ def main(sm=None, pm=None):
     # 5프레임마다 퍼블리시
     if sm.frame % 5 == 0:
       pm.send('liveTorqueParameters', estimator.get_msg(valid=sm.all_checks()))
-
-    # 주기적 자동 저장(갑작스런 리부트 대비)
-    now = time.time()
-    if (now - last_save_t) >= AUTOSAVE_INTERVAL_SEC:
-      save_cache()
-      last_save_t = now
 
 
 # =========================
@@ -609,7 +592,7 @@ def recommended_torque_tune_for_equinox_2020_diesel():
   """
   return {
     "latAccelFactor": 2.4,   # 기본 4.2에서 ±50% sanity 방어
-    "friction": 0.175,       # 0.18 근처
+    "friction": 0.175,        # 0.18
   }
 
 
