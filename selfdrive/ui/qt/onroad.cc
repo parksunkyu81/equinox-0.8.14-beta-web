@@ -524,33 +524,17 @@ void NvgWindow::drawHud(QPainter &p) {
                       device_State.getMemoryUsagePercent(),
   */
   QString infoText;
-  QString liveValidStr;
-  if (controls_state.getTorqueLiveValid()) {
-  // ON 상태 - 파란색
-    liveValidStr = "<font color='#0000FF'>ON</font>";
-  } else {
-    // OFF 상태 - 빨간색
-    liveValidStr = "<font color='#FF0000'>OFF</font>";
-  }
-
-  // getTotalBucketPoints 색상 조건 처리
-  float bucketPoints = controls_state.getTotalBucketPoints();
-  QString bucketPointsStr;
-  if (bucketPoints < 4000) {
-    bucketPointsStr = QString("<font color='#FF0000'>%.2f</font>").arg(bucketPoints); // 빨간색
-  } else {
-    bucketPointsStr = QString("<font color='#0000FF'>%.2f</font>").arg(bucketPoints); // 파란색
-  }
-
-  infoText.sprintf("(LiveValid:%s AccelFactor:%.2f/Friction:%.2f/BucketPoint:%s) SR(%.2f) SAD(%.2f)",
-                     liveValidStr.toStdString().c_str(),
-                     controls_state.getLatAccelFactor(),
-                     controls_state.getFriction(),
-                     bucketPointsStr.toStdString().c_str(),
-                     controls_state.getSteerRatio(),
-                     controls_state.getSteerActuatorDelay()
-                     );
-
+  infoText.sprintf("Live %s (AccelFactor:%.2f/Friction:%.2f/BucketPoint:%.2f) TCO(%.2f) AO(%.2f/%.2f) SR(%.2f) SAD(%.2f)",
+                      s->lat_control.c_str(),
+                      controls_state.getLatAccelFactor(),
+                      controls_state.getFriction(),
+                      controls_state.getTotalBucketPoints(),
+                      controls_state.getTotalCameraOffset(),
+                      live_params.getAngleOffsetDeg(),
+                      live_params.getAngleOffsetAverageDeg(),
+                      controls_state.getSteerRatio(),
+                      controls_state.getSteerActuatorDelay()
+                      );
 
   /*infoText.sprintf("(FACT:%.2f,FRI:%.2f,PT:%.0f) TCO(%.2f) SR(%.2f) SAD(%.2f) CURVE(%.2f) MIN_TR(%.1f) DF_MOD(%.1f)",
                       controls_state.getLatAccelFactor(),
@@ -567,8 +551,8 @@ void NvgWindow::drawHud(QPainter &p) {
 
 
   // info
-  configFont(p, "Open Sans", 40, "Regular");
-  p.setPen(QColor(255, 165, 0, 200))
+  configFont(p, "Open Sans", 39, "Regular");
+  p.setPen(QColor(120, 255, 120, 200));
   p.drawText(rect().left() + 20, rect().height() - 15, infoText);
 
 
