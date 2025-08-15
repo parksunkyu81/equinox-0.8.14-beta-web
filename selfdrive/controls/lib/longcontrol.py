@@ -15,8 +15,8 @@ ACCEL_MAX_ISO = 2.0
 # 상수값으로 구간별 가속 최적화
 # ------------------------------
 ACCEL_MIN = -4.5           # 엔진브레이크 최대
-ACCEL_MAX = 2.0            # 최대 가속
-ACCEL_RISE_RATE_LOW = 2.5  # 1~30 km/h 빠른 가속
+ACCEL_MAX = 2.5            # 최대 가속
+ACCEL_RISE_RATE_LOW = 2.7  # 1~30 km/h 빠른 가속
 ACCEL_RISE_RATE_HIGH = 0.5 # 30+ km/h 안정적 가속
 ACCEL_FALL_RATE = 3.0      # 감속 시 최대 엔진브레이크
 CITY_VTARGET_BOOST_MIN = 0.015
