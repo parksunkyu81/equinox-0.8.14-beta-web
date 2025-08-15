@@ -110,10 +110,10 @@ def _build_cfg(CP):
     cfg["SOFT_CATCH_A_MAX"] = [max(0.20, v * 0.75) for v in _BASE_SOFT_CATCH_A_MAX]
 
     # Tighter continuity band (smoother accel profile)
-    cfg["CONTINUITY"] = 0.02
+    cfg["CONTINUITY"] = 0.03   # 가속 변화율 완화
 
     # Extra low-speed cap (urban Seoul traffic, reduce cut-in anxiety)
-    cfg["LOW_SPEED_A_MAX_CAP"] = 0.25
+    cfg["LOW_SPEED_A_MAX_CAP"] = 0.35   # 0.35~0.4  # 저속 가속 완화
     cfg["LOW_SPEED_KPH"] = 30.0
 
   return cfg
