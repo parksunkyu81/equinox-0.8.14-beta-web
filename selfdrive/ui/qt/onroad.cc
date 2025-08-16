@@ -534,7 +534,7 @@ void NvgWindow::drawHud(QPainter &p) {
   }
 
   infoText.sprintf("LiveValid:%s (AccelFactor:%.2f / Friction:%.2f / BucketPoint:%.0f) SR(%.2f) SAD(%.2f)",
-                     liveValidStr,
+                     qPrintable(liveValidStr), // QString → const char*
                      controls_state.getLatAccelFactor(),
                      controls_state.getFriction(),
                      controls_state.getTotalBucketPoints(),
