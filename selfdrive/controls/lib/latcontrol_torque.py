@@ -83,9 +83,9 @@ class LatControlTorque(LatControl):
       while len(self.errors) > ERROR_RATE_FRAME:
         self.errors.pop(0)
 
-      #error_deadzone = apply_deadzone(error, self.deadzone)
+      error_deadzone = apply_deadzone(error, self.deadzone)
 
-      #pid_log.error = error_deadzone
+      pid_log.error = error_deadzone
 
       ff = desired_lateral_accel - params.roll * ACCELERATION_DUE_TO_GRAVITY
       # convert friction into lateral accel units for feedforward
@@ -93,7 +93,7 @@ class LatControlTorque(LatControl):
                                      [-self.friction, self.friction])
       ff += friction_compensation / self.CP.lateralTuning.torque.kf
 
-      output_torque = self.pid.update(error_rate,
+      output_torque = self.pid.update(error_deadzone, error_rate,
                                       override=CS.steeringPressed, feedforward=ff,
                                       speed=CS.vEgo,
                                       freeze_integrator=CS.steeringRateLimited)
