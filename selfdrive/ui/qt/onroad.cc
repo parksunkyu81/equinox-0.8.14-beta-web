@@ -1475,7 +1475,7 @@ void NvgWindow::drawThermal(QPainter &p) {
   y += 55;
   configFont(p, "Open Sans", 25, "Bold");
   rect = QRect(x, y, w, w);
-  p.setPen(QColor(255, 255, 255, 200));
+  p.setPen(QColor(0, 255, 0, 200))
   p.drawText(rect, Qt::AlignCenter, "BAT.L");
 
   y += 80;
@@ -1491,7 +1491,7 @@ void NvgWindow::drawThermal(QPainter &p) {
   y += 55;
   configFont(p, "Open Sans", 25, "Bold");
   rect = QRect(x, y, w, w);
-  p.setPen(QColor(255, 255, 255, 200));
+  p.setPen(QColor(0, 255, 0, 200))
   p.drawText(rect, Qt::AlignCenter, "CPU");
 
   y += 80;
@@ -1506,7 +1506,7 @@ void NvgWindow::drawThermal(QPainter &p) {
   y += 55;
   configFont(p, "Open Sans", 25, "Bold");
   rect = QRect(x, y, w, w);
-  p.setPen(QColor(255, 255, 255, 200));
+  p.setPen(QColor(0, 255, 0, 200))
   p.drawText(rect, Qt::AlignCenter, "AMBIENT");
 
   p.restore();

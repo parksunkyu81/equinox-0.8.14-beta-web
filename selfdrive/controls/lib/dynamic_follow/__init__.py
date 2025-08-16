@@ -13,6 +13,12 @@ from selfdrive.controls.lib.dynamic_follow.df_manager import dfManager
 from selfdrive.controls.lib.dynamic_follow.support import LeadData, CarData, dfData, dfProfiles
 from common.data_collector import DataCollector
 
+"""
+_get_TR() 안에서 v_rel, a_lead 기반 보정 (DistanceModController) 추가
+_get_live_params()에서 global_df_mod와 min_TR 적용
+global_profile_mod()로 속도 기반 거리 조정 적용
+SNG(TR 정지-재가속) 로직 통합
+"""
 travis = False
 DEFAULT_TR = 1.45   #1.45
 
