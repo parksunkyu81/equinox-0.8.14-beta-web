@@ -1457,8 +1457,8 @@ void NvgWindow::drawThermal(QPainter &p) {
   }*/
 
   int w = 192;
-  int x = 300;
-  int y = 330;
+  int x = 350;
+  int y = 40;
 
   QString str;
   QRect rect;
