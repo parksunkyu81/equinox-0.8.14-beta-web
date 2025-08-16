@@ -1541,7 +1541,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   float uiAccelCmd = controls_state.getUiAccelCmd();
   float ufAccelCmd = controls_state.getUfAccelCmd();
   float accel = car_control.getActuators().getAccel();
-  QString bucketPoints = controls_state.getBucketPoints();
+  QString bucketPoints = QString::fromUtf8(controls_state.getBucketPoints().cStr());
 
   const char* long_state[] = {"off", "pid", "stopping", "starting"};
 
