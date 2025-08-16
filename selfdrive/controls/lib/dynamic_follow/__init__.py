@@ -259,23 +259,33 @@ class DynamicFollow:
         v_rel_dist_factor = self.dmc_v_rel.update(self.lead_data.v_lead - self.car_data.v_ego)
         a_lead_dist_factor = self.dmc_a_rel.update(self.lead_data.a_lead - self.car_data.a_ego)
 
-        # SNG 처리
+        # SNG 처리 및 정지-재가속 TR 조정
+        v_rel = self.lead_data.v_lead - self.car_data.v_ego  # 앞차 상대 속도
+        TR_base = 0.0
+
         if self.car_data.v_ego > self.sng_speed:
             self.sng = False
 
-        if (self.car_data.v_ego >= self.sng_speed or self.df_data.v_egos[0]['v_ego'] >= self.car_data.v_ego) and not self.sng:
-            TR = interp(self.car_data.v_ego, x_vel, y_dist)
+        if (self.car_data.v_ego >= self.sng_speed or self.df_data.v_egos[0][
+            'v_ego'] >= self.car_data.v_ego) and not self.sng:
+            TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
         else:
             self.sng = True
             x = [self.sng_speed * 0.7, self.sng_speed]
             y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
-            TR = interp(self.car_data.v_ego, x, y)
+            TR_base = interp(self.car_data.v_ego, x, y)
+
+            # 앞차가 출발하면 TR을 속도별로 점진적으로 줄임
+            if v_rel > 0.01:  # 미세하게 움직여도 반응
+                # v_rel 최대 2 m/s까지 점진적 TR 감소 적용
+                reduction_ratio = interp(min(v_rel, 2.0), [0.0, 2.0], [1.0, 0.5])
+                TR_base *= reduction_ratio
 
         # 최종 보정
-        TR *= v_rel_dist_factor
-        TR *= a_lead_dist_factor
+        TR_base *= v_rel_dist_factor
+        TR_base *= a_lead_dist_factor
 
-        return float(clip(TR, self.min_TR, 2.7))
+        return float(clip(TR_base, self.min_TR, 2.7))
 
     def update_lead(self, v_lead=None, a_lead=None, x_lead=None, status=False, new_lead=False):
         self.lead_data.v_lead = v_lead
