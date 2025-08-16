@@ -238,7 +238,7 @@ class DynamicFollow:
             self.profile_change_time = sec_since_boot()
         self.last_effective_profile = df_profile
 
-        # 기본 TR 설정
+        # 기본 TR 설정 (주행 중)
         if df_profile == self.df_profiles.traffic:
             x_vel = [-30 / CV.MS_TO_KPH, -20 / CV.MS_TO_KPH, -10 / CV.MS_TO_KPH, 0.0,
                      5 / CV.MS_TO_KPH, 10 / CV.MS_TO_KPH, 20 / CV.MS_TO_KPH, 30 / CV.MS_TO_KPH, 40 / CV.MS_TO_KPH]
@@ -259,33 +259,48 @@ class DynamicFollow:
         v_rel_dist_factor = self.dmc_v_rel.update(self.lead_data.v_lead - self.car_data.v_ego)
         a_lead_dist_factor = self.dmc_a_rel.update(self.lead_data.a_lead - self.car_data.a_ego)
 
-        # SNG 처리 및 정지-재가속 TR 조정
-        v_rel = self.lead_data.v_lead - self.car_data.v_ego  # 앞차 상대 속도
-        TR_base = 0.0
+        # SNG 처리
+        v_rel = self.lead_data.v_lead - self.car_data.v_ego
+        x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
 
         if self.car_data.v_ego > self.sng_speed:
             self.sng = False
 
-        if (self.car_data.v_ego >= self.sng_speed or self.df_data.v_egos[0][
-            'v_ego'] >= self.car_data.v_ego) and not self.sng:
-            TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
+        # 🚦 정지 상태에서 앞차 거리 기반 출발
+        if self.sng:
+            # 앞차가 충분히 움직이면 바로 출발 허용
+            if x_lead > 2.5:  # 최소 거리 2.5m 확보 시
+                TR_base = 0.9  # 사실상 바로 출발
+                self.sng = False
+            else:
+                TR_base = self.sng_TR  # 멈춰있을 때 기본값
         else:
-            self.sng = True
-            x = [self.sng_speed * 0.7, self.sng_speed]
-            y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
-            TR_base = interp(self.car_data.v_ego, x, y)
+            # 일반 주행/가속
+            if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.3) and not self.sng:
+                TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
+            else:
+                self.sng = True
+                x = [self.sng_speed * 0.7, self.sng_speed]
+                y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
+                TR_base = interp(self.car_data.v_ego, x, y)
 
-            # 앞차가 출발하면 TR을 속도별로 점진적으로 줄임
-            if v_rel > 0.01:  # 미세하게 움직여도 반응
-                # v_rel 최대 2 m/s까지 점진적 TR 감소 적용
-                reduction_ratio = interp(min(v_rel, 2.0), [0.0, 2.0], [1.0, 0.5])
-                TR_base *= reduction_ratio
+                # 앞차가 출발하면 TR 점진적으로 줄임
+                if v_rel > 0.3:
+                    reduction_ratio = interp(min(v_rel, 2.0), [0.3, 2.0], [1.0, 0.5])
+                    TR_base *= reduction_ratio
+                    self.sng = False
 
         # 최종 보정
         TR_base *= v_rel_dist_factor
         TR_base *= a_lead_dist_factor
 
-        return float(clip(TR_base, self.min_TR, 2.7))
+        # SNG 상황에서는 min_TR 완화
+        if self.sng:
+            min_tr_dynamic = max(0.9, self.min_TR - 0.3)  # 정지 출발 완화
+        else:
+            min_tr_dynamic = self.min_TR
+
+        return float(clip(TR_base, min_tr_dynamic, 2.7))
 
     def update_lead(self, v_lead=None, a_lead=None, x_lead=None, status=False, new_lead=False):
         self.lead_data.v_lead = v_lead
