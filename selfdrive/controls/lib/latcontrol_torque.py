@@ -96,7 +96,7 @@ class LatControlTorque(LatControl):
       output_torque = self.pid.update(error_rate,
                                       override=CS.steeringPressed, feedforward=ff,
                                       speed=CS.vEgo,
-                                      freeze_integrator=False)
+                                      freeze_integrator=CS.steeringRateLimited)
 
       pid_log.active = True
       pid_log.p = self.pid.p
