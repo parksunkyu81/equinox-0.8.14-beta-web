@@ -1099,6 +1099,7 @@ class Controls:
         controlsState.friction = float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered)
         controlsState.totalBucketPoints = float(self.sm['liveTorqueParameters'].totalBucketPoints)
         controlsState.torqueCmd = float(torque_cmd)
+        controlsState.bucketPoints = self.sm['liveTorqueParameters'].bucketPoints
 
         # Dynamic TR
         #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))

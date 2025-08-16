@@ -1458,7 +1458,7 @@ void NvgWindow::drawThermal(QPainter &p) {
 
   int w = 192;
   int x = 250;
-  int y = 20;
+  int y = 40;
 
   QString str;
   QRect rect;
@@ -1541,6 +1541,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   float uiAccelCmd = controls_state.getUiAccelCmd();
   float ufAccelCmd = controls_state.getUfAccelCmd();
   float accel = car_control.getActuators().getAccel();
+  QString bucketPoints = controls_state.getBbucketPoints();
 
   const char* long_state[] = {"off", "pid", "stopping", "starting"};
 
@@ -1548,7 +1549,10 @@ void NvgWindow::drawDebugText(QPainter &p) {
   p.setPen(QColor(255, 255, 255, 200));
   p.setRenderHint(QPainter::TextAntialiasing);
 
-  str.sprintf("State: %s\n", long_state[longControlState]);
+  str.sprintf("Bucket: %s\n", bucketPoints);
+  p.drawText(text_x, y, str);
+
+  /*str.sprintf("State: %s\n", long_state[longControlState]);
   p.drawText(text_x, y, str);
 
   y += height;
@@ -1573,7 +1577,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
 
   y += height;
   str.sprintf("Accel: %.3f\n", accel);
-  p.drawText(text_x, y, str);
+  p.drawText(text_x, y, str);*/
 
   //y += height;
   //str.sprintf("Apply: %.3f, Stock: %.3f\n", applyAccel, aReqValue);

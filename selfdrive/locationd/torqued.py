@@ -40,6 +40,27 @@ def slope2rot(slope):
   cos = np.sqrt(1 / (slope**2 + 1))
   return np.array([[cos, -sin], [sin, cos]])
 
+class PointBuckets:
+  def __init__(self, x_bounds, min_points, min_points_total):
+    self.x_bounds = x_bounds
+    self.buckets = {bounds: NPQueue(maxlen=POINTS_PER_BUCKET, rowsize=3) for bounds in x_bounds}
+    self.buckets_min_points = {bounds: min_point for bounds, min_point in zip(x_bounds, min_points)}
+    self.min_points_total = min_points_total
+
+  def bucket_lengths(self):
+    return [len(v) for v in self.buckets.values()]
+
+  def __len__(self):
+    return sum(self.bucket_lengths())
+
+  def show_bucket_status(self):
+    """
+    Print current vs target bucket points in paragraph style
+    """
+    lines = []
+    for (low, high), cur, tgt in zip(self.x_bounds, self.bucket_lengths(), self.buckets_min_points.values()):
+      lines.append(f"[{low:.1f} ~ {high:.1f}]  Current {cur} / Target {tgt}")
+    return "\n".join(lines)
 
 class NPQueue:
   def __init__(self, maxlen, rowsize):
@@ -276,6 +297,11 @@ class TorqueEstimator:
     liveTorqueParameters.totalBucketPoints = len(self.filtered_points)
     liveTorqueParameters.decay = self.decay
     liveTorqueParameters.maxResets = self.resets
+    liveTorqueParameters.bucketPoints = self.filtered_points.show_bucket_status()
+
+    if with_points:
+      liveTorqueParameters.points = [pt.to_dict() for pt in self.filtered_points.points]
+
     return msg
 
 

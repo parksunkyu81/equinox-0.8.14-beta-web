@@ -629,6 +629,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   totalBucketPoints @87 :Float32;
   torqueCmd @89 :Float32;
   torqueLiveValid @90 :Bool;
+  bucketPoints @91 :Text;
 
   enum OpenpilotState @0xdbe58b96d2d1ac61 {
     disabled @0;
@@ -1725,6 +1726,7 @@ struct LiveTorqueParameters {
   points @10 :List(List(Float32));
   version @11 :Int32;
   useParams @12 :Bool;
+  bucketPoints @13 :Text;
 }
 
 struct LiveMapDataDEPRECATED {
