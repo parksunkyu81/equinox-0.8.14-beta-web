@@ -19,7 +19,7 @@ MIN_POINTS_TOTAL = 4000
 MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
-MIN_VEL = 15  # m/s -> 15-->54km
+MIN_VEL = 3.3  # m/s -> 15-->54km
 FRICTION_FACTOR = 1.5  # ~85% of data coverage
 FACTOR_SANITY = 0.3
 FRICTION_SANITY = 0.5
@@ -191,9 +191,21 @@ class TorqueEstimator:
       self.filtered_params[param].update(value)
       self.filtered_params[param].update_alpha(self.decay)
 
+  """
+  0.0875 ≤ friction ≤ 0.2625
+  1.89 ≤ latAccelFactor ≤ 3.510
+  """
   def is_sane(self, latAccelFactor, latAccelOffset, friction):
     if any([val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, friction]]):
+      print("is_sane not in value ========================")
       return False
+    else:
+      print("self.max_friction ========================", self.max_friction)
+      print("friction ========================", friction)
+      print("self.min_friction ========================", self.min_friction)
+      print("self.max_lataccel_factor ========================", self.max_lataccel_factor)
+      print("latAccelFactor ========================", latAccelFactor)
+      print("self.min_lataccel_factor ========================", self.min_lataccel_factors)
     return (self.max_friction >= friction >= self.min_friction) and\
       (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
@@ -226,9 +238,6 @@ class TorqueEstimator:
         if (not any(steer_override)) and (vego > MIN_VEL) and \
                 (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           self.filtered_points.add_point(float(steer), float(lateral_acc))
-          print("add_point success ===========")
-        else:
-          print("add_point fail ===========")
 
   def get_msg(self, valid=True, with_points=False):
     msg = messaging.new_message('liveTorqueParameters')
