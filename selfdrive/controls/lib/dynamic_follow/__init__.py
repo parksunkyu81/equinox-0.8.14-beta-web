@@ -269,7 +269,7 @@ class DynamicFollow:
         # 🚦 정지 상태에서 앞차 거리 기반 출발
         if self.sng:
             # 앞차가 충분히 움직이면 바로 출발 허용
-            if x_lead > 2.5:  # 최소 거리 2.5m 확보 시
+            if x_lead > 2:  # 최소 거리 2m 확보 시
                 TR_base = 0.9  # 사실상 바로 출발
                 self.sng = False
             else:
