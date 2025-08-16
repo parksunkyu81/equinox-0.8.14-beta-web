@@ -19,7 +19,7 @@ MIN_POINTS_TOTAL = 4000
 MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
-MIN_VEL = 15  # m/s -> 54km
+MIN_VEL = 3.3  # m/s -> 15-->54km
 FRICTION_FACTOR = 1.5  # ~85% of data coverage
 FACTOR_SANITY = 0.3
 FRICTION_SANITY = 0.5
@@ -221,9 +221,13 @@ class TorqueEstimator:
         active = False
         if (current_lkas_enable and abs(vego * 3.6) >= 10):
           active = True
-
-        if active and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+        print("torque active ===========", active)
+        if active and (not any(steer_override)) and (vego > MIN_VEL) and \
+                (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           self.filtered_points.add_point(float(steer), float(lateral_acc))
+          print("add_point success ===========")
+        else:
+          print("add_point fail ===========")
 
   def get_msg(self, valid=True, with_points=False):
     msg = messaging.new_message('liveTorqueParameters')
