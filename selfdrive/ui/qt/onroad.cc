@@ -481,9 +481,7 @@ void NvgWindow::drawHud(QPainter &p) {
   //drawMaxSpeed(p);
   drawSpeed(p);
   drawSpeedLimit(p);
-  // Thermal 아이콘은 speedLimit 옆에 배치
-  drawThermalNextToSpeedLimit(p);
-  //drawThermal(p);
+  drawThermal(p);
   drawRestArea(p);
   drawTurnSignals(p);
   //drawGpsStatus(p);
@@ -1219,35 +1217,6 @@ void NvgWindow::drawSpeedLimit(QPainter &p) {
   }*/
 }
 
-void NvgWindow::drawThermalNextToSpeedLimit(QPainter &p) {
-  // speedLimit 아이콘 기준 좌표
-  int base_x = 30;    // speedLimit의 X 좌표 (왼쪽 여백 값, 기존 drawSpeedLimit 참고)
-  int base_y = 220;   // speedLimit의 Y 좌표
-
-  int speedLimitWidth = 120; // speedLimit 아이콘 폭
-  int gap = 20;              // speedLimit과 thermal 아이콘 사이 간격
-  int icon_size = 64;        // thermal 아이콘 크기
-
-  // thermal 아이콘 시작 위치 (speedLimit 오른쪽부터 시작)
-  int x = base_x + speedLimitWidth + gap;
-  int y = base_y;
-
-  // thermal 아이콘 예시들
-  if (showBrake) {
-    drawIcon(p, x, y, ic_brake, QColor(255, 0, 0), 1.0);
-    x += icon_size + gap;
-  }
-  if (showBattery) {
-    drawIcon(p, x, y, ic_batt, QColor(0, 255, 0), 1.0);
-    x += icon_size + gap;
-  }
-  if (showTemp) {
-    drawIcon(p, x, y, ic_temp, QColor(255, 165, 0), 1.0);
-    x += icon_size + gap;
-  }
-  // 필요 시 다른 thermal 아이콘도 같은 방식으로 추가
-}
-
 QPixmap NvgWindow::get_icon_iol_com(const char* key) {
   auto item = ic_oil_com.find(key);
   if(item == ic_oil_com.end()) {
@@ -1459,7 +1428,7 @@ void NvgWindow::drawGpsStatus(QPainter &p) {
   p.setOpacity(1.);
 }*/
 
-/*void NvgWindow::drawThermal(QPainter &p) {
+void NvgWindow::drawThermal(QPainter &p) {
   p.save();
 
   const SubMaster &sm = *(uiState()->sm);
@@ -1479,16 +1448,16 @@ void NvgWindow::drawGpsStatus(QPainter &p) {
     cpuTemp = cpuTemp / (float)std::size(cpuTempC);
   }
 
-  //if(std::size(gpuTempC) > 0) {
-  //  for(int i = 0; i < std::size(gpuTempC); i++) {
-  //    gpuTemp += gpuTempC[i];
-  //  }
-  //  gpuTemp = gpuTemp / (float)std::size(gpuTempC);
-  //  cpuTemp = (cpuTemp + gpuTemp) / 2.f;
-  //}
+  /*if(std::size(gpuTempC) > 0) {
+    for(int i = 0; i < std::size(gpuTempC); i++) {
+      gpuTemp += gpuTempC[i];
+    }
+    gpuTemp = gpuTemp / (float)std::size(gpuTempC);
+    cpuTemp = (cpuTemp + gpuTemp) / 2.f;
+  }*/
 
   int w = 192;
-  int x = width() - (30 + w);
+  int x = 300;
   int y = 330;
 
   QString str;
@@ -1541,7 +1510,7 @@ void NvgWindow::drawGpsStatus(QPainter &p) {
   p.drawText(rect, Qt::AlignCenter, "AMBIENT");
 
   p.restore();
-}*/
+}
 
 void NvgWindow::drawDebugText(QPainter &p) {
   const SubMaster &sm = *(uiState()->sm);
