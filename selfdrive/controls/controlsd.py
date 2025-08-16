@@ -758,12 +758,12 @@ class Controls:
                                                        torque_params.totalBucketPoints)
 
 
-            """else:
+            else:
                 self.torque_latAccelFactor = ntune_torque_get('latAccelFactor')  # LAT_ACCEL_FACTOR
                 self.torque_friction = ntune_torque_get('friction')  # FRICTION
                 self.torque_latAccelOffset = 1
                 self.LaC.update_live_torque_params(self.torque_latAccelFactor, self.torque_latAccelOffset,
-                                                   self.torque_friction)"""
+                                                   self.torque_friction)
 
 
         lat_plan = self.sm['lateralPlan']
@@ -808,7 +808,7 @@ class Controls:
             v_kph = CS.vEgo * 3.6  # m/s → km/h 변환
 
             if 1 <= v_kph <= 30:
-                actuators.accel *= 0.70  # 20% 감소
+                actuators.accel *= 0.75  # 20% 감소
             #elif 40 <= v_kph < 70:
             #    actuators.accel *= 0.90  # 10% 감소
             elif 70 <= v_kph <= 100:
@@ -1093,6 +1093,7 @@ class Controls:
         controlsState.sccCurvatureFactor = ntune_scc_get('sccCurvatureFactor')
 
         # Live Torque
+        controlsState.torqueLiveValid = bool(self.sm['liveTorqueParameters'].liveValid)
         controlsState.latAccelFactor = float(self.sm['liveTorqueParameters'].latAccelFactorFiltered)
         controlsState.latAccelOffset = float(self.sm['liveTorqueParameters'].latAccelOffsetRaw)
         controlsState.friction = float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered)
