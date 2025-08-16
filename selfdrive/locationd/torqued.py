@@ -200,12 +200,13 @@ class TorqueEstimator:
       print("is_sane not in value ========================")
       return False
     else:
-      print("self.max_friction ========================", self.max_friction)
-      print("friction ========================", friction)
       print("self.min_friction ========================", self.min_friction)
-      print("self.max_lataccel_factor ========================", self.max_lataccel_factor)
+      print("friction ========================", friction)
+      print("self.max_friction ========================", self.max_friction)
+
+      print("self.min_lataccel_factor ========================", self.min_lataccel_factor)
       print("latAccelFactor ========================", latAccelFactor)
-      print("self.min_lataccel_factor ========================", self.min_lataccel_factors)
+      print("self.max_lataccel_factor ========================", self.max_lataccel_factor)
     return (self.max_friction >= friction >= self.min_friction) and\
       (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
