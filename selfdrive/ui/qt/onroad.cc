@@ -1458,7 +1458,7 @@ void NvgWindow::drawThermal(QPainter &p) {
 
   int w = 192;
   int x = 250;
-  int y = 100;
+  int y = 80;
 
   QString str;
   QRect rect;
@@ -1516,7 +1516,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   const SubMaster &sm = *(uiState()->sm);
   QString str;
 
-  int y = 40;
+  int y = 80;
   //const int height = 60;
 
   //const int text_x = width()/2 + 200;
