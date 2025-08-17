@@ -1546,21 +1546,20 @@ void NvgWindow::drawDebugText(QPainter &p) {
 
   const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
 
-  configFont(p, "Open Sans", 40, "Bold");
+  configFont(p, "Open Sans", 30, "Bold");
   p.setPen(QColor(0, 255, 0, 255));
   p.setRenderHint(QPainter::TextAntialiasing);
 
-  // | 단위로 문자열 분리
+  // |가 아니라 이미 \n로 단락 구분된 문자열을 받는다고 가정
   QString bucketStr(bucketPointsStr);
-  QStringList paragraphs = bucketStr.split("|");
-
-  // 각 단락을 \n로 합치기
-  QString formattedStr = paragraphs.join("\n");
 
   // 텍스트 그리기: QRect와 TextWordWrap 사용
-  QRect textRect(text_x, y, 500, 1000);  // 원하는 영역(width/height)로 조정
-  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, formattedStr);
+  int textWidth = 500;   // 영역 너비, 필요에 따라 조정
+  int textHeight = 1000; // 영역 높이, 필요에 따라 조정
+  QRect textRect(text_x, y, textWidth, textHeight);
 
+  // Qt::TextWordWrap 옵션으로 \n 단락 반영
+  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
 
   /*str.sprintf("State: %s\n", long_state[longControlState]);
   p.drawText(text_x, y, str);

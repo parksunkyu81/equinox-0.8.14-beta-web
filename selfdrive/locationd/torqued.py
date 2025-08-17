@@ -77,20 +77,11 @@ class PointBuckets:
   def show_bucket_status(self):
     lines = []
     for (low, high), cur, tgt in zip(self.x_bounds, self.bucket_lengths(), self.buckets_min_points.values()):
-      # 현재 값과 목표값 비교하여 상태 결정
       status = "(success)" if cur >= tgt else "(fail)"
-      # 각 구간 문자열 작성, 단락 구분을 위해 |를 status 뒤에 추가
-      lines.append(f"[{low:.2f}~{high:.2f}] cur:{cur} tgt:{tgt} {status}|")
+      # 각 구간 한 줄로 작성하고 단락 끝에 \n 추가
+      lines.append(f"[{low:.2f}~{high:.2f}] cur:{cur} tgt:{tgt} {status}\n")
 
-    # '|'를 기준으로 문자열을 분리하여 줄바꿈 처리
-    paragraphs = "".join(lines).split("|")
-
-    # 마지막 요소가 빈 문자열일 경우 제거
-    if paragraphs and paragraphs[-1] == "":
-      paragraphs.pop()
-
-    # 각 단락을 줄바꿈으로 합쳐 최종 문자열 반환
-    return "\n".join(paragraphs)
+    return "".join(lines)
 
   def add_point(self, x, y):
     for bound_min, bound_max in self.x_bounds:
