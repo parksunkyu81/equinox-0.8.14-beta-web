@@ -16,6 +16,18 @@ from common.data_collector import DataCollector
 travis = False
 DEFAULT_TR = 1.45   # 기본 TR
 
+"""
+| 장점                  | 설명                                              |
+| ------------------- | ----------------------------------------------- |
+| **Auto 모드 최적화**     | 예측 모델 기반 TR 선택으로 불필요한 TR 변동 최소화                 |
+| **주행 안정성 강화**       | v\_rel, a\_lead 기반 TR 미세 조정 + 엔진브레이크 반영         |
+| **유연한 프로파일 관리**     | traffic, stock, auto, roadtrip 등 다양한 상황별 TR 설정  |
+| **데이터 수집 가능**       | 학습, 분석, 디버깅용 데이터 기록                             |
+| **SNG/Stop\&Go 대응** | 정지/출발 반복 구간에서도 안전거리 확보                          |
+| **글로벌 TR 보정**       | 속도에 따른 TR 자동 보정 → 도심, 고속도로 모두 대응                |
+| **확장성**             | DistanceModController/I-D 제어 기반으로 향후 알고리즘 개선 용이 |
+
+"""
 # ---------------------------
 # DistanceModController
 # ---------------------------
@@ -392,3 +404,12 @@ class DynamicFollow:
                 reduction_ratio = interp(abs(v_rel), [0, 5, 15], [0, 0.5, 1.0])
                 TR_base -= reduction_ratio * min(TR_base, 0)
         return TR_base
+
+    def _get_live_params(self):
+        self.global_df_mod = float(Params().get("globalDfMod", encoding="utf8"))
+        if self.global_df_mod != 1.:
+            self.global_df_mod = clip(self.global_df_mod, 0.85, 2.5)
+
+        self.min_TR = float(Params().get("minTR", encoding="utf8"))
+        if self.min_TR != 1.:
+            self.min_TR = clip(self.min_TR, 0.85, 2.7)
