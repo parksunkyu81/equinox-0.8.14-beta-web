@@ -1519,8 +1519,8 @@ void NvgWindow::drawDebugText(QPainter &p) {
   int y = 80;
   //const int height = 60;
 
-  //const int text_x = width()/2 + 200;
-  const int text_x = 40;
+  const int text_x = width()/2 + 200;
+  //const int text_x = 40;
 
   auto controls_state = sm["controlsState"].getControlsState();
   //auto car_control = sm["carControl"].getCarControl();
@@ -1549,7 +1549,15 @@ void NvgWindow::drawDebugText(QPainter &p) {
   p.setPen(QColor(0, 255, 0, 255));
   p.setRenderHint(QPainter::TextAntialiasing);
 
-  str.sprintf("Bucket: %s\n", bucketPointsStr);
+  // | 단위로 문자열 분리
+  QString bucketStr(bucketPointsStr);
+  QStringList paragraphs = bucketStr.split("|");
+
+  // 각 단락을 \n로 합치기
+  QString formattedStr = paragraphs.join("\n");
+
+  // 최종 출력
+  str.sprintf("Bucket: %s\n", formattedStr.toUtf8().constData());
   p.drawText(text_x, y, str);
 
   /*str.sprintf("State: %s\n", long_state[longControlState]);
