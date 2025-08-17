@@ -1554,7 +1554,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   QString bucketStr(bucketPointsStr);
 
   // 텍스트 그리기: QRect와 TextWordWrap 사용
-  int textWidth = 700;   // 영역 너비, 필요에 따라 조정
+  int textWidth = 900;   // 영역 너비, 필요에 따라 조정
   int textHeight = 1000; // 영역 높이, 필요에 따라 조정
   QRect textRect(text_x, y, textWidth, textHeight);
 
