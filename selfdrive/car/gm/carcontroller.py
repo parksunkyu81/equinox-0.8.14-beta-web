@@ -74,25 +74,24 @@ class CarController():
 
           # 가속 멀티플라이어 설정
           # 속도별 가속 배율 - 전체적으로 절반으로 줄임
-          acc_mult = interp(CS.out.vEgo,
+          """acc_mult = interp(CS.out.vEgo,
                             [0., 10.0 * CV.KPH_TO_MS, 18.0 * CV.KPH_TO_MS, 30.0 * CV.KPH_TO_MS,
                              60.0 * CV.KPH_TO_MS, 80.0 * CV.KPH_TO_MS, 100.0 * CV.KPH_TO_MS],
                             [0.132, 0.145, 0.158, 0.185, 0.162, 0.173, 0.184]
                             # (기존: 0.12,0.132,0.144,0.168,0.18,0.192,0.204)
-                            )
-          pedal_command = acc_mult * actuators.accel
-          self.comma_pedal = clip(pedal_command, 0., 0.8)  # 캡은 유지
+                            ) """
 
-          # longitudinal with FrogPilot
-          """zero = 0.15625  # 40/256
-          if actuators.accel > 0.:
-            # Scales the accel from 0-1 to 0.156-1
-            self.comma_pedal = clip(((1 - zero) * actuators.accel + zero), 0., 1.)
-          else:
-            # if accel is negative, -0.1 -> 0.015625
-            self.comma_pedal = clip(zero + actuators.accel, 0., zero)  # Make brake the same size as gas, but clip to regen
-          """
-          # End...
+          acc_mult = interp(CS.out.vEgo,
+                          [0., 10.0 * CV.KPH_TO_MS, 18.0 * CV.KPH_TO_MS, 30.0 * CV.KPH_TO_MS,
+                           40.0 * CV.KPH_TO_MS, 60.0 * CV.KPH_TO_MS, 80.0 * CV.KPH_TO_MS, 100.0 * CV.KPH_TO_MS],
+                          [0.132, 0.145, 0.158, 0.185,
+                           0.182, 0.168, 0.178, 0.188]
+                          )
+
+          pedal_command = acc_mult * actuators.accel
+          self.comma_pedal = clip(pedal_command, 0., 0.8)
+
+
 
         elif not c.active or not CS.adaptive_Cruise or CS.out.vEgo <= V_CRUISE_ENABLE_MIN / CV.MS_TO_KPH:
           self.comma_pedal = 0.0
