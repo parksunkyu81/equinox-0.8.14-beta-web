@@ -78,7 +78,7 @@ class PointBuckets:
     def show_bucket_status(self):
         lines = []
         for (low, high), cur, tgt in zip(self.x_bounds, self.bucket_lengths(), self.buckets_min_points.values()):
-            lines.append(f"[{low:.2f} ~ {high:.2f}]  Current {cur} / Target {tgt}")
+            lines.append(f"[{low:.2f}~{high:.2f}]Cur:{cur}/Tgt:{tgt}")
         return "\n".join(lines)
 
     def add_point(self, x, y):
