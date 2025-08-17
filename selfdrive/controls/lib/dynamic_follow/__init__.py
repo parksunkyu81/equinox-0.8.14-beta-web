@@ -267,10 +267,11 @@ class DynamicFollow:
             self.sng = False
 
         # 🚦 정지 상태에서 앞차 거리 기반 출발
+        # **정지 상태(SNG)**에서 x_lead > 2 또는 v_rel > 0.1이면 TR을 바로 0.9로 고정
         if self.sng:
             # 앞차가 충분히 움직이면 바로 출발 허용
-            if x_lead > 2:  # 최소 거리 2m 확보 시
-                TR_base = 0.9  # 사실상 바로 출발
+            if x_lead > 2 or v_rel > 0.1:  # 최소 거리 확보 또는 앞차 움직임
+                TR_base = 0.9  # TR 고정
                 self.sng = False
             else:
                 TR_base = self.sng_TR  # 멈춰있을 때 기본값
@@ -303,7 +304,7 @@ class DynamicFollow:
         # 🚨 추가 로직: 앞차가 내차보다 느리고, 거리 50m 이하일 경우
         # (시내/저속 + 고속도로 모두 적용) → TR 최소 1.8 이상 보장
         if self.lead_data.status and self.lead_data.v_lead is not None and self.lead_data.x_lead is not None:
-            if self.lead_data.v_lead < self.car_data.v_ego and self.lead_data.x_lead <= 50:
+            if self.lead_data.v_lead < self.car_data.v_ego and self.lead_data.x_lead <= 70:
                 TR_base = max(TR_base, 1.8)
 
         return float(clip(TR_base, min_tr_dynamic, 2.7))
