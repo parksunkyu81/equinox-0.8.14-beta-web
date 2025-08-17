@@ -81,7 +81,7 @@ class CarController():
                             # (기존: 0.12,0.132,0.144,0.168,0.18,0.192,0.204)
                             )
           pedal_command = acc_mult * actuators.accel
-          self.comma_pedal = clip(pedal_command, 0., 0.82)  # 캡은 유지
+          self.comma_pedal = clip(pedal_command, 0., 0.8)  # 캡은 유지
 
           # longitudinal with FrogPilot
           """zero = 0.15625  # 40/256

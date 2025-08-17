@@ -48,20 +48,20 @@ _A_TOTAL_MAX_BP = [0., 25., 55.]
 # Cruise Acceleration Limits (BP: [0, 15, 30, 55, 85] KPH)
 #   -> 0/15/30은 +10%, 55/85는 -10%
 # ------------------------------
-# 최소 엔진 브레이크 (모든 속도 구간에서 최대)
-_A_CRUISE_MIN_V_FOLLOWING = [-2.2, -2.2, -2.2, -2.0, -1.8]  # 전체 속도 강하게
-_A_CRUISE_MIN_V           = [-2.0, -2.0, -2.0, -1.8, -1.6]  # 전체 속도 강하게
+# 감속 (엔진브레이크 최대치 고정)
+_A_CRUISE_MIN_V_FOLLOWING = [-2.2, -2.2, -2.2, -2.2, -2.2]  # 앞차 있을 때
+_A_CRUISE_MIN_V           = [-2.0, -2.0, -2.0, -2.0, -2.0]  # 앞차 없을 때
+_A_CRUISE_MIN_BP          = [0., 15., 30., 55., 85.]
 
-_A_CRUISE_MIN_BP = [0., 15., 30., 55., 85.]
+# 가속 (최소만 허용 → 불필요한 추월 방지)
+_A_CRUISE_MAX_V_FOLLOWING = [0.38, 0.34, 0.30, 0.28, 0.25]
+_A_CRUISE_MAX_V           = [0.34, 0.30, 0.28, 0.26, 0.24]
+_A_CRUISE_MAX_BP          = _A_CRUISE_MIN_BP
 
-# 최대 가속은 필요 최소값 유지 (앞차 추종, 출발 가능)
-_A_CRUISE_MAX_V_FOLLOWING = [0.4, 0.38, 0.36, 0.32, 0.27]
-_A_CRUISE_MAX_V           = [0.36, 0.34, 0.32, 0.32, 0.27]
-_A_CRUISE_MAX_BP = _A_CRUISE_MIN_BP
-
-# 총 가속 한계 (필요시 조정 가능)
-_A_TOTAL_MAX_V  = [1.44, 1.8, 2.4]
+# 총 가속 제한 (급가속/급제동 억제)
+_A_TOTAL_MAX_V  = [1.2, 1.6, 2.0]   # 최대 감속 확보 위해 살짝 줄임
 _A_TOTAL_MAX_BP = [0., 25., 55.]
+
 
 def calc_cruise_accel_limits(v_ego):
     a_cruise_min = interp(v_ego, _A_CRUISE_MIN_BP, _A_CRUISE_MIN_V_FOLLOWING)

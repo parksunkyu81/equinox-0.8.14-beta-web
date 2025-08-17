@@ -300,6 +300,12 @@ class DynamicFollow:
         else:
             min_tr_dynamic = self.min_TR
 
+        # 🚨 추가 로직: 앞차가 내차보다 느리고, 거리 50m 이하일 경우
+        # (시내/저속 + 고속도로 모두 적용) → TR 최소 1.8 이상 보장
+        if self.lead_data.status and self.lead_data.v_lead is not None and self.lead_data.x_lead is not None:
+            if self.lead_data.v_lead < self.car_data.v_ego and self.lead_data.x_lead <= 50:
+                TR_base = max(TR_base, 1.8)
+
         return float(clip(TR_base, min_tr_dynamic, 2.7))
 
     def update_lead(self, v_lead=None, a_lead=None, x_lead=None, status=False, new_lead=False):
