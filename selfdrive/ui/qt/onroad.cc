@@ -1546,7 +1546,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
 
   const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
 
-  configFont(p, "Open Sans", 30, "Bold");
+  configFont(p, "Open Sans", 20, "Bold");
   p.setPen(QColor(0, 255, 0, 255));
   p.setRenderHint(QPainter::TextAntialiasing);
 
