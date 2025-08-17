@@ -1543,6 +1543,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   //float ufAccelCmd = controls_state.getUfAccelCmd();
   //float accel = car_control.getActuators().getAccel();
   //const char* long_state[] = {"off", "pid", "stopping", "starting"};
+
   const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
 
   configFont(p, "Open Sans", 30, "Bold");
@@ -1556,9 +1557,10 @@ void NvgWindow::drawDebugText(QPainter &p) {
   // 각 단락을 \n로 합치기
   QString formattedStr = paragraphs.join("\n");
 
-  // 최종 출력
-  str.sprintf("Bucket: %s\n", formattedStr.toUtf8().constData());
-  p.drawText(text_x, y, str);
+  // 텍스트 그리기: QRect와 TextWordWrap 사용
+  QRect textRect(text_x, y, 500, 1000);  // 원하는 영역(width/height)로 조정
+  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, formattedStr);
+
 
   /*str.sprintf("State: %s\n", long_state[longControlState]);
   p.drawText(text_x, y, str);
