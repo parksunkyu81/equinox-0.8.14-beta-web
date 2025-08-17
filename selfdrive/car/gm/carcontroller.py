@@ -9,6 +9,7 @@ from opendbc.can.packer import CANPacker
 from selfdrive.controls.lib.drive_helpers import V_CRUISE_ENABLE_MIN
 from selfdrive.ntune import ntune_scc_get
 from common.params import Params
+from common.realtime import sec_since_boot
 
 VisualAlert = car.CarControl.HUDControl.VisualAlert
 GearShifter = car.CarState.GearShifter
@@ -46,6 +47,10 @@ class CarController():
     # Send CAN commands.
     can_sends = []
 
+    # 전역/초기화 부근
+    self.pedal_prev = 0.0
+    self.accel_start_time = None
+
     # Steering (50Hz)
     # Avoid GM EPS faults when transmitting messages too close together: skip this transmit if we just received the
     # next Panda loopback confirmation in the current CS frame.
@@ -81,15 +86,51 @@ class CarController():
                             # (기존: 0.12,0.132,0.144,0.168,0.18,0.192,0.204)
                             ) """
 
-          acc_mult = interp(CS.out.vEgo,
-                          [0., 10.0 * CV.KPH_TO_MS, 18.0 * CV.KPH_TO_MS, 30.0 * CV.KPH_TO_MS,
-                           40.0 * CV.KPH_TO_MS, 60.0 * CV.KPH_TO_MS, 80.0 * CV.KPH_TO_MS, 100.0 * CV.KPH_TO_MS],
-                          [0.132, 0.145, 0.158, 0.185,
-                           0.182, 0.168, 0.178, 0.188]
-                          )
+          # 처리 루프 안
+          v = CS.out.vEgo  # m/s
+          kph = v * CV.MS_TO_KPH
 
-          pedal_command = acc_mult * actuators.accel
-          self.comma_pedal = clip(pedal_command, 0., 0.8)
+          # 1) 0~20 km/h 부스트용 테이블 (20 포인트 추가)
+          acc_mult = interp(v,
+                            [0., 10. * CV.KPH_TO_MS, 18. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS, 30. * CV.KPH_TO_MS,
+                             40. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS, 80. * CV.KPH_TO_MS, 100. * CV.KPH_TO_MS],
+                            [0.132 * 1.5, 0.145 * 1.5, 0.158 * 1.5, 0.170 * 1.5, 0.185, 0.182, 0.168, 0.178, 0.188]
+                            )
+
+          # 기본 페달 명령
+          raw_pedal = acc_mult * actuators.accel
+
+          # 2) 소프트 스타트 (콤마 페달 활성화 시점부터 0.7s 램프)
+          now = sec_since_boot()  # 사용 중인 시간 함수로 대체
+          if self.accel_start_time is None and raw_pedal > 0 and kph >= 1.0:
+            self.accel_start_time = now
+          if raw_pedal <= 0 or kph < 1.0:
+            self.accel_start_time = None
+
+          ramp = 1.0
+          if self.accel_start_time is not None:
+            ramp = min(1.0, max(0.0, (now - self.accel_start_time) / 0.7))
+
+          pedal = raw_pedal * ramp
+
+          # 3) 저속 캡 (v<5 caps 0.5 → 5~20 선형 → 0.8)
+          def speed_cap(kph):
+            if kph < 5.0: return 0.50
+            if kph < 20.0:
+              return 0.50 + (kph - 5.0) * (0.80 - 0.50) / (20.0 - 5.0)
+            return 0.80
+
+          cap_val = speed_cap(kph)
+          pedal = clip(pedal, 0.0, cap_val)
+
+          # 4) 저크 리미터(페달 변화율 제한)
+          dt = max(0.01, CS.dRelTime if hasattr(CS, "dRelTime") else 0.05)  # 프레임 간격
+          max_rate = 0.60  # per second
+          delta = clip(pedal - self.pedal_prev, -max_rate * dt, max_rate * dt)
+          pedal_smooth = self.pedal_prev + delta
+          self.pedal_prev = pedal_smooth
+
+          self.comma_pedal = pedal_smooth
 
 
 
