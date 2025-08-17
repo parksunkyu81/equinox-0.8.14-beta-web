@@ -812,7 +812,7 @@ class Controls:
             #elif 40 <= v_kph < 70:
             #    actuators.accel *= 0.90  # 10% 감소
             elif 70 <= v_kph <= 100:
-                actuators.accel *= 0.90  # 15% 감소
+                actuators.accel *= 1.0  # 15% 감소
 
             # 액츄에이터 제한 적용
             actuators.accel = clip(actuators.accel, -3.0, 2.0)
