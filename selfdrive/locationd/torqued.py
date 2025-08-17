@@ -78,7 +78,7 @@ class PointBuckets:
     lines = []
     for (low, high), cur, tgt in zip(self.x_bounds, self.bucket_lengths(), self.buckets_min_points.values()):
         status = "(success)" if cur >= tgt else "(fail)"
-        lines.append(f"[{low:.2f}~{high:.2f}] cur:{cur} tgt:{tgt} {status}\n")
+        lines.append(f"[{low:.2f}~{high:.2f}] cur:{cur} tgt:{tgt} {status}|")
     return "".join(lines)
 
 
