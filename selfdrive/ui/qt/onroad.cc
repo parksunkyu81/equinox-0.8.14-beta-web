@@ -1542,7 +1542,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   //float ufAccelCmd = controls_state.getUfAccelCmd();
   //float accel = car_control.getActuators().getAccel();
   //const char* long_state[] = {"off", "pid", "stopping", "starting"};
-  const char* bucketPointsStr = getBucketPoints.cStr();
+  const char* bucketPointsStr = controls_state.getBucketPoints.cStr();
 
   configFont(p, "Open Sans", 50, "Regular");
   p.setPen(QColor(255, 255, 255, 200));
