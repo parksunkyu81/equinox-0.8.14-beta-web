@@ -78,7 +78,7 @@ class PointBuckets:
     def show_bucket_status(self):
         lines = []
         for (low, high), cur, tgt in zip(self.x_bounds, self.bucket_lengths(), self.buckets_min_points.values()):
-            lines.append(f"[{low:.2f}~{high:.2f}]Cur:{cur}/Tgt:{tgt}")
+            lines.append(f"[{low:.2f} ~ {high:.2f}]  Current {cur} / Target {tgt}")
         return "\n".join(lines)
 
     def add_point(self, x, y):
@@ -177,7 +177,7 @@ def main(sm=None, pm=None):
         for which in sm.updated.keys():
             if sm.updated[which]:
                 t = sm.logMonoTime[which] * 1e-9
-                estimator.handle_log(t, which, sm[which])
+                # estimator.handle_log(t, which, sm[which])
 
         if sm.frame % 5 == 0:
             pm.send('liveTorqueParameters', estimator.get_msg(valid=sm.all_checks()))
