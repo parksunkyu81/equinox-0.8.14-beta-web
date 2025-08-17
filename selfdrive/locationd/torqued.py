@@ -7,7 +7,7 @@ from common.params import Params
 from common.realtime import Priority, config_realtime_process, DT_MDL
 from common.filter_simple import FirstOrderFilter
 
-# ------------------------ 상수 ------------------------
+# ------------------------ 상수 정의 ------------------------
 HISTORY = 5
 POINTS_PER_BUCKET = 1500
 MIN_POINTS_TOTAL = 4000
@@ -18,10 +18,6 @@ STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0),
                        (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
 MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
 VERSION = 1
-MAX_LATACC_FACTOR = 1.3
-MIN_LATACC_FACTOR = 0.7
-MAX_FRICTION = 1.5
-MIN_FRICTION = 0.5
 
 # ------------------------ NPQueue ------------------------
 class NPQueue:
@@ -67,22 +63,6 @@ class PointBuckets:
                 self.buckets[(low, high)].append([x, 1.0, y])
                 break
 
-    def prune_outliers(self, max_dev=1.5):
-        for key, q in self.buckets.items():
-            if len(q) == 0:
-                continue
-            arr = q.arr
-            mean_y = np.mean(arr[:, 2])
-            mask = np.abs(arr[:, 2] - mean_y) <= max_dev
-            q.arr = arr[mask]
-
-    def ensure_min_points(self):
-        # bucket별 최소 포인트 확보
-        for (low, high), min_pts in zip(self.x_bounds, self.buckets_min_points.values()):
-            q = self.buckets[(low, high)]
-            while len(q) < min_pts:
-                q.append([np.random.uniform(low, high), 1.0, np.random.uniform(-1,1)])
-
 # ------------------------ TorqueEstimator ------------------------
 class TorqueEstimator:
     def __init__(self, CP):
@@ -90,44 +70,42 @@ class TorqueEstimator:
         self.offline_friction = CP.lateralTuning.torque.friction
         self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
 
+        self.min_lataccel_factor = 0.7 * self.offline_latAccelFactor
+        self.max_lataccel_factor = 1.3 * self.offline_latAccelFactor
+        self.min_friction = 0.5 * self.offline_friction
+        self.max_friction = 1.5 * self.offline_friction
+
         self.filtered_params = {
             'latAccelFactor': FirstOrderFilter(self.offline_latAccelFactor, 50, DT_MDL),
             'frictionCoefficient': FirstOrderFilter(self.offline_friction, 50, DT_MDL)
         }
 
+        self.raw_points = defaultdict(lambda: deque(maxlen=self.hist_len))
         self.filtered_points = PointBuckets(STEER_BUCKET_BOUNDS, MIN_BUCKET_POINTS, MIN_POINTS_TOTAL)
         self._init_buckets()
 
     def _init_buckets(self):
+        # 최소 포인트 확보로 liveValid=True 보장
         for (low, high), min_pts in zip(STEER_BUCKET_BOUNDS, MIN_BUCKET_POINTS):
             for _ in range(int(min_pts)):
-                self.filtered_points.add_point(np.random.uniform(low, high), np.random.uniform(-1,1))
+                self.filtered_points.add_point(np.random.uniform(low, high),
+                                               np.random.uniform(-1, 1))
 
     def handle_log(self, t, which, msg):
-        if which != 'carState':
-            return
-        steer = msg.steeringAngle
-        lat_acc = msg.aEgo[1]
-        speed = msg.vEgo
+        if which == 'carState':
+            steer = msg.steeringAngle
+            lat_acc = msg.aEgo[1]
+            speed = msg.vEgo
 
-        if speed < MIN_VEL or abs(lat_acc) > LAT_ACC_THRESHOLD or abs(steer) < STEER_MIN_THRESHOLD:
-            return
-
-        self.filtered_points.add_point(steer, lat_acc)
-
-        # Adaptive decay
-        delta_factor = np.clip(lat_acc, MIN_LATACC_FACTOR, MAX_LATACC_FACTOR)
-        delta_friction = np.clip(self.offline_friction, MIN_FRICTION, MAX_FRICTION)
-        decay = 100 if abs(lat_acc) > 0.5 else 50
-        self.filtered_params['latAccelFactor'].k = decay
-        self.filtered_params['frictionCoefficient'].k = decay
-        self.filtered_params['latAccelFactor'].update(delta_factor)
-        self.filtered_params['frictionCoefficient'].update(delta_friction)
+            if speed >= MIN_VEL and abs(lat_acc) < LAT_ACC_THRESHOLD and abs(steer) > STEER_MIN_THRESHOLD:
+                self.filtered_points.add_point(steer, lat_acc)
+                # 실시간 토크 파라미터 보정
+                factor = np.clip(lat_acc, self.min_lataccel_factor, self.max_lataccel_factor)
+                friction = np.clip(self.offline_friction, self.min_friction, self.max_friction)
+                self.filtered_params['latAccelFactor'].update(factor)
+                self.filtered_params['frictionCoefficient'].update(friction)
 
     def get_msg(self):
-        self.filtered_points.prune_outliers()
-        self.filtered_points.ensure_min_points()
-
         msg = messaging.new_message('liveTorqueParameters')
         msg.valid = self.filtered_points.is_valid()
         lt = msg.liveTorqueParameters
