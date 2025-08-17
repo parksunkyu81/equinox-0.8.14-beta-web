@@ -1458,7 +1458,7 @@ void NvgWindow::drawThermal(QPainter &p) {
 
   int w = 192;
   int x = 250;
-  int y = 40;
+  int y = 80;
 
   QString str;
   QRect rect;
@@ -1519,7 +1519,8 @@ void NvgWindow::drawDebugText(QPainter &p) {
   int y = 80;
   //const int height = 60;
 
-  const int text_x = width()/2 + 200;
+  //const int text_x = width()/2 + 200;
+  const int text_x = 40;
 
   auto controls_state = sm["controlsState"].getControlsState();
   //auto car_control = sm["carControl"].getCarControl();
@@ -1544,7 +1545,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   //const char* long_state[] = {"off", "pid", "stopping", "starting"};
   const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
 
-  configFont(p, "Open Sans", 50, "Regular");
+  configFont(p, "Open Sans", 30, "Regular");
   p.setPen(QColor(255, 255, 255, 200));
   p.setRenderHint(QPainter::TextAntialiasing);
 
