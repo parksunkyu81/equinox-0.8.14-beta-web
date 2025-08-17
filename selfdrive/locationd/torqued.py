@@ -88,13 +88,6 @@ class TorqueEstimator:
         self.lag = CP.steerActuatorDelay + 0.2
         self.resets = 0.0
 
-        # 오프라인 튜닝값 읽기, 존재하지 않으면 0.0
-        self.offline_friction = 0.0
-        self.offline_latAccelFactor = 0.0
-        if hasattr(CP, "lateralTuning") and CP.lateralTuning.which() == 'torque':
-            self.offline_friction = getattr(CP.lateralTuning.torque, "friction", 0.0)
-            self.offline_latAccelFactor = getattr(CP.lateralTuning.torque, "latAccelFactor", 0.0)
-
         # 클래스 멤버 초기화
         self.latAccelFactor = self.offline_latAccelFactor
         self.frictionCoefficient = self.offline_friction
@@ -103,12 +96,6 @@ class TorqueEstimator:
         self.filtered_params = {}
         self.filtered_params['latAccelFactor'] = FirstOrderFilter(self.latAccelFactor, self.decay, DT_MDL)
         self.filtered_params['frictionCoefficient'] = FirstOrderFilter(self.frictionCoefficient, self.decay, DT_MDL)
-
-        # 필터 초기화
-        self.filtered_params = {
-            'latAccelFactor': FirstOrderFilter(self.latAccelFactor, MIN_FILTER_DECAY, DT_MDL),
-            'frictionCoefficient': FirstOrderFilter(self.frictionCoefficient, MIN_FILTER_DECAY, DT_MDL)
-        }
 
         if decimated:
             self.min_bucket_points = MIN_BUCKET_POINTS / 10
