@@ -13,16 +13,12 @@ from selfdrive.controls.lib.dynamic_follow.df_manager import dfManager
 from selfdrive.controls.lib.dynamic_follow.support import LeadData, CarData, dfData, dfProfiles
 from common.data_collector import DataCollector
 
-"""
-_get_TR() 안에서 v_rel, a_lead 기반 보정 (DistanceModController) 추가
-_get_live_params()에서 global_df_mod와 min_TR 적용
-global_profile_mod()로 속도 기반 거리 조정 적용
-SNG(TR 정지-재가속) 로직 통합
-"""
 travis = False
-DEFAULT_TR = 1.45   #1.45
+DEFAULT_TR = 1.45   # 기본 TR
 
-
+# ---------------------------
+# DistanceModController
+# ---------------------------
 class DistanceModController:
     def __init__(self, k_i, k_d, x_clip, mods):
         self._k_i = k_i
@@ -51,6 +47,9 @@ class DistanceModController:
             self.i -= sign * max(self._to_clip) / (reset_time / DT_MDL)
 
 
+# ---------------------------
+# DynamicFollow 클래스 전체
+# ---------------------------
 class DynamicFollow:
     def __init__(self):
         self.df_profiles = dfProfiles()
@@ -81,6 +80,9 @@ class DynamicFollow:
         self._setup_collector()
         self._setup_changing_variables()
 
+    # ---------------------------
+    # Collector 설정
+    # ---------------------------
     def _setup_collector(self):
         self.sm_collector = SubMaster(['liveTracks'])
         self.log_auto_df = False
@@ -93,6 +95,9 @@ class DynamicFollow:
                                                   'right_lane_distances', 'profile', 'time'],
                                             log_data=self.log_auto_df)
 
+    # ---------------------------
+    # 변화 변수 초기화
+    # ---------------------------
     def _setup_changing_variables(self):
         self.TR = DEFAULT_TR
         self.user_profile = self.df_profiles.to_idx[Params().get("DynamicTRGap", encoding="utf8")]
@@ -111,6 +116,9 @@ class DynamicFollow:
         self.auto_df_model_data = []
         self._get_live_params()
 
+    # ---------------------------
+    # Update 메인
+    # ---------------------------
     def update(self, CS):
         self._get_live_params()
         self._update_car(CS)
@@ -130,6 +138,9 @@ class DynamicFollow:
 
         return self.TR
 
+    # ---------------------------
+    # Profile 처리
+    # ---------------------------
     def _get_profiles(self):
         df_out = self.df_manager.update()
         self.user_profile = df_out.user_profile
@@ -147,9 +158,15 @@ class DynamicFollow:
                                         self.user_profile,
                                         sec_since_boot()])
 
+    # ---------------------------
+    # 정규화
+    # ---------------------------
     def _norm(self, x, name):
         return interp(x, self.model_scales[name], [0, 1])
 
+    # ---------------------------
+    # 상태 전송
+    # ---------------------------
     def _send_cur_state(self):
         if self.pm is not None:
             dat = messaging.new_message('dynamicFollowData')
@@ -157,6 +174,9 @@ class DynamicFollow:
             dat.dynamicFollowData.profilePred = self.model_profile
             self.pm.send('dynamicFollowData', dat)
 
+    # ---------------------------
+    # DF 데이터 저장
+    # ---------------------------
     def _store_df_data(self):
         cur_time = sec_since_boot()
         if self.lead_data.status:
@@ -176,11 +196,28 @@ class DynamicFollow:
         while len(self.auto_df_model_data) > self.model_input_len:
             del self.auto_df_model_data[0]
 
-    def _get_pred(self):
+    # ---------------------------
+    # 예측
+    # ---------------------------
+    """def _get_pred(self):
         cur_time = sec_since_boot()
         if self.lead_data.status and cur_time - self.last_predict_time > self.predict_rate:
             if len(self.auto_df_model_data) == self.model_input_len:
                 pred = predict(np.array(self.auto_df_model_data[::self.skip_every], dtype=np.float32).flatten())
+                self.last_predict_time = cur_time
+                self.model_profile = int(np.argmax(pred))"""
+
+    def _get_pred(self):
+        cur_time = sec_since_boot()
+        if self.lead_data.status and cur_time - self.last_predict_time > self.predict_rate:
+            # auto_df_model_data 길이가 충분해야 예측
+            if len(self.auto_df_model_data) == self.model_input_len:
+                # 기존 flatten 대신 모델 입력 통일
+                # get_model_input() 호출
+                model_input_array = np.array(
+                    [self.get_model_input() for sample in self.auto_df_model_data[::self.skip_every]],
+                    dtype=np.float32).flatten()
+                pred = predict(model_input_array)
                 self.last_predict_time = cur_time
                 self.model_profile = int(np.argmax(pred))
 
@@ -188,6 +225,9 @@ class DynamicFollow:
     def _remove_old_entries(lst, cur_time, retention):
         return [sample for sample in lst if cur_time - sample['time'] <= retention]
 
+    # ---------------------------
+    # v_rel, a_lead 기반 동적 보정
+    # ---------------------------
     def _relative_accel_mod(self):
         a_ego = self.car_data.a_ego
         a_lead = self.lead_data.a_lead
@@ -206,11 +246,15 @@ class DynamicFollow:
         if a_lead - a_ego > 0:
             return 0
 
-        rel_x = [-2.6822, -1.7882, -0.8941, -0.447, -0.2235, 0.0, 0.2235, 0.447, 0.8941, 1.7882, 2.6822]
-        mod_y = [0.3245 * 1.1, 0.277 * 1.08, 0.11075 * 1.06, 0.08106 * 1.045, 0.06325 * 1.035, 0.0,
-                 -0.09, -0.09375, -0.125, -0.3, -0.35]
+        rel_x = [-2.6822, -1.7882, -0.8941, -0.447, -0.2235, 0.0,
+                 0.2235, 0.447, 0.8941, 1.7882, 2.6822]
+        mod_y = [0.3245 * 1.1, 0.277 * 1.08, 0.11075 * 1.06, 0.08106 * 1.045,
+                 0.06325 * 1.035, 0.0, -0.09, -0.09375, -0.125, -0.3, -0.35]
         return interp(a_lead - a_ego, rel_x, mod_y)
 
+    # ---------------------------
+    # 글로벌 거리 보정
+    # ---------------------------
     def global_profile_mod(self, x_vel, y_dist):
         if self.global_df_mod == 1.:
             return y_dist
@@ -228,6 +272,9 @@ class DynamicFollow:
             adjusted_dist.append(new_dist)
         return adjusted_dist
 
+    # ---------------------------
+    # TR 계산 (_get_TR) - DistanceModController, SNG, 글로벌 TR, 최소1.8 적용
+    # ---------------------------
     def _get_TR(self):
         if self.df_manager.is_auto:
             df_profile = self.model_profile
@@ -266,17 +313,13 @@ class DynamicFollow:
         if self.car_data.v_ego > self.sng_speed:
             self.sng = False
 
-        # 🚦 정지 상태에서 앞차 거리 기반 출발
-        # **정지 상태(SNG)**에서 x_lead > 2 또는 v_rel > 0.1이면 TR을 바로 0.9로 고정
         if self.sng:
-            # 앞차가 충분히 움직이면 바로 출발 허용
-            if x_lead > 2 or v_rel > 0.1:  # 최소 거리 확보 또는 앞차 움직임
-                TR_base = 0.9  # TR 고정
+            if x_lead > 2 or v_rel > 0.1:
+                TR_base = 0.9
                 self.sng = False
             else:
-                TR_base = self.sng_TR  # 멈춰있을 때 기본값
+                TR_base = self.sng_TR
         else:
-            # 일반 주행/가속
             if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.3) and not self.sng:
                 TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
             else:
@@ -285,7 +328,6 @@ class DynamicFollow:
                 y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
                 TR_base = interp(self.car_data.v_ego, x, y)
 
-                # 앞차가 출발하면 TR 점진적으로 줄임
                 if v_rel > 0.3:
                     reduction_ratio = interp(min(v_rel, 2.0), [0.3, 2.0], [1.0, 0.5])
                     TR_base *= reduction_ratio
@@ -295,20 +337,25 @@ class DynamicFollow:
         TR_base *= v_rel_dist_factor
         TR_base *= a_lead_dist_factor
 
+        # 엔진브레이크 구간 적용
+        TR_base = self.engine_brake_mod(TR_base)
+
         # SNG 상황에서는 min_TR 완화
         if self.sng:
-            min_tr_dynamic = max(0.9, self.min_TR - 0.3)  # 정지 출발 완화
+            min_tr_dynamic = max(0.9, self.min_TR - 0.3)
         else:
             min_tr_dynamic = self.min_TR
 
-        # 🚨 추가 로직: 앞차가 내차보다 느리고, 거리 50m 이하일 경우
-        # (시내/저속 + 고속도로 모두 적용) → TR 최소 1.8 이상 보장
+        # 앞차 느림/근접시 최소 TR 1.8 보장
         if self.lead_data.status and self.lead_data.v_lead is not None and self.lead_data.x_lead is not None:
             if self.lead_data.v_lead < self.car_data.v_ego and self.lead_data.x_lead <= 70:
                 TR_base = max(TR_base, 1.8)
 
         return float(clip(TR_base, min_tr_dynamic, 2.7))
 
+    # ---------------------------
+    # Lead 업데이트
+    # ---------------------------
     def update_lead(self, v_lead=None, a_lead=None, x_lead=None, status=False, new_lead=False):
         self.lead_data.v_lead = v_lead
         self.lead_data.a_lead = a_lead
@@ -316,6 +363,9 @@ class DynamicFollow:
         self.lead_data.status = status
         self.lead_data.new_lead = new_lead
 
+    # ---------------------------
+    # 차량 정보 업데이트
+    # ---------------------------
     def _update_car(self, CS):
         self.car_data.v_ego = CS.vEgo
         self.car_data.a_ego = CS.aEgo
@@ -323,11 +373,22 @@ class DynamicFollow:
         self.car_data.right_blinker = CS.rightBlinker
         self.car_data.cruise_enabled = CS.cruiseState.enabled
 
-    def _get_live_params(self):
-        self.global_df_mod = float(Params().get("globalDfMod", encoding="utf8"))
-        if self.global_df_mod != 1.:
-            self.global_df_mod = clip(self.global_df_mod, 0.85, 2.5)
+    # ---------------------------
+    # 모델 입력 반환
+    # ---------------------------
+    def get_model_input(self):
+        return np.array([self._norm(self.car_data.v_ego, 'v_ego'),
+                         self._norm(self.lead_data.v_lead, 'v_lead'),
+                         self._norm(self.lead_data.a_lead, 'a_lead'),
+                         self._norm(self.lead_data.x_lead, 'x_lead')])
 
-        self.min_TR = float(Params().get("minTR", encoding="utf8"))
-        if self.min_TR != 1.:
-            self.min_TR = clip(self.min_TR, 0.85, 2.7)
+    # ---------------------------
+    # 엔진브레이크 가속도/TR 보정
+    # ---------------------------
+    def engine_brake_mod(self, TR_base):
+        if self.car_data.v_ego > 0 and self.lead_data.status:
+            v_rel = self.lead_data.v_lead - self.car_data.v_ego
+            if v_rel < 0:
+                reduction_ratio = interp(abs(v_rel), [0, 5, 15], [0, 0.5, 1.0])
+                TR_base -= reduction_ratio * min(TR_base, 0)
+        return TR_base
