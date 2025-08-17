@@ -122,7 +122,7 @@ class TorqueEstimator:
         실제 센서/로그 데이터를 받아 버킷 포인트를 쌓는 함수
         """
         if which == "carState":
-            steer = msg.steeringAngleDeg
+            steer = msg.steeringAngle  # 예시
             vel = msg.vEgo            # m/s
             lat_acc = msg.aEgo[1]     # m/s^2
 
