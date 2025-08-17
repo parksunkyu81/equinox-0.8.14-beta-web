@@ -298,9 +298,7 @@ class TorqueEstimator:
     liveTorqueParameters.decay = self.decay
     liveTorqueParameters.maxResets = self.resets
     liveTorqueParameters.bucketPoints = self.filtered_points.show_bucket_status()
-
-    if with_points:
-      liveTorqueParameters.points = [pt.to_dict() for pt in self.filtered_points.points]
+    print("bucketPoints : ", liveTorqueParameters.bucketPoints)
 
     return msg
 
