@@ -177,7 +177,7 @@ def main(sm=None, pm=None):
         for which in sm.updated.keys():
             if sm.updated[which]:
                 t = sm.logMonoTime[which] * 1e-9
-                # estimator.handle_log(t, which, sm[which])
+                estimator.handle_log(t, which, sm[which])
 
         if sm.frame % 5 == 0:
             pm.send('liveTorqueParameters', estimator.get_msg(valid=sm.all_checks()))
