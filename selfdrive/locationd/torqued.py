@@ -35,12 +35,6 @@ MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # secs
 VERSION = 1  # 버전
 
-# ------------------------ 유틸 함수 ------------------------
-def slope2rot(slope):
-    sin = np.sqrt(slope**2 / (slope**2 + 1))
-    cos = np.sqrt(1 / (slope**2 + 1))
-    return np.array([[cos, -sin], [sin, cos]])
-
 # ------------------------ NPQueue 정의 ------------------------
 class NPQueue:
     def __init__(self, maxlen, rowsize):
@@ -87,16 +81,6 @@ class PointBuckets:
                 self.buckets[(bound_min, bound_max)].append([x, 1.0, y])
                 break
 
-    def get_points(self, num_points=None):
-        points = np.vstack([x.arr for x in self.buckets.values()])
-        if num_points is None:
-            return points
-        return points[np.random.choice(np.arange(len(points)), min(len(points), num_points), replace=False)]
-
-    def load_points(self, points):
-        for x, y in points:
-            self.add_point(x, y)
-
 # ------------------------ TorqueEstimator 정의 ------------------------
 class TorqueEstimator:
     def __init__(self, CP, decimated=False):
@@ -107,11 +91,9 @@ class TorqueEstimator:
         if decimated:
             self.min_bucket_points = MIN_BUCKET_POINTS / 10
             self.min_points_total = MIN_POINTS_TOTAL_QLOG
-            self.fit_points = FIT_POINTS_TOTAL_QLOG
         else:
             self.min_bucket_points = MIN_BUCKET_POINTS
             self.min_points_total = MIN_POINTS_TOTAL
-            self.fit_points = FIT_POINTS_TOTAL
 
         self.offline_friction = 0.0
         self.offline_latAccelFactor = 0.0
@@ -123,40 +105,46 @@ class TorqueEstimator:
 
         initial_params = {
             'latAccelFactor': self.offline_latAccelFactor,
-            'latAccelOffset': 0.0,
             'frictionCoefficient': self.offline_friction,
-            'points': []
         }
         self.decay = MIN_FILTER_DECAY
-        self.min_lataccel_factor = (1.0 - FACTOR_SANITY) * self.offline_latAccelFactor
-        self.max_lataccel_factor = (1.0 + FACTOR_SANITY) * self.offline_latAccelFactor
-        self.min_friction = (1.0 - FRICTION_SANITY) * self.offline_friction
-        self.max_friction = (1.0 + FRICTION_SANITY) * self.offline_friction
 
-        # 필터 초기화
         self.filtered_params = {}
         for param in initial_params:
             self.filtered_params[param] = FirstOrderFilter(initial_params[param], self.decay, DT_MDL)
 
     def reset(self):
         self.resets += 1.0
-        self.invalid_values_tracker = 0.0
-        self.decay = MIN_FILTER_DECAY
-        self.raw_points = defaultdict(lambda: deque(maxlen=self.hist_len))
         self.filtered_points = PointBuckets(STEER_BUCKET_BOUNDS, self.min_bucket_points, self.min_points_total)
 
-    # 나머지 함수는 기존 코드 유지 (estimate_params, update_params, handle_log 등)
-    # get_msg에서 show_bucket_status 호출 가능
+    def handle_log(self, t, which, msg):
+        """
+        실제 센서/로그 데이터를 받아 버킷 포인트를 쌓는 함수
+        """
+        if which == "carState":
+            steer = msg.steeringAngle  # 예시
+            vel = msg.vEgo            # m/s
+            lat_acc = msg.aEgo[1]     # m/s^2
 
-    def get_msg(self, valid=True, with_points=False):
+            # 최소 속도 이상, 스티어 각도 임계치 이상일 때만 버킷 추가
+            if vel > MIN_VEL and abs(steer) > 0.01:
+                self.filtered_points.add_point(steer, lat_acc)
+
+            # 필터 값 업데이트
+            self.filtered_params['latAccelFactor'].update(self.offline_latAccelFactor)
+            self.filtered_params['frictionCoefficient'].update(self.offline_friction)
+
+    def get_msg(self, valid=True):
+        # liveValid는 버킷이 충분히 채워지면 True
+        liveValid = self.filtered_points.is_valid()
         msg = messaging.new_message('liveTorqueParameters')
-        msg.valid = valid
+        msg.valid = liveValid
         liveTorqueParameters = msg.liveTorqueParameters
         liveTorqueParameters.version = VERSION
-
-        # 여기서는 최소 예시로 필드 채움
         liveTorqueParameters.totalBucketPoints = len(self.filtered_points)
         liveTorqueParameters.bucketPoints = self.filtered_points.show_bucket_status()
+        liveTorqueParameters.latAccelFactor = float(self.filtered_params['latAccelFactor'].x)
+        liveTorqueParameters.frictionCoefficient = float(self.filtered_params['frictionCoefficient'].x)
         return msg
 
 # ------------------------ main 함수 ------------------------
@@ -180,7 +168,7 @@ def main(sm=None, pm=None):
                 estimator.handle_log(t, which, sm[which])
 
         if sm.frame % 5 == 0:
-            pm.send('liveTorqueParameters', estimator.get_msg(valid=sm.all_checks()))
+            pm.send('liveTorqueParameters', estimator.get_msg())
 
 if __name__ == "__main__":
     main()
