@@ -1545,8 +1545,8 @@ void NvgWindow::drawDebugText(QPainter &p) {
   //const char* long_state[] = {"off", "pid", "stopping", "starting"};
   const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
 
-  configFont(p, "Open Sans", 30, "Regular");
-  p.setPen(QColor(255, 255, 255, 200));
+  configFont(p, "Open Sans", 30, "Bold");
+  p.setPen(QColor(0, 255, 0, 255));
   p.setRenderHint(QPainter::TextAntialiasing);
 
   str.sprintf("Bucket: %s\n", bucketPointsStr);
