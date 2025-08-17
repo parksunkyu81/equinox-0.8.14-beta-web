@@ -77,8 +77,10 @@ class PointBuckets:
   def show_bucket_status(self):
     lines = []
     for (low, high), cur, tgt in zip(self.x_bounds, self.bucket_lengths(), self.buckets_min_points.values()):
-        lines.append(f"[{low:.2f}~{high:.2f}]{cur}/{tgt}")
-    return "\n".join(lines)
+        status = "(success)" if cur >= tgt else "(fail)"
+        lines.append(f"[{low:.2f}~{high:.2f}] cur:{cur} tgt:{tgt} {status}")
+    return "\n".join(lines)  # join 시 마지막 구간 뒤에 불필요한 \n 없음
+
 
   def add_point(self, x, y):
     for bound_min, bound_max in self.x_bounds:
