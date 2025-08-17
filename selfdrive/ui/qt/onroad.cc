@@ -557,7 +557,7 @@ void NvgWindow::drawHud(QPainter &p) {
 
   // info
   configFont(p, "Open Sans", 44, "Regular");
-  p.setPen(QColor(255, 165, 0, 200));
+  p.setPen(QColor(0, 255, 0, 255));
   p.drawText(rect().left() + 20, rect().height() - 15, infoText);
 
 
@@ -1516,7 +1516,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   const SubMaster &sm = *(uiState()->sm);
   QString str;
 
-  int y = 80;
+  int y = 300;
   //const int height = 60;
 
   const int text_x = width()/2 + 200;
@@ -1546,7 +1546,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
 
   const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
 
-  configFont(p, "Open Sans", 30, "Bold");
+  configFont(p, "Open Sans", 40, "Bold");
   p.setPen(QColor(0, 255, 0, 255));
   p.setRenderHint(QPainter::TextAntialiasing);
 
