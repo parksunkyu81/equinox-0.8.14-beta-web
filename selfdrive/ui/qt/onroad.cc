@@ -1533,23 +1533,22 @@ void NvgWindow::drawDebugText(QPainter &p) {
   //int sccStockCamAct = (int)controls_state.getSccStockCamAct();
   //int sccStockCamStatus = (int)controls_state.getSccStockCamStatus();
 
-  float vEgo = car_state.getVEgo();
-  float vEgoRaw = car_state.getVEgoRaw();
-  int longControlState = (int)controls_state.getLongControlState();
-  float vPid = controls_state.getVPid();
-  float upAccelCmd = controls_state.getUpAccelCmd();
-  float uiAccelCmd = controls_state.getUiAccelCmd();
-  float ufAccelCmd = controls_state.getUfAccelCmd();
-  float accel = car_control.getActuators().getAccel();
-  QString bucketPoints = QString::fromUtf8(controls_state.getBucketPoints().cStr());
-
-  const char* long_state[] = {"off", "pid", "stopping", "starting"};
+  //float vEgo = car_state.getVEgo();
+  //float vEgoRaw = car_state.getVEgoRaw();
+  //int longControlState = (int)controls_state.getLongControlState();
+  //float vPid = controls_state.getVPid();
+  //float upAccelCmd = controls_state.getUpAccelCmd();
+  //float uiAccelCmd = controls_state.getUiAccelCmd();
+  //float ufAccelCmd = controls_state.getUfAccelCmd();
+  //float accel = car_control.getActuators().getAccel();
+  //const char* long_state[] = {"off", "pid", "stopping", "starting"};
+  const char* bucketPointsStr = bucketPoints.cStr();
 
   configFont(p, "Open Sans", 50, "Regular");
   p.setPen(QColor(255, 255, 255, 200));
   p.setRenderHint(QPainter::TextAntialiasing);
 
-  str.sprintf("Bucket: %s\n", bucketPoints);
+  str.sprintf("Bucket: %s\n", bucketPointsStr);
   p.drawText(text_x, y, str);
 
   /*str.sprintf("State: %s\n", long_state[longControlState]);
