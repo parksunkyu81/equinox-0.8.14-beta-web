@@ -88,15 +88,6 @@ class TorqueEstimator:
         self.lag = CP.steerActuatorDelay + 0.2
         self.resets = 0.0
 
-        # 클래스 멤버 초기화
-        self.latAccelFactor = self.offline_latAccelFactor
-        self.frictionCoefficient = self.offline_friction
-
-        # 필터 초기화
-        self.filtered_params = {}
-        self.filtered_params['latAccelFactor'] = FirstOrderFilter(self.latAccelFactor, self.decay, DT_MDL)
-        self.filtered_params['frictionCoefficient'] = FirstOrderFilter(self.frictionCoefficient, self.decay, DT_MDL)
-
         if decimated:
             self.min_bucket_points = MIN_BUCKET_POINTS / 10
             self.min_points_total = MIN_POINTS_TOTAL_QLOG
@@ -139,9 +130,9 @@ class TorqueEstimator:
             if vel > MIN_VEL and abs(steer) > 0.01:
                 self.filtered_points.add_point(steer, lat_acc)
 
-                # 필터 업데이트 후 클래스 멤버 저장
-                self.latAccelFactor = self.filtered_params['latAccelFactor'].update(self.offline_latAccelFactor)
-                self.frictionCoefficient = self.filtered_params['frictionCoefficient'].update(self.offline_friction)
+            # 필터 값 업데이트
+            self.filtered_params['latAccelFactor'].update(self.offline_latAccelFactor)
+            self.filtered_params['frictionCoefficient'].update(self.offline_friction)
 
     def get_msg(self, valid=True):
         # liveValid는 버킷이 충분히 채워지면 True
