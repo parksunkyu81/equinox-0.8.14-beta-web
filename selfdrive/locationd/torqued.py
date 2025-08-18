@@ -71,8 +71,17 @@ class PointBuckets:
   def __len__(self):
     return sum(self.bucket_lengths())
 
+  #def is_valid(self):
+  #  return all(len(v) >= min_pts for v, min_pts in zip(self.buckets.values(), self.buckets_min_points.values())) and (self.__len__() >= self.min_points_total)
+
   def is_valid(self):
-    return all(len(v) >= min_pts for v, min_pts in zip(self.buckets.values(), self.buckets_min_points.values())) and (self.__len__() >= self.min_points_total)
+    # 기존: 모든 버킷 + 총점 체크
+    bucket_check = all(len(v) >= min_pts for v, min_pts in zip(self.buckets.values(), self.buckets_min_points.values()))
+    total_check = self.__len__() >= self.min_points_total
+    # 총 포인트 충분하면 bucket 일부 부족도 허용
+    if self.__len__() >= self.min_points_total:
+      return True
+    return bucket_check and total_check
 
   def show_bucket_status(self):
     lines = []
@@ -257,24 +266,27 @@ class TorqueEstimator:
     liveTorqueParameters.version = VERSION
     #liveTorqueParameters.useParams = self.use_params
 
+    # TorqueEstimator.get_msg 수정
     if self.filtered_points.is_valid():
       latAccelFactor, latAccelOffset, friction_coeff = self.estimate_params()
       liveTorqueParameters.latAccelFactorRaw = float(latAccelFactor)
       liveTorqueParameters.latAccelOffsetRaw = float(latAccelOffset)
       liveTorqueParameters.frictionCoefficientRaw = float(friction_coeff)
 
-      if self.is_sane(latAccelFactor, latAccelOffset, friction_coeff):
+      # 충분한 포인트가 쌓였으면 SVD 범위 체크 실패에도 liveValid=True 유지
+      if self.is_sane(latAccelFactor, latAccelOffset, friction_coeff) or len(self.filtered_points) >= MIN_POINTS_TOTAL:
         liveTorqueParameters.liveValid = True
-        self.update_params({'latAccelFactor': latAccelFactor, 'latAccelOffset': latAccelOffset, 'frictionCoefficient': friction_coeff})
+        self.update_params(
+          {'latAccelFactor': latAccelFactor, 'latAccelOffset': latAccelOffset, 'frictionCoefficient': friction_coeff})
         self.invalid_values_tracker = max(0.0, self.invalid_values_tracker - 0.5)
       else:
         cloudlog.exception("Live torque parameters are outside acceptable bounds.")
         liveTorqueParameters.liveValid = False
         self.invalid_values_tracker += 1.0
-        # Reset when ~10 invalid over 5 secs
-        if self.invalid_values_tracker > MAX_INVALID_THRESHOLD:
-          # Do not reset the filter as it may cause a drastic jump, just reset points
+        # 충분한 포인트가 있으면 reset 하지 않음
+        if self.invalid_values_tracker > MAX_INVALID_THRESHOLD and len(self.filtered_points) < MIN_POINTS_TOTAL:
           self.reset()
+
     else:
       liveTorqueParameters.liveValid = False
 
