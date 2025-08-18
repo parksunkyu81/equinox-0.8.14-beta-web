@@ -20,19 +20,6 @@ AWARENESS_DECEL = -0.2  # car smoothly decel at .2m/s^2 when user is distracted
 
 # 가속도를 낮추어 엑셀 사용을 최소화합니다.
 """
-_A_CRUISE_MIN_V_FOLLOWING = [-1.5, -1.5, -1.2, -1.0, -0.8]
-_A_CRUISE_MIN_V = [-0.8, -1.0, -0.8, -0.5, -0.3]
-_A_CRUISE_MIN_BP = [0., 15., 30., 55., 85.]
-
-_A_CRUISE_MAX_V = [0.8, 0.7, 0.6, 0.5, 0.4]  # 최대 가속도를 낮추어 연비를 개선
-_A_CRUISE_MAX_V_FOLLOWING = [1.0, 0.9, 0.7, 0.5, 0.4]
-_A_CRUISE_MAX_BP = _A_CRUISE_MIN_BP
-
-_A_TOTAL_MAX_V = [2.5, 3.0, 4.0]  # 회전 시 가속 제한을 낮춤
-_A_TOTAL_MAX_BP = [0., 25., 55.]
-"""
-
-"""
 음수 값은 "얼마나 강하게 감속할 수 있는지"를 의미
 
 값이 크게 음수일수록 → 더 급제동 허용
@@ -44,18 +31,12 @@ _A_TOTAL_MAX_BP = [0., 25., 55.]
 스로틀을 완전히 놓았을 때 차량이 얼마만큼 감속(엔진브레이크)할 수 있느냐를
 """
 
-# ------------------------------
-# Cruise Acceleration Limits (BP: [0, 15, 30, 55, 85] KPH)
-#   -> 0/15/30은 +10%, 55/85는 -10%
-# ------------------------------
 # 감속 (엔진브레이크 최대치 고정)
 _A_CRUISE_MIN_V_FOLLOWING = [-2.2, -2.2, -2.2, -2.2, -2.2]  # 앞차 있을 때
 _A_CRUISE_MIN_V           = [-2.0, -2.0, -2.0, -2.0, -2.0]  # 앞차 없을 때
 _A_CRUISE_MIN_BP          = [0., 15., 30., 55., 85.]
 
 # 가속 (최소만 허용 → 불필요한 추월 방지)
-#_A_CRUISE_MAX_V_FOLLOWING = [0.38, 0.34, 0.30, 0.28, 0.25]
-#_A_CRUISE_MAX_V           = [0.34, 0.30, 0.28, 0.26, 0.24]
 _A_CRUISE_MAX_V_FOLLOWING = [0.9, 0.81, 0.72, 0.63, 0.54]
 _A_CRUISE_MAX_V = [0.99, 0.9, 0.81, 0.72, 0.63]
 _A_CRUISE_MAX_BP          = _A_CRUISE_MIN_BP
@@ -66,8 +47,13 @@ _A_TOTAL_MAX_BP = [0., 25., 55.]
 
 
 def calc_cruise_accel_limits(v_ego):
-    a_cruise_min = interp(v_ego, _A_CRUISE_MIN_BP, _A_CRUISE_MIN_V_FOLLOWING)
-    a_cruise_max = interp(v_ego, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V_FOLLOWING)
+    try:
+      a_cruise_min = interp(v_ego, _A_CRUISE_MIN_BP, _A_CRUISE_MIN_V_FOLLOWING)
+      a_cruise_max = interp(v_ego, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V_FOLLOWING)
+    except NameError:
+      # fallback 값 (안전한 기본값)
+      a_cruise_min = -2.0
+      a_cruise_max = 0.3
     return [a_cruise_min, a_cruise_max]
 
 def limit_accel_in_turns(v_ego, angle_steers, a_target, CP):
