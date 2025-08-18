@@ -630,6 +630,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   torqueCmd @89 :Float32;
   torqueLiveValid @90 :Bool;
   bucketPoints @91 :Text;
+  engineBrake @92 :Bool;
 
   enum OpenpilotState @0xdbe58b96d2d1ac61 {
     disabled @0;
@@ -1860,6 +1861,7 @@ struct RoadLimitSpeed {
 struct DynamicFollowData {
     mpcTR @0 :Float32;
     profilePred @1 :Int16;
+    engineBrake @2 :Bool;
 }
 
 struct LaneSpeed {

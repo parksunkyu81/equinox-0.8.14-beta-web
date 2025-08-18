@@ -185,6 +185,8 @@ class DynamicFollow:
             dat = messaging.new_message('dynamicFollowData')
             dat.dynamicFollowData.mpcTR = self.TR
             dat.dynamicFollowData.profilePred = self.model_profile
+            # engine brake 사용 여부
+            dat.dynamicFollowData.engineBrake = self.engine_brake_active
             self.pm.send('dynamicFollowData', dat)
 
     # ---------------------------
