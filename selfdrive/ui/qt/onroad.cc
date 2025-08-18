@@ -700,7 +700,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   textColor = QColor(120, 255, 120, 200);
   configFont(p, "Open Sans", 38, "Bold");
 
-  drawText(p, x, y1-20, "str", 200);
+  drawText(p, x, y1-20, str, 200);
 
   configFont(p, "Open Sans", textSize, "Bold");
   drawTextWithColor(p, x, y1+50, str2, textColor);
