@@ -94,7 +94,7 @@ class CarController():
                             )
 
           pedal_command = acc_mult * actuators.accel
-          self.comma_pedal = clip(pedal_command, 0., 0.8)
+          self.comma_pedal = clip(pedal_command, 0., 0.75)
 
 
         elif not c.active or not CS.adaptive_Cruise or CS.out.vEgo <= V_CRUISE_ENABLE_MIN / CV.MS_TO_KPH:
