@@ -222,13 +222,10 @@ class DynamicFollow:
     def _get_pred(self):
         cur_time = sec_since_boot()
         if self.lead_data.status and cur_time - self.last_predict_time > self.predict_rate:
-            # auto_df_model_data 길이가 충분해야 예측
             if len(self.auto_df_model_data) == self.model_input_len:
-                # 기존 flatten 대신 모델 입력 통일
-                # get_model_input() 호출
                 model_input_array = np.array(
-                    [self.get_model_input() for sample in self.auto_df_model_data[::self.skip_every]],
-                    dtype=np.float32).flatten()
+                    self.auto_df_model_data[::self.skip_every], dtype=np.float32
+                ).flatten()
                 pred = predict(model_input_array)
                 self.last_predict_time = cur_time
                 self.model_profile = int(np.argmax(pred))
@@ -267,22 +264,26 @@ class DynamicFollow:
     # ---------------------------
     # 글로벌 거리 보정
     # ---------------------------
-    def global_profile_mod(self, x_vel, y_dist):
+    def global_profile_mod(self, x_vel, y_tr):
+        # y_tr는 'TR(초)' 값 목록이다. 단위 섞지 말고 비율만 조정한다.
         if self.global_df_mod == 1.:
-            return y_dist
+            return y_tr
+
         global_df_mod = 1 - self.global_df_mod
-        speeds = [0, 10 / CV.MS_TO_KPH, 30 / CV.MS_TO_KPH, 80 / CV.MS_TO_KPH, x_vel[-1]]
-        mods = [0, 0.1, 0.3, 0.6, 1]
-        adjusted_dist = []
-        for v, dist in zip(x_vel, y_dist):
-            reduce_ratio = global_df_mod * interp(v, speeds, mods)
-            if v < 15 / CV.MS_TO_KPH and reduce_ratio > 0.2:
+        speeds = [0.0, 10 / CV.MS_TO_KPH, 30 / CV.MS_TO_KPH, 80 / CV.MS_TO_KPH, max(x_vel[-1], 80 / CV.MS_TO_KPH)]
+        mods = [0.0, 0.1, 0.3, 0.6, 1.0]
+
+        adjusted = []
+        for v, tr in zip(x_vel, y_tr):
+            v_pos = max(0.0, v)
+            reduce_ratio = global_df_mod * interp(v_pos, speeds, mods)
+            # 저속에서 과도 축소 방지
+            if v_pos < 15 / CV.MS_TO_KPH and reduce_ratio > 0.2:
                 reduce_ratio = 0.1
-            new_dist = dist - (dist * reduce_ratio)
-            min_safe_dist = max(5, v * 0.5)
-            new_dist = max(new_dist, min_safe_dist)
-            adjusted_dist.append(new_dist)
-        return adjusted_dist
+            new_tr = tr * (1.0 - reduce_ratio)
+            adjusted.append(new_tr)
+
+        return adjusted
 
     # ---------------------------
     # TR 계산 (_get_TR) - DistanceModController, SNG, 글로벌 TR, 최소1.8 적용
@@ -399,17 +400,18 @@ class DynamicFollow:
     # ---------------------------
     def engine_brake_mod(self, TR_base):
         if self.car_data.v_ego > 0 and self.lead_data.status:
-            v_rel = self.lead_data.v_lead - self.car_data.v_ego
+            v_rel = self.lead_data.v_lead - self.car_data.v_ego  # <0 이면 내가 더 빠름
             if v_rel < 0:
-                reduction_ratio = interp(abs(v_rel), [0, 5, 15], [0, 0.5, 1.0])
-                TR_base -= reduction_ratio * min(TR_base, 0)
+                # |v_rel| 0~15 m/s에서 0~0.5(=최대 50%)까지 완만 축소
+                reduction_ratio = interp(abs(v_rel), [0.0, 5.0, 15.0], [0.0, 0.25, 0.5])
+                TR_base *= (1.0 - reduction_ratio)
         return TR_base
 
     def _get_live_params(self):
-        self.global_df_mod = float(Params().get("globalDfMod", encoding="utf8"))
-        if self.global_df_mod != 1.:
-            self.global_df_mod = clip(self.global_df_mod, 0.85, 2.5)
+        g = Params().get("globalDfMod", encoding="utf8")
+        self.global_df_mod = float(g) if g is not None else 1.0
+        self.global_df_mod = clip(self.global_df_mod, 0.85, 2.5)
 
-        self.min_TR = float(Params().get("minTR", encoding="utf8"))
-        if self.min_TR != 1.:
-            self.min_TR = clip(self.min_TR, 0.85, 2.7)
+        m = Params().get("minTR", encoding="utf8")
+        self.min_TR = float(m) if m is not None else DEFAULT_TR
+        self.min_TR = clip(self.min_TR, 0.85, 2.7)
