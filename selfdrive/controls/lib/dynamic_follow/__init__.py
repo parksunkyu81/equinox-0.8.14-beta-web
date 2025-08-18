@@ -64,6 +64,7 @@ class DistanceModController:
 # ---------------------------
 class DynamicFollow:
     def __init__(self):
+        self.engine_brake_active = False  # 엔진브레이크 상태 bool 추가
         self.df_profiles = dfProfiles()
         self.df_manager = dfManager()
         self.dmc_v_rel = DistanceModController(k_i=0.042, k_d=0.08, x_clip=[-1, 0, 0.66], mods=[1.15, 1., 0.95])
@@ -326,7 +327,7 @@ class DynamicFollow:
         if self.car_data.v_ego > self.sng_speed:
             self.sng = False
 
-        if self.sng:
+        """if self.sng:
             if x_lead > 2 or v_rel > 0.1:
                 TR_base = 0.9
                 self.sng = False
@@ -344,7 +345,23 @@ class DynamicFollow:
                 if v_rel > 0.3:
                     reduction_ratio = interp(min(v_rel, 2.0), [0.3, 2.0], [1.0, 0.5])
                     TR_base *= reduction_ratio
-                    self.sng = False
+                    self.sng = False"""
+
+        if self.sng:
+            # 앞차가 충분히 떨어졌거나 움직이면 SNG 해제
+            if x_lead > 2 or v_rel > 0.05:  # 감도 높임
+                self.sng = False
+                TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
+            else:
+                TR_base = max(self.sng_TR, 1.4)  # 최소 TR 1.4 보장
+        else:
+            if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.05):
+                TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
+            else:
+                self.sng = True
+                x = [self.sng_speed * 0.7, self.sng_speed]
+                y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
+                TR_base = interp(self.car_data.v_ego, x, y)
 
         # 최종 보정
         TR_base *= v_rel_dist_factor
@@ -402,6 +419,8 @@ class DynamicFollow:
         if self.car_data.v_ego > 0 and self.lead_data.status:
             v_rel = self.lead_data.v_lead - self.car_data.v_ego  # <0 이면 내가 더 빠름
             if v_rel < 0:
+                # 엔진브레이크 적용 구간 감지
+                self.engine_brake_active = True
                 # |v_rel| 0~15 m/s에서 0~0.5(=최대 50%)까지 완만 축소
                 reduction_ratio = interp(abs(v_rel), [0.0, 5.0, 15.0], [0.0, 0.25, 0.5])
                 TR_base *= (1.0 - reduction_ratio)
