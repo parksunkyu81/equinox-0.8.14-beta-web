@@ -805,7 +805,7 @@ class Controls:
             # ======================================================================================= #
 
             # --- 속도별 가속 보정 적용 [PSK] --- #
-            v_kph = CS.vEgo * 3.6  # m/s → km/h 변환
+            """v_kph = CS.vEgo * 3.6  # m/s → km/h 변환
 
             if 1 <= v_kph <= 30:
                 actuators.accel *= 1.1  # 20% 감소
@@ -815,7 +815,7 @@ class Controls:
                 actuators.accel *= 1.1  # 15% 감소
 
             # 액츄에이터 제한 적용
-            actuators.accel = clip(actuators.accel, -3.0, 2.0)
+            actuators.accel = clip(actuators.accel, -3.0, 2.0)"""
 
             # ======================================================================================= #
 
