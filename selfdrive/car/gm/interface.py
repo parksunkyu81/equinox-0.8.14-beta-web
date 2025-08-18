@@ -171,30 +171,53 @@ class CarInterface(CarInterfaceBase):
         ret.longitudinalActuatorDelayLowerBound = 0.05  # 값을 줄이면 액츄에이터의 지연시간이 감소하여 보다 빠른 응답
         ret.longitudinalActuatorDelayUpperBound = 0.1"""
 
-        # Longitudinal PID Tuning (더 민감하게)
+        # ------------------------------
+        # Longitudinal PID Tuning (1~40km/h +10%, 40~100km/h -10%)
+        # ------------------------------
         ret.longitudinalTuning.kpBP = [
-            0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
-                30. * CV.KPH_TO_MS, 40. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS, 80. * CV.KPH_TO_MS, 100. * CV.KPH_TO_MS
+            0.,
+            5. * CV.KPH_TO_MS,
+            10. * CV.KPH_TO_MS,
+            20. * CV.KPH_TO_MS,
+            30. * CV.KPH_TO_MS,
+            40. * CV.KPH_TO_MS,
+            50. * CV.KPH_TO_MS,
+            60. * CV.KPH_TO_MS,
+            70. * CV.KPH_TO_MS,
+            80. * CV.KPH_TO_MS,
+            90. * CV.KPH_TO_MS,
+            100. * CV.KPH_TO_MS,
+            110. * CV.KPH_TO_MS,
+            130. * CV.KPH_TO_MS
         ]
 
         ret.longitudinalTuning.kpV = [
-            1.00,  # 0 (더 공격적 출발)
-            0.95,  # 5
-            0.90,  # 10
-            0.80,  # 20
-            0.72,  # 30
-            0.65,  # 40
-            0.58,  # 60
-            0.52,  # 80
-            0.48  # 100
+            0.79,  # 0
+            0.77,  # 5
+            0.73,  # 10
+            0.66,  # 20
+            0.59,  # 30
+            0.53,  # 40
+            0.46,  # 50 (원래값 유지)
+            0.43,  # 60
+            0.41,  # 70
+            0.38,  # 80
+            0.36,  # 90
+            0.34,  # 100
+            0.32,  # 110
+            0.30  # 130
         ]
 
-        # ki는 기존 비율 유지하지만 미세 증가 (steady-state 추종 개선)
+        # ki는 유지 (원하시면 같은 비율로 미세조정 가능)
         ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        ret.longitudinalTuning.kiV = [0.16, 0.12, 0.08]
+        ret.longitudinalTuning.kiV = [0.14, 0.11, 0.072]
 
-        ret.longitudinalActuatorDelayLowerBound = 0.04
-        ret.longitudinalActuatorDelayUpperBound = 0.08
+        ret.longitudinalActuatorDelayLowerBound = 0.05
+        ret.longitudinalActuatorDelayUpperBound = 0.1
+
+        # 기타
+        ret.steerLimitTimer = 0.4
+        ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz
 
         return ret
 

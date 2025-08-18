@@ -86,50 +86,15 @@ class CarController():
                             # (기존: 0.12,0.132,0.144,0.168,0.18,0.192,0.204)
                             ) """
 
-          v = CS.out.vEgo  # m/s
-          kph = v * CV.MS_TO_KPH
+          acc_mult = interp(CS.out.vEgo,
+                            [0., 10.0 * CV.KPH_TO_MS, 18.0 * CV.KPH_TO_MS, 30.0 * CV.KPH_TO_MS,
+                             40.0 * CV.KPH_TO_MS, 60.0 * CV.KPH_TO_MS, 80.0 * CV.KPH_TO_MS, 100.0 * CV.KPH_TO_MS],
+                            [0.132, 0.145, 0.158, 0.185,
+                             0.182, 0.168, 0.178, 0.188]
+                            )
 
-          # 1) acc_mult: 속도별 가속 배율 (저속에 부스트, 고속엔 적당히 유지)
-          acc_mult = interp(v,
-                            [0., 5. * CV.KPH_TO_MS, 15. * CV.KPH_TO_MS, 30. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
-                             100. * CV.KPH_TO_MS],
-                            [0.35, 0.34, 0.32, 0.30, 0.28, 0.26])
-
-          # 2) 기본 페달 명령 (actuators.accel은 planner에서 나오는 값)
-          raw_pedal = acc_mult * actuators.accel
-
-          # 3) 소프트 스타트 (콤마 페달 활성화 시점부터 0.7s 램프)
-          now = sec_since_boot()
-          if getattr(self, 'accel_start_time', None) is None and raw_pedal > 0 and kph >= 1.0:
-            self.accel_start_time = now
-          if raw_pedal <= 0 or kph < 1.0:
-            self.accel_start_time = None
-
-          ramp = 1.0
-          if getattr(self, 'accel_start_time', None) is not None:
-            ramp = min(1.0, max(0.0, (now - self.accel_start_time) / 0.7))
-
-          pedal = raw_pedal * ramp
-
-          # 4) 저속 캡: 저속에서 약간 제한(안정성), 고속에서 최대 허용(1.0)
-          def speed_cap(kph):
-            if kph < 5.0:
-              return 0.75  # 출발때 75%
-            if kph < 20.0:
-              return 0.75 + (kph - 5.0) * (1.0 - 0.75) / (20.0 - 5.0)
-            return 1.0  # 20km/h 이상에서는 100% 허용
-
-          cap_val = speed_cap(kph)
-          pedal = clip(pedal, 0.0, cap_val)
-
-          # 5) 저크 리미터(페달 변화율 제한) — 너무 낮으면 답답하니 완화
-          dt = max(0.01, CS.dRelTime if hasattr(CS, "dRelTime") else 0.05)
-          max_rate = 1.2  # per second (기존 0.6 -> 더 민감하게 반응)
-          delta = clip(pedal - self.pedal_prev, -max_rate * dt, max_rate * dt)
-          pedal_smooth = self.pedal_prev + delta
-          self.pedal_prev = pedal_smooth
-
-          self.comma_pedal = pedal_smooth
+          pedal_command = acc_mult * actuators.accel
+          self.comma_pedal = clip(pedal_command, 0., 0.8)
 
 
         elif not c.active or not CS.adaptive_Cruise or CS.out.vEgo <= V_CRUISE_ENABLE_MIN / CV.MS_TO_KPH:
