@@ -321,31 +321,12 @@ class DynamicFollow:
         a_lead_dist_factor = self.dmc_a_rel.update(self.lead_data.a_lead - self.car_data.a_ego)
 
         # SNG 처리
-        v_rel = self.lead_data.v_lead - self.car_data.v_ego
+        """v_rel = self.lead_data.v_lead - self.car_data.v_ego
         x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
 
         if self.car_data.v_ego > self.sng_speed:
             self.sng = False
 
-        """if self.sng:
-            if x_lead > 2 or v_rel > 0.1:
-                TR_base = 0.9
-                self.sng = False
-            else:
-                TR_base = self.sng_TR
-        else:
-            if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.3) and not self.sng:
-                TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
-            else:
-                self.sng = True
-                x = [self.sng_speed * 0.7, self.sng_speed]
-                y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
-                TR_base = interp(self.car_data.v_ego, x, y)
-
-                if v_rel > 0.3:
-                    reduction_ratio = interp(min(v_rel, 2.0), [0.3, 2.0], [1.0, 0.5])
-                    TR_base *= reduction_ratio
-                    self.sng = False"""
 
         if self.sng:
             # 앞차가 충분히 떨어졌거나 움직이면 SNG 해제
@@ -362,6 +343,39 @@ class DynamicFollow:
                 x = [self.sng_speed * 0.7, self.sng_speed]
                 y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
                 TR_base = interp(self.car_data.v_ego, x, y)
+
+        # 최종 보정
+        TR_base *= v_rel_dist_factor
+        TR_base *= a_lead_dist_factor"""
+
+        # SNG 처리
+        v_rel = self.lead_data.v_lead - self.car_data.v_ego
+        x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
+
+        if self.car_data.v_ego > self.sng_speed:
+            self.sng = False
+
+        if self.sng:
+            # 앞차가 조금이라도 움직이면 바로 출발
+            if v_rel > 0.05:  # 5cm/s 이상만 움직여도 출발
+                TR_base = 0.9  # 즉시 추종
+                self.sng = False
+            else:
+                TR_base = self.sng_TR
+        else:
+
+            if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.3) and not self.sng:
+                TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
+            else:
+                self.sng = True
+                x = [self.sng_speed * 0.7, self.sng_speed]
+                y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
+                TR_base = interp(self.car_data.v_ego, x, y)
+
+                if v_rel > 0.3:
+                    reduction_ratio = interp(min(v_rel, 2.0), [0.3, 2.0], [1.0, 0.5])
+                    TR_base *= reduction_ratio
+                    self.sng = False
 
         # 최종 보정
         TR_base *= v_rel_dist_factor
