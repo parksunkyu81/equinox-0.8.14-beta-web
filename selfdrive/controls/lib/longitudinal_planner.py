@@ -56,7 +56,7 @@ _A_CRUISE_MIN_BP          = [0., 15., 30., 55., 85.]
 # 가속 (최소만 허용 → 불필요한 추월 방지)
 #_A_CRUISE_MAX_V_FOLLOWING = [0.38, 0.34, 0.30, 0.28, 0.25]
 #_A_CRUISE_MAX_V           = [0.34, 0.30, 0.28, 0.26, 0.24]
-A_CRUISE_MAX_V_FOLLOWING = [0.8, 0.72, 0.64, 0.56, 0.48]
+_A_CRUISE_MAX_V_FOLLOWING = [0.8, 0.72, 0.64, 0.56, 0.48]
 _A_CRUISE_MAX_V          = [0.88, 0.8, 0.72, 0.64, 0.56]
 _A_CRUISE_MAX_BP         = _A_CRUISE_MIN_BP
 
