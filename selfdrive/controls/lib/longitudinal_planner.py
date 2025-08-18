@@ -54,8 +54,10 @@ _A_CRUISE_MIN_V           = [-2.0, -2.0, -2.0, -2.0, -2.0]  # 앞차 없을 때
 _A_CRUISE_MIN_BP          = [0., 15., 30., 55., 85.]
 
 # 가속 (최소만 허용 → 불필요한 추월 방지)
-_A_CRUISE_MAX_V_FOLLOWING = [0.38, 0.34, 0.30, 0.28, 0.25]
-_A_CRUISE_MAX_V           = [0.34, 0.30, 0.28, 0.26, 0.24]
+#_A_CRUISE_MAX_V_FOLLOWING = [0.38, 0.34, 0.30, 0.28, 0.25]
+#_A_CRUISE_MAX_V           = [0.34, 0.30, 0.28, 0.26, 0.24]
+_A_CRUISE_MAX_V_FOLLOWING = [1.0, 0.9, 0.8, 0.7, 0.6]
+_A_CRUISE_MAX_V = [1.2, 1.0, 0.9, 0.8, 0.7]   # m/s²
 _A_CRUISE_MAX_BP          = _A_CRUISE_MIN_BP
 
 # 총 가속 제한 (급가속/급제동 억제)
