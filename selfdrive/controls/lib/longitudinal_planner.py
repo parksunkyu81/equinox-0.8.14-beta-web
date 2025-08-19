@@ -78,27 +78,32 @@ _A_TOTAL_MAX_BP = [0., 25., 55.]
 
 
 def calc_cruise_accel_limits(v_ego):
-    try:
-      # 최소 가속도 (엔진브레이크 강하게 적용)
-      a_cruise_min = interp(v_ego, _A_CRUISE_MIN_BP, _A_CRUISE_MIN_V)
+  try:
+    v_ego_kph = v_ego * CV.MS_TO_KPH  # m/s -> kph 변환
 
-      # 최대 가속도 (부드러운 가속, FWD 디젤 SUV 최적화)
-      a_cruise_max_follow = interp(v_ego, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V_FOLLOWING)
-      a_cruise_max_normal = interp(v_ego, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V_FOLLOWING)
-      a_cruise_max = min(a_cruise_max_follow, a_cruise_max_normal)
+    # 최소 가속도 (엔진브레이크 강하게)
+    a_cruise_min = interp(v_ego_kph, _A_CRUISE_MIN_BP, _A_CRUISE_MIN_V)
 
-    except NameError:
-      # 안전한 기본값
-      a_cruise_min = -3.0
-      a_cruise_max = 0.5  # 0.3 → 너무 약할 수 있어 0.5 권장
-    return [a_cruise_min, a_cruise_max]
+    # 최대 가속도 (앞차 유무별)
+    a_cruise_max_follow = interp(v_ego_kph, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V_FOLLOWING)
+    a_cruise_max_normal = interp(v_ego_kph, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V)  # ← 여기 고침
+    a_cruise_max = min(a_cruise_max_follow, a_cruise_max_normal)
+
+  except NameError:
+    # 정의 누락 등 문제가 있을 경우의 안전 기본값
+    a_cruise_min = -3.0
+    a_cruise_max = 0.5
+
+  return [a_cruise_min, a_cruise_max]
 
 
 def limit_accel_in_turns(v_ego, angle_steers, a_target, CP):
-    a_total_max = interp(v_ego, _A_TOTAL_MAX_BP, _A_TOTAL_MAX_V)
-    a_y = v_ego ** 2 * angle_steers * CV.DEG_TO_RAD / (CP.steerRatio * CP.wheelbase)
-    a_x_allowed = math.sqrt(max(a_total_max ** 2 - a_y ** 2, 0.))
-    return [a_target[0], min(a_target[1], a_x_allowed)]
+  v_ego_kph = v_ego * CV.MS_TO_KPH  # m/s -> kph
+  a_total_max = interp(v_ego_kph, _A_TOTAL_MAX_BP, _A_TOTAL_MAX_V)
+  a_y = v_ego ** 2 * angle_steers * CV.DEG_TO_RAD / (CP.steerRatio * CP.wheelbase)
+  a_x_allowed = math.sqrt(max(a_total_max ** 2 - a_y ** 2, 0.))
+  return [a_target[0], min(a_target[1], a_x_allowed)]
+
 
 def limit_stop_acceleration(v_ego, a_target):
     if v_ego < 0.5:  # 감속을 부드럽게 조정
