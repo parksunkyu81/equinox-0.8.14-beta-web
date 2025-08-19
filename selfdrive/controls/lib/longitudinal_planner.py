@@ -84,7 +84,7 @@ def calc_cruise_accel_limits(v_ego):
 
       # 최대 가속도 (부드러운 가속, FWD 디젤 SUV 최적화)
       a_cruise_max_follow = interp(v_ego, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V_FOLLOWING)
-      a_cruise_max_normal = interp(v_ego, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V)
+      a_cruise_max_normal = interp(v_ego, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V_FOLLOWING)
       a_cruise_max = min(a_cruise_max_follow, a_cruise_max_normal)
 
     except NameError:
