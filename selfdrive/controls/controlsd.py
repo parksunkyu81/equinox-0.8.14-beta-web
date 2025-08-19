@@ -923,6 +923,19 @@ class Controls:
         #print("steering_torque_cmd 2 ==================== ", steering_torque_cmd)
         return steering_torque_cmd
 
+    # ------------------------------
+    # 엔진브레이크 드롭폭 계산 함수
+    # ------------------------------
+    def calc_engine_brake_drop(self, v_ego):
+        """현재 속도별 권장 드롭 폭(kph)을 리턴"""
+        if v_ego < 11:  # ~40 km/h
+            return 7.0  # 평균값 (6~8kph)
+        elif v_ego < 22:  # ~80 km/h
+            return 10.0  # 평균값 (8~12kph)
+        else:  # 80km/h 이상
+            return 13.0  # 평균값 (12~15kph)
+
+
     def publish_logs(self, CS, start_time, actuators, lac_log):
         """Send actuators and hud commands to the car, send controlsstate and MPC logging"""
 
@@ -1065,6 +1078,11 @@ class Controls:
         controlsState.applyMaxSpeed = float(
             clip(self.v_cruise_kph, MIN_SET_SPEED_KPH, self.max_speed_clu * self.speed_conv_to_ms * CV.MS_TO_KPH))
         controlsState.cruiseMaxSpeed = self.v_cruise_kph
+
+        if bool(self.sm['dynamicFollowData'].engineBrake):
+            v_ego_kph = self.v_ego * CV.MS_TO_KPH  # v_ego는 보통 m/s 단위 → kph 변환
+            drop_kph = self.calc_engine_brake_drop(v_ego_kph)
+            controlsState.cruiseMaxSpeed = float(max(MIN_SET_SPEED_KPH, controlsState.cruiseMaxSpeed - drop_kph))
 
         if controlsState.applyMaxSpeed == controlsState.cruiseMaxSpeed:
             controlsState.vCruise = float(controlsState.cruiseMaxSpeed)

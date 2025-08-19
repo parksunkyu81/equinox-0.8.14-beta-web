@@ -31,15 +31,15 @@ AWARENESS_DECEL = -0.2  # car smoothly decel at .2m/s^2 when user is distracted
 스로틀을 완전히 놓았을 때 차량이 얼마만큼 감속(엔진브레이크)할 수 있느냐를
 """
 
-# 감속 (엔진브레이크 최대치 고정)
-_A_CRUISE_MIN_V_FOLLOWING = [-2.2, -2.2, -2.2, -2.2, -2.2]  # 앞차 있을 때
-_A_CRUISE_MIN_V           = [-2.0, -2.0, -2.0, -2.0, -2.0]  # 앞차 없을 때
+# 감속(엔진브레이크) – 항상 최대 엔진브레이크
+_A_CRUISE_MIN_V_FOLLOWING = [-2.5, -2.5, -2.5, -2.5, -2.5]  # 앞차 있을 때
+_A_CRUISE_MIN_V           = [-2.5, -2.5, -2.5, -2.5, -2.5]  # 앞차 없을 때
 _A_CRUISE_MIN_BP          = [0., 15., 30., 55., 85.]
 
-# 가속 (최소만 허용 → 불필요한 추월 방지)
-_A_CRUISE_MAX_V_FOLLOWING = [0.9, 0.81, 0.72, 0.63, 0.54]
-_A_CRUISE_MAX_V = [0.99, 0.9, 0.81, 0.72, 0.63]
-_A_CRUISE_MAX_BP          = _A_CRUISE_MIN_BP
+# 가속 – 저속일 땐 약간 빠릿하게, 고속일수록 점점 완만하게
+_A_CRUISE_MAX_V_FOLLOWING = [0.85, 0.75, 0.65, 0.55, 0.45]   # 앞차 있을 때 (안전/부드럽게)
+_A_CRUISE_MAX_V           = [0.95, 0.85, 0.75, 0.65, 0.55]   # 앞차 없을 때 (부드럽게)
+_A_CRUISE_MAX_BP          = [0., 15., 30., 55., 85.]
 
 # 총 가속 제한 (급가속/급제동 억제)
 _A_TOTAL_MAX_V  = [1.2, 1.6, 2.0]   # 최대 감속 확보 위해 살짝 줄임
@@ -48,13 +48,20 @@ _A_TOTAL_MAX_BP = [0., 25., 55.]
 
 def calc_cruise_accel_limits(v_ego):
     try:
-      a_cruise_min = interp(v_ego, _A_CRUISE_MIN_BP, _A_CRUISE_MIN_V_FOLLOWING)
-      a_cruise_max = interp(v_ego, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V_FOLLOWING)
+      # 최소 가속도 (엔진브레이크 강하게 적용)
+      a_cruise_min = interp(v_ego, _A_CRUISE_MIN_BP, _A_CRUISE_MIN_V)
+
+      # 최대 가속도 (부드러운 가속, FWD 디젤 SUV 최적화)
+      a_cruise_max_follow = interp(v_ego, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V_FOLLOWING)
+      a_cruise_max_normal = interp(v_ego, _A_CRUISE_MAX_BP, _A_CRUISE_MAX_V)
+      a_cruise_max = min(a_cruise_max_follow, a_cruise_max_normal)
+
     except NameError:
-      # fallback 값 (안전한 기본값)
-      a_cruise_min = -2.0
-      a_cruise_max = 0.3
+      # 안전한 기본값
+      a_cruise_min = -3.0
+      a_cruise_max = 0.5  # 0.3 → 너무 약할 수 있어 0.5 권장
     return [a_cruise_min, a_cruise_max]
+
 
 def limit_accel_in_turns(v_ego, angle_steers, a_target, CP):
     a_total_max = interp(v_ego, _A_TOTAL_MAX_BP, _A_TOTAL_MAX_V)

@@ -683,7 +683,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   }
 
   // 5. torque degree
-  float accel_factor = controls_state.getTorqueCmd();
+  float accel_factor = controls_state.getLatAccelFactor();
   float friction = controls_state.getFriction();
 
   x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
