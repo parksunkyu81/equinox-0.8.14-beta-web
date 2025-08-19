@@ -643,7 +643,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   float accel_factor = controls_state.getLatAccelFactor();
   float friction = controls_state.getFriction();
 
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
   p.setPen(Qt::NoPen);
   p.setBrush(blackColor(200));
   p.drawEllipse(x - radius / 2, y1 - radius / 2, radius, radius);
