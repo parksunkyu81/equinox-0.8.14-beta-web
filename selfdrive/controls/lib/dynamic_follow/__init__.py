@@ -358,15 +358,14 @@ class DynamicFollow:
             self.sng = False
 
         if self.sng:
-            # 앞차가 조금이라도 움직이면 바로 출발
-            if v_rel > 0.05:  # 5cm/s 이상만 움직여도 출발
-                TR_base = 0.9  # 즉시 추종
+            # 앞차가 출발하면 바로 반응, 다만 약간의 완충을 줌
+            if x_lead > 2 or v_rel > 0.05:  # 0.1 보다는 완화 → 좀 더 빠른 반응
+                TR_base = 1.0  # 살짝 보수적 여유
                 self.sng = False
             else:
-                TR_base = self.sng_TR
+                TR_base = self.sng_TR  # 정지 시 유지
         else:
-
-            if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.3) and not self.sng:
+            if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.2) and not self.sng:
                 TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
             else:
                 self.sng = True
@@ -374,30 +373,16 @@ class DynamicFollow:
                 y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
                 TR_base = interp(self.car_data.v_ego, x, y)
 
-                if v_rel > 0.3:
-                    reduction_ratio = interp(min(v_rel, 2.0), [0.3, 2.0], [1.0, 0.5])
+                # 앞차가 충분히 빠르게 출발할 경우 반응을 빨리하되,
+                # 급격한 추종은 피함 (즉각 풀가속 방지)
+                if v_rel > 0.2:
+                    reduction_ratio = interp(min(v_rel, 1.5), [0.2, 1.5], [1.0, 0.7])
                     TR_base *= reduction_ratio
                     self.sng = False
 
         # 최종 보정
         TR_base *= v_rel_dist_factor
         TR_base *= a_lead_dist_factor
-
-        # 엔진브레이크 구간 적용
-        TR_base = self.engine_brake_mod(TR_base)
-
-        # SNG 상황에서는 min_TR 완화
-        if self.sng:
-            min_tr_dynamic = max(0.9, self.min_TR - 0.3)
-        else:
-            min_tr_dynamic = self.min_TR
-
-        # 앞차 느림/근접시 최소 TR 1.8 보장
-        if self.lead_data.status and self.lead_data.v_lead is not None and self.lead_data.x_lead is not None:
-            if self.lead_data.v_lead < self.car_data.v_ego and self.lead_data.x_lead <= 70:
-                TR_base = max(TR_base, 1.8)
-
-        return float(clip(TR_base, min_tr_dynamic, 2.7))
 
     # ---------------------------
     # Lead 업데이트
@@ -432,35 +417,28 @@ class DynamicFollow:
         # 기본적으로 엔진브레이크 비활성화
         self.engine_brake_active = False
 
-        # 앞차가 존재하고 차량이 움직일 때
+        # 앞차가 존재하고 차량이 움직일 때만 고려
         if self.car_data.v_ego > 0 and self.lead_data.status:
-            # 엔진브레이크 개입할 거리 범위 (시내+고속 모두 대응)
-            if 15 <= self.TR <= 80:
+            # 안전하게 x_lead 확보 (미존재 시 큰 값)
+            x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
+            v_rel = self.lead_data.v_lead - self.car_data.v_ego  # 앞차속도 - 내속도
+
+            # 엔진브레이크 적용 범위: 앞차가 느리고(즉 v_rel < 0) 거리가 15m 이상 80m 이하일 때
+            if v_rel < 0 and 15.0 <= x_lead <= 80.0:
                 self.engine_brake_active = True
-                v_rel = self.lead_data.v_lead - self.car_data.v_ego  # 앞차속도 - 내속도
 
-                # 상대 속도에 따른 엔진브레이크 강도 곡선
-                # -15m/s: 앞차가 내 차보다 54km/h 느림 → 강한 엔진브레이크
-                #  0m/s: 같은 속도 → 엔진브레이크 거의 없음
-                # +5m/s: 앞차가 더 빠름 → 엔진브레이크 필요 없음
-                reduction_ratio = interp(
-                    v_rel,
-                    [-15.0, -10.0, -5.0, 0.0, 5.0],
-                    [0.9, 0.7, 0.4, 0.1, 0.0]
-                )
+                # 상대속도 기반 축소 비율 (절대값 사용)
+                reduction_ratio = interp(abs(v_rel), [0.0, 5.0, 15.0], [0.0, 0.25, 0.5])
 
-                # 거리 보정: 가까울수록 엔진브레이크를 더 강하게
-                # 15m일 때 +30% 강화, 80m일 때는 영향 없음
-                distance_factor = interp(
-                    self.lead_data.distance,
-                    [15.0, 80.0],
-                    [1.3, 1.0]
-                )
+                # 가까울수록(15m) 엔진브레이크를 더 강하게 -> 거리 보정계수
+                distance_factor = interp(x_lead, [15.0, 80.0], [1.3, 1.0])
 
                 final_ratio = min(reduction_ratio * distance_factor, 1.0)
 
-                # TR_base 줄여서 가속 억제 → 엔진브레이크 효과
+                # TR_base 보정: (기존 코드 의도에 맞춰) 비율만큼 곱해 감소시킴
                 TR_base *= (1.0 - final_ratio)
+            else:
+                self.engine_brake_active = False
 
         return TR_base
 
