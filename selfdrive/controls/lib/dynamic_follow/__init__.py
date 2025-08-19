@@ -435,7 +435,7 @@ class DynamicFollow:
         # 앞차가 존재하고 차량이 움직일 때
         if self.car_data.v_ego > 0 and self.lead_data.status:
             # 엔진브레이크 개입할 거리 범위 (시내+고속 모두 대응)
-            if 15 <= self.lead_data.distance <= 80:
+            if 15 <= self.TR <= 80:
                 self.engine_brake_active = True
                 v_rel = self.lead_data.v_lead - self.car_data.v_ego  # 앞차속도 - 내속도
 

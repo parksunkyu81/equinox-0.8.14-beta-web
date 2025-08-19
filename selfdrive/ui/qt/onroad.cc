@@ -655,11 +655,12 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   str2.sprintf("fri:%.2f", friction);
 
   textColor = QColor(255, 127, 0, 200);
-  configFont(p, "Open Sans", 38, "Bold");
+  //configFont(p, "Open Sans", 40, "Bold");
+  drawTextWithColor(p, x, y1+50, str, textColor);
 
   drawText(p, x, y1-20, str, 200);
 
-  configFont(p, "Open Sans", 38, "Bold");
+  configFont(p, "Open Sans", 40, "Bold");
   drawTextWithColor(p, x, y1+50, str2, textColor);
   p.setOpacity(1.0);
 
@@ -850,8 +851,33 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   drawIcon(p, x, y2, ic_brake, QColor(0, 0, 0, (255 * bg_alpha)), img_alpha);
   p.setOpacity(1.0);
 
-  // 5. PEDAL
+  // 5. ACC on/off
   x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
+  bool acc_bool = car_state.getAdaptiveCruise();
+  p.setPen(Qt::NoPen);
+  p.setBrush(blackColor(200));
+  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
+
+  textColor = QColor(255, 255, 255, 200);
+
+  if(acc_bool == true) {
+    str = "ON";
+    textColor = QColor(120, 255, 120, 200);
+  }
+  else {
+    str = "OFF";
+    textColor = QColor(254, 32, 32, 200);
+  }
+
+  configFont(p, "Open Sans", 38, "Bold");
+  drawText(p, x, y2-20, "ACC", 200);
+
+  configFont(p, "Open Sans", textSize, "Bold");
+  drawTextWithColor(p, x, y2+50, str, textColor);
+  p.setOpacity(1.0);
+
+  // 5. PEDAL
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
   float accel = car_control.getActuators().getAccel();
 
   p.setPen(Qt::NoPen);
@@ -880,30 +906,6 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   drawTextWithColor(p, x, y2+50, str, textColor);
   p.setOpacity(1.0);
 
-  // 6. ACC on/off
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 6);
-  bool acc_bool = car_state.getAdaptiveCruise();
-  p.setPen(Qt::NoPen);
-  p.setBrush(blackColor(200));
-  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
-
-  textColor = QColor(255, 255, 255, 200);
-
-  if(acc_bool == true) {
-    str = "ON";
-    textColor = QColor(120, 255, 120, 200);
-  }
-  else {
-    str = "OFF";
-    textColor = QColor(254, 32, 32, 200);
-  }
-
-  configFont(p, "Open Sans", 38, "Bold");
-  drawText(p, x, y2-20, "ACC", 200);
-
-  configFont(p, "Open Sans", textSize, "Bold");
-  drawTextWithColor(p, x, y2+50, str, textColor);
-  p.setOpacity(1.0);
 
 }
 
@@ -1567,7 +1569,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   const SubMaster &sm = *(uiState()->sm);
   QString str;
 
-  int y = 500;
+  int y = 300;
   //const int height = 60;
 
   const int text_x = width()/2 + 200;
