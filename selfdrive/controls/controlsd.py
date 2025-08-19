@@ -1082,7 +1082,7 @@ class Controls:
         if bool(self.sm['dynamicFollowData'].engineBrake):
             v_ego_kph = CS.vEgo * CV.MS_TO_KPH  # v_ego는 보통 m/s 단위 → kph 변환
             drop_kph = self.calc_engine_brake_drop(v_ego_kph)
-            controlsState.cruiseMaxSpeed = float(max(MIN_SET_SPEED_KPH, controlsState.cruiseMaxSpeed - drop_kph))
+            controlsState.applyMaxSpeed = float(max(MIN_SET_SPEED_KPH, controlsState.cruiseMaxSpeed - drop_kph))
 
         if controlsState.applyMaxSpeed == controlsState.cruiseMaxSpeed:
             controlsState.vCruise = float(controlsState.cruiseMaxSpeed)

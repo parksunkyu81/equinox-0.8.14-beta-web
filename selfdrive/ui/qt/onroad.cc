@@ -639,8 +639,44 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   drawTextWithColor(p, x, y1+50, str, textColor);
   p.setOpacity(1.0);
 
-  // 3. LKAS
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
+  // 3. torque degree
+  float accel_factor = controls_state.getLatAccelFactor();
+  float friction = controls_state.getFriction();
+
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
+  p.setPen(Qt::NoPen);
+  p.setBrush(blackColor(200));
+  p.drawEllipse(x - radius / 2, y1 - radius / 2, radius, radius);
+  textColor = QColor(255, 127, 0, 200);
+
+  textSize = 48.f;
+
+  str.sprintf("af:%.2f", accel_factor);
+  str2.sprintf("fri:%.2f", friction);
+
+  textColor = QColor(255, 127, 0, 200);
+  configFont(p, "Open Sans", 38, "Bold");
+
+  drawText(p, x, y1-20, str, 200);
+
+  configFont(p, "Open Sans", 38, "Bold");
+  drawTextWithColor(p, x, y1+50, str2, textColor);
+  p.setOpacity(1.0);
+
+
+  // 4.auto hold
+  int autohold = car_state.getAutoHold();
+  if(autohold >= 0) {
+    x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 3);
+    img_alpha = autohold > 0 ? 1.0f : 0.15f;
+    bg_alpha = autohold > 0 ? 0.3f : 0.1f;
+    drawIcon(p, x, y1, autohold > 1 ? ic_autohold_warning : ic_autohold_active,
+            QColor(0, 0, 0, (255 * bg_alpha)), img_alpha);
+    p.setOpacity(1.0);
+  }
+
+  // 5. LKAS
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
   bool lkas_bool = car_state.getLkasEnable();
 
   textSize = 48.f;
@@ -669,41 +705,6 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
   configFont(p, "Open Sans", textSize, "Bold");
   drawTextWithColor(p, x, y1+50, str, textColor);
-  p.setOpacity(1.0);
-
-  // 4.auto hold
-  int autohold = car_state.getAutoHold();
-  if(autohold >= 0) {
-    x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 3);
-    img_alpha = autohold > 0 ? 1.0f : 0.15f;
-    bg_alpha = autohold > 0 ? 0.3f : 0.1f;
-    drawIcon(p, x, y1, autohold > 1 ? ic_autohold_warning : ic_autohold_active,
-            QColor(0, 0, 0, (255 * bg_alpha)), img_alpha);
-    p.setOpacity(1.0);
-  }
-
-  // 5. torque degree
-  float accel_factor = controls_state.getLatAccelFactor();
-  float friction = controls_state.getFriction();
-
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
-  p.setPen(Qt::NoPen);
-  p.setBrush(blackColor(200));
-  p.drawEllipse(x - radius / 2, y1 - radius / 2, radius, radius);
-  textColor = QColor(255, 255, 255, 200);
-
-  textSize = 48.f;
-
-  str.sprintf("af:%.2f", accel_factor);
-  str2.sprintf("fri:%.2f", friction);
-
-  textColor = QColor(120, 255, 120, 200);
-  configFont(p, "Open Sans", 38, "Bold");
-
-  drawText(p, x, y1-20, str, 200);
-
-  configFont(p, "Open Sans", textSize, "Bold");
-  drawTextWithColor(p, x, y1+50, str2, textColor);
   p.setOpacity(1.0);
 
   // ================================================================================================================ //
@@ -764,8 +765,93 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   drawTextWithColor(p, x, y2+50, str, textColor);
   p.setOpacity(1.0);*/
 
-  // 2. PEDAL
+  /*// 2. PEDAL
   x = radius / 2 + (bdr_s * 2) + (radius + 50);
+  float accel = car_control.getActuators().getAccel();
+
+  p.setPen(Qt::NoPen);
+  p.setBrush(blackColor(200));
+  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
+
+  textColor = QColor(255, 255, 255, 200);
+
+  if(accel > 0) {
+    str = "ACCEL";
+    textColor = QColor(120, 255, 120, 200);
+  }
+  else if(accel == 0.0) {
+    str = "──";
+    textColor = QColor(255, 185, 15, 200);
+  }
+  else {
+    str = "DECEL";
+    textColor = QColor(254, 32, 32, 200);
+  }
+
+  configFont(p, "Open Sans", 38, "Bold");
+  drawText(p, x, y2-20, "PEDAL", 200);
+
+  configFont(p, "Open Sans", textSize, "Bold");
+  drawTextWithColor(p, x, y2+50, str, textColor);
+  p.setOpacity(1.0);*/
+
+  // 2. long control state
+  //x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
+  x = radius / 2 + (bdr_s * 2) + (radius + 50);
+  int longControlState = (int)controls_state.getLongControlState();
+  const char* long_state[] = {"off", "pid", "stopping", "starting"};
+  p.setPen(Qt::NoPen);
+  p.setBrush(blackColor(200));
+  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
+
+  str = long_state[longControlState];
+  textColor = QColor(120, 255, 120, 200);
+
+  configFont(p, "Open Sans", 38, "Bold");
+  drawText(p, x, y2-20, "LONG", 200);
+
+  configFont(p, "Open Sans", textSize, "Bold");
+  drawTextWithColor(p, x, y2+50, str, textColor);
+  p.setOpacity(1.0);
+
+
+  // 3. Engine brake
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
+  bool engineBrake_bool = controls_state.getEngineBrake();
+  p.setPen(Qt::NoPen);
+  p.setBrush(blackColor(200));
+  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
+
+  textColor = QColor(255, 255, 255, 200);
+
+  if(engineBrake_bool == true) {
+    str = "ON";
+    textColor = QColor(120, 255, 120, 200);
+  }
+  else {
+    str = "OFF";
+    textColor = QColor(254, 32, 32, 200);
+  }
+
+  configFont(p, "Open Sans", 38, "Bold");
+  drawText(p, x, y2-20, "Engine\nBrake", 200);
+
+  configFont(p, "Open Sans", textSize, "Bold");
+  drawTextWithColor(p, x, y2+50, str, textColor);
+  p.setOpacity(1.0);
+
+
+
+  // 4. brake
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 3);
+  bool brake_valid = car_state.getBrakePressed();
+  img_alpha = brake_valid ? 1.0f : 0.15f;
+  bg_alpha = brake_valid ? 0.3f : 0.1f;
+  drawIcon(p, x, y2, ic_brake, QColor(0, 0, 0, (255 * bg_alpha)), img_alpha);
+  p.setOpacity(1.0);
+
+  // 5. PEDAL
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
   float accel = car_control.getActuators().getAccel();
 
   p.setPen(Qt::NoPen);
@@ -794,8 +880,8 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   drawTextWithColor(p, x, y2+50, str, textColor);
   p.setOpacity(1.0);
 
-  // 3. ACC
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
+  // 6. ACC on/off
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 6);
   bool acc_bool = car_state.getAdaptiveCruise();
   p.setPen(Qt::NoPen);
   p.setBrush(blackColor(200));
@@ -814,57 +900,6 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
   configFont(p, "Open Sans", 38, "Bold");
   drawText(p, x, y2-20, "ACC", 200);
-
-  configFont(p, "Open Sans", textSize, "Bold");
-  drawTextWithColor(p, x, y2+50, str, textColor);
-  p.setOpacity(1.0);
-
-  // 4. brake
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 3);
-  bool brake_valid = car_state.getBrakePressed();
-  img_alpha = brake_valid ? 1.0f : 0.15f;
-  bg_alpha = brake_valid ? 0.3f : 0.1f;
-  drawIcon(p, x, y2, ic_brake, QColor(0, 0, 0, (255 * bg_alpha)), img_alpha);
-  p.setOpacity(1.0);
-
-  // 5. long control state
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
-  int longControlState = (int)controls_state.getLongControlState();
-  const char* long_state[] = {"off", "pid", "stopping", "starting"};
-  p.setPen(Qt::NoPen);
-  p.setBrush(blackColor(200));
-  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
-
-  str = long_state[longControlState];
-  textColor = QColor(120, 255, 120, 200);
-
-  configFont(p, "Open Sans", 38, "Bold");
-  drawText(p, x, y2-20, "LONG", 200);
-
-  configFont(p, "Open Sans", textSize, "Bold");
-  drawTextWithColor(p, x, y2+50, str, textColor);
-  p.setOpacity(1.0);
-
-  // 6. engine brake
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
-  bool engineBrake_bool = controls_state.getEngineBrake();
-  p.setPen(Qt::NoPen);
-  p.setBrush(blackColor(200));
-  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
-
-  textColor = QColor(255, 255, 255, 200);
-
-  if(engineBrake_bool == true) {
-    str = "ON";
-    textColor = QColor(120, 255, 120, 200);
-  }
-  else {
-    str = "OFF";
-    textColor = QColor(254, 32, 32, 200);
-  }
-
-  configFont(p, "Open Sans", 38, "Bold");
-  drawText(p, x, y2-20, "Engine\nBrake", 200);
 
   configFont(p, "Open Sans", textSize, "Bold");
   drawTextWithColor(p, x, y2+50, str, textColor);

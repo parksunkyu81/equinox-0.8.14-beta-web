@@ -432,14 +432,19 @@ class DynamicFollow:
     # 엔진브레이크 가속도/TR 보정
     # ---------------------------
     def engine_brake_mod(self, TR_base):
+        # 기본적으로 엔진브레이크 비활성화
+        self.engine_brake_active = False
+
+        # 앞차가 존재하고 속도가 0보다 크면
         if self.car_data.v_ego > 0 and self.lead_data.status:
-            v_rel = self.lead_data.v_lead - self.car_data.v_ego  # <0 이면 내가 더 빠름
-            if v_rel < 0:
-                # 엔진브레이크 적용 구간 감지
+            # 앞차와 거리 확인
+            if 20 <= self.lead_data.distance <= 60:
                 self.engine_brake_active = True
+                v_rel = self.lead_data.v_lead - self.car_data.v_ego  # 상대 속도
                 # |v_rel| 0~15 m/s에서 0~0.5(=최대 50%)까지 완만 축소
                 reduction_ratio = interp(abs(v_rel), [0.0, 5.0, 15.0], [0.0, 0.25, 0.5])
                 TR_base *= (1.0 - reduction_ratio)
+
         return TR_base
 
     def _get_live_params(self):
