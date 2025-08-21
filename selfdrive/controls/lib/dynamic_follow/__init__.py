@@ -457,7 +457,7 @@ class DynamicFollow:
 
         return TR_base"""
 
-    def engine_brake_mod(self, TR_base):
+    """def engine_brake_mod(self, TR_base):
         # 기본값: 이전 상태 유지 (바로 꺼지지 않게)
         active = False
 
@@ -475,6 +475,47 @@ class DynamicFollow:
                 final_ratio = min(reduction_ratio * distance_factor, 1.0)
 
                 TR_base *= (1.0 - final_ratio)
+
+        self.engine_brake_active = active
+        return TR_base"""
+
+    def engine_brake_mod(self, TR_base):
+        active = False
+        v_kph = self.car_data.v_ego * 3.6
+
+        # 최소 안전거리 (속도 기반)
+        min_safe_dist = interp(v_kph, [0., 20., 60., 100.],
+                               [8.0, 12.0, 30.0, 60.0])
+
+        # 앞차 감지 신뢰도 개선
+        self.lead_stable_counter = getattr(self, "lead_stable_counter", 0)
+        if self.lead_data.status:
+            self.lead_stable_counter = min(self.lead_stable_counter + 1, 5)
+        else:
+            self.lead_stable_counter = max(self.lead_stable_counter - 1, -5)
+        lead_confident = self.lead_stable_counter > -3
+
+        # 거리값 필터링
+        self.filtered_x_lead = getattr(self, "filtered_x_lead", self.lead_data.x_lead or 200.0)
+        if self.lead_data.x_lead is not None:
+            alpha = 0.3
+            self.filtered_x_lead = alpha * self.lead_data.x_lead + (1 - alpha) * self.filtered_x_lead
+
+        x_lead = self.filtered_x_lead
+        v_rel = self.lead_data.v_lead - self.car_data.v_ego if self.lead_data.v_lead is not None else -1.0
+
+        # 조건: 앞차 신뢰도 확보 + 내가 더 빠를 때 + 거리 조건 충족
+        if self.car_data.v_ego > 0 and lead_confident and v_rel < 0 and min_safe_dist <= x_lead <= 120.0:
+            active = True
+
+            # 🚨 엔진브레이크 강도 강화 (최대 100%)
+            reduction_ratio = interp(abs(v_rel), [0.0, 5.0, 15.0],
+                                     [0.0, 0.5, 1.0])
+            # 가까울수록 강하게 (최대 1.5배)
+            distance_factor = interp(x_lead, [min_safe_dist, 120.0], [1.5, 1.0])
+
+            final_ratio = min(reduction_ratio * distance_factor, 1.0)
+            TR_base *= (1.0 - final_ratio)
 
         self.engine_brake_active = active
         return TR_base
