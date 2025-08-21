@@ -442,11 +442,27 @@ class DynamicFollow:
 
         return TR_base
 
-    def _get_live_params(self):
+    """def _get_live_params(self):
         g = Params().get("globalDfMod", encoding="utf8")
         self.global_df_mod = float(g) if g is not None else 1.0
         self.global_df_mod = clip(self.global_df_mod, 0.85, 2.5)
 
         m = Params().get("minTR", encoding="utf8")
         self.min_TR = float(m) if m is not None else DEFAULT_TR
+        self.min_TR = clip(self.min_TR, 0.85, 2.7)"""
+
+    def _get_live_params(self):
+        g = Params().get("globalDfMod", encoding="utf8")
+        try:
+            self.global_df_mod = float(g) if g is not None else 1.0
+        except (ValueError, TypeError):
+            self.global_df_mod = 1.0
+        self.global_df_mod = clip(self.global_df_mod, 0.85, 2.5)
+
+        m = Params().get("minTR", encoding="utf8")
+        try:
+            self.min_TR = float(m) if m is not None else DEFAULT_TR
+        except (ValueError, TypeError):
+            self.min_TR = DEFAULT_TR
         self.min_TR = clip(self.min_TR, 0.85, 2.7)
+
