@@ -505,8 +505,7 @@ class DynamicFollow:
         v_rel = self.lead_data.v_lead - self.car_data.v_ego if self.lead_data.v_lead is not None else -1.0
 
         # 조건: 앞차 신뢰도 확보 + 내가 더 빠를 때 + 거리 조건 충족
-        #if self.car_data.v_ego > 0 and lead_confident and v_rel < 0 and min_safe_dist <= x_lead <= 120.0:
-        if self.car_data.v_ego > 0 and lead_confident and min_safe_dist <= x_lead <= 120.0:
+        if self.car_data.v_ego > 0 and lead_confident and v_rel < 0 and min_safe_dist <= x_lead <= 120.0:
             active = True
 
             # 🚨 엔진브레이크 강도 강화 (최대 100%)
