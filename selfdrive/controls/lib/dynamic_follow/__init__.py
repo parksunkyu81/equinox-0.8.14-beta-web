@@ -93,6 +93,19 @@ class DynamicFollow:
         self._setup_collector()
         self._setup_changing_variables()
 
+    def safe_capnp_value(self, val, dtype):
+        """
+        capnp 필드 타입에 맞춰 안전 변환
+        """
+        if dtype == "float":
+            return float(val) if val is not None else 0.0
+        elif dtype == "int":
+            return int(val) if val is not None else 0
+        elif dtype == "bool":
+            return bool(val)
+        else:
+            return val
+
     # ---------------------------
     # Collector 설정
     # ---------------------------
@@ -180,13 +193,24 @@ class DynamicFollow:
     # ---------------------------
     # 상태 전송
     # ---------------------------
-    def _send_cur_state(self):
+    """def _send_cur_state(self):
         if self.pm is not None:
             dat = messaging.new_message('dynamicFollowData')
             dat.dynamicFollowData.mpcTR = self.TR
             dat.dynamicFollowData.profilePred = self.model_profile
             # engine brake 사용 여부
             dat.dynamicFollowData.engineBrake = self.engine_brake_active
+            self.pm.send('dynamicFollowData', dat)"""
+
+    def _send_cur_state(self):
+        if self.pm is not None:
+            dat = messaging.new_message('dynamicFollowData')
+
+            # capnp 타입 안전 변환
+            dat.dynamicFollowData.mpcTR = self.safe_capnp_value(self.TR, "float")
+            dat.dynamicFollowData.profilePred = self.safe_capnp_value(self.model_profile, "int")
+            dat.dynamicFollowData.engineBrake = self.safe_capnp_value(self.engine_brake_active, "bool")
+
             self.pm.send('dynamicFollowData', dat)
 
     # ---------------------------
