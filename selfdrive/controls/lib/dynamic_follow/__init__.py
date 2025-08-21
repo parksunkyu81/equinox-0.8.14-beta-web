@@ -428,7 +428,7 @@ class DynamicFollow:
                          self._norm(self.lead_data.a_lead, 'a_lead'),
                          self._norm(self.lead_data.x_lead, 'x_lead')])
 
-    def engine_brake_mod(self, TR_base):
+    """def engine_brake_mod(self, TR_base):
         # 기본적으로 엔진브레이크 비활성화
         self.engine_brake_active = False
 
@@ -455,16 +455,38 @@ class DynamicFollow:
             else:
                 self.engine_brake_active = False
 
+        return TR_base"""
+
+    def engine_brake_mod(self, TR_base):
+        # 기본값: 이전 상태 유지 (바로 꺼지지 않게)
+        active = False
+
+        if self.car_data.v_ego > 0 and (self.lead_data.status or self.lead_data.x_lead is not None):
+            x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 200.0
+            v_rel = self.lead_data.v_lead - self.car_data.v_ego
+
+            # 엔진브레이크 적용 범위 (거리 10~120m, 내 차가 더 빠를 때)
+            if v_rel < 0 and 12.0 <= x_lead <= 120.0:
+                active = True
+
+                reduction_ratio = interp(abs(v_rel), [0.0, 5.0, 15.0],
+                                         [0.0, 0.25, 0.5])
+                distance_factor = interp(x_lead, [10.0, 120.0], [1.3, 1.0])
+                final_ratio = min(reduction_ratio * distance_factor, 1.0)
+
+                TR_base *= (1.0 - final_ratio)
+
+        self.engine_brake_active = active
         return TR_base
 
-    """def _get_live_params(self):
+    def _get_live_params(self):
         g = Params().get("globalDfMod", encoding="utf8")
         self.global_df_mod = float(g) if g is not None else 1.0
         self.global_df_mod = clip(self.global_df_mod, 0.85, 2.5)
 
         m = Params().get("minTR", encoding="utf8")
         self.min_TR = float(m) if m is not None else DEFAULT_TR
-        self.min_TR = clip(self.min_TR, 0.85, 2.7)"""
+        self.min_TR = clip(self.min_TR, 0.85, 2.7)
 
     def _get_live_params(self):
         g = Params().get("globalDfMod", encoding="utf8")
