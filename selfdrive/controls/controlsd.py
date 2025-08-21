@@ -181,6 +181,7 @@ class Controls:
         self.roadLimitSpeedActive = 0
         self.roadLimitSpeed = 0
         self.roadLimitSpeedLeftDist = 0
+        self.engine_brake_speed = 0.
 
         self.slow_on_curves = Params().get_bool('SccSmootherSlowOnCurves')
         self.safe_distance_speed = Params().get_bool('SafeDistanceSpeed')
@@ -1082,7 +1083,10 @@ class Controls:
         if bool(self.sm['dynamicFollowData'].engineBrake):
             v_ego_kph = CS.vEgo * CV.MS_TO_KPH  # v_ego는 보통 m/s 단위 → kph 변환
             drop_kph = self.calc_engine_brake_drop(v_ego_kph)
-            controlsState.applyMaxSpeed = float(max(MIN_SET_SPEED_KPH, controlsState.cruiseMaxSpeed - drop_kph))
+            self.engine_brake_speed = float(max(MIN_SET_SPEED_KPH, controlsState.cruiseMaxSpeed - drop_kph))
+
+        if controlsState.applyMaxSpeed >= self.engine_brake_speed:
+            controlsState.applyMaxSpeed = self.engine_brake_speed
 
         if controlsState.applyMaxSpeed == controlsState.cruiseMaxSpeed:
             controlsState.vCruise = float(controlsState.cruiseMaxSpeed)
