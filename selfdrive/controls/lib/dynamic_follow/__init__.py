@@ -173,6 +173,16 @@ class DynamicFollow:
         if df_out.is_auto:
             self._get_pred()
 
+    # 클래스 내부에 추가
+    def _as_float(self, val, default):
+        try:
+            f = float(val)
+            if not math.isfinite(f):
+                return float(default)
+            return f
+        except Exception:
+            return float(default)
+
     def _gather_data(self):
         self.sm_collector.update(0)
         if self.car_data.cruise_enabled:
@@ -205,12 +215,10 @@ class DynamicFollow:
     def _send_cur_state(self):
         if self.pm is not None:
             dat = messaging.new_message('dynamicFollowData')
-
-            # capnp 타입 안전 변환
-            dat.dynamicFollowData.mpcTR = self.safe_capnp_value(self.TR, "float")
-            dat.dynamicFollowData.profilePred = self.safe_capnp_value(self.model_profile, "int")
-            dat.dynamicFollowData.engineBrake = self.safe_capnp_value(self.engine_brake_active, "bool")
-
+            tr_value = self._as_float(self.TR, DEFAULT_TR)
+            dat.dynamicFollowData.mpcTR = tr_value  # float
+            dat.dynamicFollowData.profilePred = int(self.model_profile or 0)  # int
+            dat.dynamicFollowData.engineBrake = bool(self.engine_brake_active)  # bool
             self.pm.send('dynamicFollowData', dat)
 
     # ---------------------------
@@ -325,88 +333,71 @@ class DynamicFollow:
             self.profile_change_time = sec_since_boot()
         self.last_effective_profile = df_profile
 
-        # 기본 TR 설정 (주행 중)
+        # 프로파일별 기본 처리
         if df_profile == self.df_profiles.traffic:
             x_vel = [-30 / CV.MS_TO_KPH, -20 / CV.MS_TO_KPH, -10 / CV.MS_TO_KPH, 0.0,
                      5 / CV.MS_TO_KPH, 10 / CV.MS_TO_KPH, 20 / CV.MS_TO_KPH, 30 / CV.MS_TO_KPH, 40 / CV.MS_TO_KPH]
             y_dist = [1.45, 1.45, 1.45, 1.45, 1.4, 1.35, 1.3, 1.25, 1.2]
+            y_dist = self.global_profile_mod(x_vel, y_dist)
+
+            # v_rel, a_lead 기반 TR 보정
+            v_rel_dist_factor = self.dmc_v_rel.update(self.lead_data.v_lead - self.car_data.v_ego)
+            a_lead_dist_factor = self.dmc_a_rel.update(self.lead_data.a_lead - self.car_data.a_ego)
+
+            # SNG 처리
+            v_rel = self.lead_data.v_lead - self.car_data.v_ego
+            x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
+
+            if self.car_data.v_ego > self.sng_speed:
+                self.sng = False
+
+            if self.sng:
+                if x_lead > 2 or v_rel > 0.05:
+                    TR_base = 1.0
+                    self.sng = False
+                else:
+                    TR_base = self.sng_TR
+            else:
+                if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.2) and not self.sng:
+                    TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
+                else:
+                    self.sng = True
+                    x = [self.sng_speed * 0.7, self.sng_speed]
+                    y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
+                    TR_base = interp(self.car_data.v_ego, x, y)
+                    if v_rel > 0.2:
+                        reduction_ratio = interp(min(v_rel, 1.5), [0.2, 1.5], [1.0, 0.7])
+                        TR_base *= reduction_ratio
+                        self.sng = False
+
+            # 최종 보정
+            TR_base *= v_rel_dist_factor
+            TR_base *= a_lead_dist_factor
+
+            # 엔진브레이크 보정 반영
+            TR_base = self.engine_brake_mod(TR_base)
+
+            # 안전한 반환값(최소 TR 적용, 기본 타입 보장)
+            TR_out = self._as_float(TR_base, DEFAULT_TR)
+            TR_out = max(TR_out, float(self.min_TR))
+            # 필요 시 상한도 두고 싶으면 주석 해제
+            # TR_out = min(TR_out, 3.0)
+            return TR_out
+
         elif df_profile == self.df_profiles.stock:
-            return 1.45
+            TR_const = 1.45
+            return max(self._as_float(TR_const, DEFAULT_TR), float(self.min_TR))
+
         elif df_profile == self.df_profiles.auto:
-            return DEFAULT_TR
+            TR_const = DEFAULT_TR
+            return max(self._as_float(TR_const, DEFAULT_TR), float(self.min_TR))
+
         elif df_profile == self.df_profiles.roadtrip:
-            return 1.8
+            TR_const = 1.8
+            return max(self._as_float(TR_const, DEFAULT_TR), float(self.min_TR))
+
         else:
             raise Exception('Unknown profile type: {}'.format(df_profile))
-
-        # 글로벌 보정
-        y_dist = self.global_profile_mod(x_vel, y_dist)
-
-        # v_rel, a_lead 기반 TR 보정
-        v_rel_dist_factor = self.dmc_v_rel.update(self.lead_data.v_lead - self.car_data.v_ego)
-        a_lead_dist_factor = self.dmc_a_rel.update(self.lead_data.a_lead - self.car_data.a_ego)
-
-        # SNG 처리
-        """v_rel = self.lead_data.v_lead - self.car_data.v_ego
-        x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
-
-        if self.car_data.v_ego > self.sng_speed:
-            self.sng = False
-
-
-        if self.sng:
-            # 앞차가 충분히 떨어졌거나 움직이면 SNG 해제
-            if x_lead > 2 or v_rel > 0.05:  # 감도 높임
-                self.sng = False
-                TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
-            else:
-                TR_base = max(self.sng_TR, 1.4)  # 최소 TR 1.4 보장
-        else:
-            if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.05):
-                TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
-            else:
-                self.sng = True
-                x = [self.sng_speed * 0.7, self.sng_speed]
-                y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
-                TR_base = interp(self.car_data.v_ego, x, y)
-
-        # 최종 보정
-        TR_base *= v_rel_dist_factor
-        TR_base *= a_lead_dist_factor"""
-
-        # SNG 처리
-        v_rel = self.lead_data.v_lead - self.car_data.v_ego
-        x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
-
-        if self.car_data.v_ego > self.sng_speed:
-            self.sng = False
-
-        if self.sng:
-            # 앞차가 출발하면 바로 반응, 다만 약간의 완충을 줌
-            if x_lead > 2 or v_rel > 0.05:  # 0.1 보다는 완화 → 좀 더 빠른 반응
-                TR_base = 1.0  # 살짝 보수적 여유
-                self.sng = False
-            else:
-                TR_base = self.sng_TR  # 정지 시 유지
-        else:
-            if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.2) and not self.sng:
-                TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
-            else:
-                self.sng = True
-                x = [self.sng_speed * 0.7, self.sng_speed]
-                y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
-                TR_base = interp(self.car_data.v_ego, x, y)
-
-                # 앞차가 충분히 빠르게 출발할 경우 반응을 빨리하되,
-                # 급격한 추종은 피함 (즉각 풀가속 방지)
-                if v_rel > 0.2:
-                    reduction_ratio = interp(min(v_rel, 1.5), [0.2, 1.5], [1.0, 0.7])
-                    TR_base *= reduction_ratio
-                    self.sng = False
-
-        # 최종 보정
-        TR_base *= v_rel_dist_factor
-        TR_base *= a_lead_dist_factor
 
     # ---------------------------
     # Lead 업데이트
