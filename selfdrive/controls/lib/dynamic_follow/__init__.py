@@ -1,9 +1,20 @@
-# 기존 import 및 클래스들은 그대로 유지
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Dynamic Follow (최종 교체용)
+- 정지→출발(SNG) 반응 가속 최적화(Fast-Go)
+- 엔진브레이크 강화(상대속도/거리 기반)
+- 원본 인터페이스/임포트/클래스명 유지
+
+주의: 본 파일은 사용자가 제공한 기존 파일을 대체하도록 작성되었습니다.
+      messaging 스키마는 원본 필드만 사용합니다.
+"""
+
 import math
 import numpy as np
 import cereal.messaging as messaging
 from common.realtime import sec_since_boot, DT_MDL
-from common.numpy_fast import interp, clip, mean
+from common.numpy_fast import interp, clip, mean  # noqa: F401 (mean 미사용일 수 있음)
 from common.conversions import Conversions as CV
 from cereal.messaging import SubMaster
 from common.params import Params
@@ -16,18 +27,7 @@ from common.data_collector import DataCollector
 travis = False
 DEFAULT_TR = 1.45   # 기본 TR
 
-"""
-| 장점                  | 설명                                              |
-| ------------------- | ----------------------------------------------- |
-| **Auto 모드 최적화**     | 예측 모델 기반 TR 선택으로 불필요한 TR 변동 최소화                 |
-| **주행 안정성 강화**       | v\_rel, a\_lead 기반 TR 미세 조정 + 엔진브레이크 반영         |
-| **유연한 프로파일 관리**     | traffic, stock, auto, roadtrip 등 다양한 상황별 TR 설정  |
-| **데이터 수집 가능**       | 학습, 분석, 디버깅용 데이터 기록                             |
-| **SNG/Stop\&Go 대응** | 정지/출발 반복 구간에서도 안전거리 확보                          |
-| **글로벌 TR 보정**       | 속도에 따른 TR 자동 보정 → 도심, 고속도로 모두 대응                |
-| **확장성**             | DistanceModController/I-D 제어 기반으로 향후 알고리즘 개선 용이 |
 
-"""
 # ---------------------------
 # DistanceModController
 # ---------------------------
@@ -60,11 +60,11 @@ class DistanceModController:
 
 
 # ---------------------------
-# DynamicFollow 클래스 전체
+# DynamicFollow 전체
 # ---------------------------
 class DynamicFollow:
     def __init__(self):
-        self.engine_brake_active = False  # 엔진브레이크 상태 bool 추가
+        self.engine_brake_active = False
         self.df_profiles = dfProfiles()
         self.df_manager = dfManager()
         self.dmc_v_rel = DistanceModController(k_i=0.042, k_d=0.08, x_clip=[-1, 0, 0.66], mods=[1.15, 1., 0.95])
@@ -90,13 +90,25 @@ class DynamicFollow:
         self.sng_TR = DEFAULT_TR
         self.sng_speed = 20 / CV.MS_TO_KPH
 
+        # --- Fast-Go 출발 최적화 튜너블 ---
+        self.sng_vrel_exit = 0.05       # m/s, 앞차-내차 속도차가 이 값만 넘어도 GO
+        self.sng_xlead_exit = 1.0       # m, 앞차가 1m만 벌어져도 GO
+        self.sng_alead_exit = 0.12      # m/s^2, 앞차 가속도 미세 상승 감지시 GO
+        self.sng_vlead_exit = 0.30      # m/s, 앞차 속도 상승 감지시 GO
+        self.sng_go_TR_min = max(0.9, float(DEFAULT_TR) * 0.75)  # 출발 직후 TR 하한
+        self.sng_go_relax_time = 1.5    # s, 출발 후 TR 하한 유지 시간
+        self._sng_go_until = 0.0        # sec_since_boot() 기준 타임스탬프
+
+        # 출발 가속 부드러운 램프(울컥 방지)
+        self._launch_soft_ramp_time = 0.3  # s, 필요 시 외부에서 참조하여 가속 램프 구성 가능
+
         self._setup_collector()
         self._setup_changing_variables()
 
+    # ---------------------------
+    # 유틸
+    # ---------------------------
     def safe_capnp_value(self, val, dtype):
-        """
-        capnp 필드 타입에 맞춰 안전 변환
-        """
         if dtype == "float":
             return float(val) if val is not None else 0.0
         elif dtype == "int":
@@ -106,14 +118,28 @@ class DynamicFollow:
         else:
             return val
 
+    def _as_float(self, val, default):
+        try:
+            f = float(val)
+            if not math.isfinite(f):
+                return float(default)
+            return f
+        except Exception:
+            return float(default)
+
+    @staticmethod
+    def _remove_old_entries(lst, cur_time, retention):
+        return [sample for sample in lst if cur_time - sample['time'] <= retention]
+
+    def _norm(self, x, name):
+        return interp(x, self.model_scales[name], [0, 1])
+
     # ---------------------------
     # Collector 설정
     # ---------------------------
     def _setup_collector(self):
         self.sm_collector = SubMaster(['liveTracks'])
-        self.log_auto_df = False
-        if not isinstance(self.log_auto_df, bool):
-            self.log_auto_df = False
+        self.log_auto_df = False if not isinstance(False, bool) else False
         self.data_collector = DataCollector(file_path='/data/df_data',
                                             keys=['v_ego', 'a_ego', 'a_lead', 'v_lead', 'x_lead',
                                                   'left_lane_speeds', 'middle_lane_speeds', 'right_lane_speeds',
@@ -173,16 +199,6 @@ class DynamicFollow:
         if df_out.is_auto:
             self._get_pred()
 
-    # 클래스 내부에 추가
-    def _as_float(self, val, default):
-        try:
-            f = float(val)
-            if not math.isfinite(f):
-                return float(default)
-            return f
-        except Exception:
-            return float(default)
-
     def _gather_data(self):
         self.sm_collector.update(0)
         if self.car_data.cruise_enabled:
@@ -195,22 +211,10 @@ class DynamicFollow:
                                         sec_since_boot()])
 
     # ---------------------------
-    # 정규화
+    # 상태 전송 (원본 필드만 사용)
     # ---------------------------
     def _norm(self, x, name):
         return interp(x, self.model_scales[name], [0, 1])
-
-    # ---------------------------
-    # 상태 전송
-    # ---------------------------
-    """def _send_cur_state(self):
-        if self.pm is not None:
-            dat = messaging.new_message('dynamicFollowData')
-            dat.dynamicFollowData.mpcTR = self.TR
-            dat.dynamicFollowData.profilePred = self.model_profile
-            # engine brake 사용 여부
-            dat.dynamicFollowData.engineBrake = self.engine_brake_active
-            self.pm.send('dynamicFollowData', dat)"""
 
     def _send_cur_state(self):
         if self.pm is not None:
@@ -246,14 +250,6 @@ class DynamicFollow:
     # ---------------------------
     # 예측
     # ---------------------------
-    """def _get_pred(self):
-        cur_time = sec_since_boot()
-        if self.lead_data.status and cur_time - self.last_predict_time > self.predict_rate:
-            if len(self.auto_df_model_data) == self.model_input_len:
-                pred = predict(np.array(self.auto_df_model_data[::self.skip_every], dtype=np.float32).flatten())
-                self.last_predict_time = cur_time
-                self.model_profile = int(np.argmax(pred))"""
-
     def _get_pred(self):
         cur_time = sec_since_boot()
         if self.lead_data.status and cur_time - self.last_predict_time > self.predict_rate:
@@ -321,7 +317,7 @@ class DynamicFollow:
         return adjusted
 
     # ---------------------------
-    # TR 계산 (_get_TR) - DistanceModController, SNG, 글로벌 TR, 최소1.8 적용
+    # TR 계산 (SNG Fast-Go + DistanceModController + 글로벌 TR)
     # ---------------------------
     def _get_TR(self):
         if self.df_manager.is_auto:
@@ -333,14 +329,13 @@ class DynamicFollow:
             self.profile_change_time = sec_since_boot()
         self.last_effective_profile = df_profile
 
-        # 프로파일별 기본 처리
         if df_profile == self.df_profiles.traffic:
             x_vel = [-30 / CV.MS_TO_KPH, -20 / CV.MS_TO_KPH, -10 / CV.MS_TO_KPH, 0.0,
                      5 / CV.MS_TO_KPH, 10 / CV.MS_TO_KPH, 20 / CV.MS_TO_KPH, 30 / CV.MS_TO_KPH, 40 / CV.MS_TO_KPH]
             y_dist = [1.45, 1.45, 1.45, 1.45, 1.4, 1.35, 1.3, 1.25, 1.2]
             y_dist = self.global_profile_mod(x_vel, y_dist)
 
-            # v_rel, a_lead 기반 TR 보정
+            # v_rel, a_lead 기반 TR 보정 계수
             v_rel_dist_factor = self.dmc_v_rel.update(self.lead_data.v_lead - self.car_data.v_ego)
             a_lead_dist_factor = self.dmc_a_rel.update(self.lead_data.a_lead - self.car_data.a_ego)
 
@@ -352,36 +347,56 @@ class DynamicFollow:
                 self.sng = False
 
             if self.sng:
-                if x_lead > 2 or v_rel > 0.05:
-                    TR_base = 1.0
+                # --- Fast-Go 조건: 미세한 출발 신호도 즉시 인지 ---
+                lead_go = (
+                    (x_lead is not None and x_lead > self.sng_xlead_exit) or
+                    (v_rel is not None and v_rel > self.sng_vrel_exit) or
+                    (self.lead_data.a_lead is not None and self.lead_data.a_lead > self.sng_alead_exit) or
+                    (self.lead_data.v_lead is not None and self.lead_data.v_lead > self.sng_vlead_exit)
+                )
+
+                if lead_go:
+                    # 출발 즉시: TR을 낮춰 붙고, 짧은 시간 유지
+                    TR_base = max(self.min_TR, self.sng_go_TR_min)
                     self.sng = False
+                    self._sng_go_until = sec_since_boot() + self.sng_go_relax_time
                 else:
+                    # 여전히 정지로 판단 → 기존 SNG TR 유지
                     TR_base = self.sng_TR
             else:
-                if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.2) and not self.sng:
+                # SNG 진입 조건 완화: v_rel 임계값 낮춤
+                if (self.car_data.v_ego >= self.sng_speed or (v_rel is not None and v_rel > self.sng_vrel_exit)) and not self.sng:
                     TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
                 else:
                     self.sng = True
                     x = [self.sng_speed * 0.7, self.sng_speed]
                     y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
                     TR_base = interp(self.car_data.v_ego, x, y)
-                    if v_rel > 0.2:
-                        reduction_ratio = interp(min(v_rel, 1.5), [0.2, 1.5], [1.0, 0.7])
+                    # 진입 직후 미세 출발 신호가 있으면 즉시 감속 제거 방향으로 TR 낮춤
+                    if v_rel is not None and v_rel > self.sng_vrel_exit:
+                        reduction_ratio = interp(min(v_rel, 1.5), [self.sng_vrel_exit, 1.5], [1.0, 0.7])
                         TR_base *= reduction_ratio
                         self.sng = False
+                        self._sng_go_until = sec_since_boot() + self.sng_go_relax_time
 
             # 최종 보정
             TR_base *= v_rel_dist_factor
             TR_base *= a_lead_dist_factor
 
+            # SNG 출발 직후 짧게 TR 하한 유지(과도한 늘어짐 방지), 이후 자동 해제
+            now = sec_since_boot()
+            if self._sng_go_until > 0.0:
+                if now <= self._sng_go_until:
+                    TR_base = max(TR_base, self.sng_go_TR_min)
+                else:
+                    self._sng_go_until = 0.0
+
             # 엔진브레이크 보정 반영
             TR_base = self.engine_brake_mod(TR_base)
 
-            # 안전한 반환값(최소 TR 적용, 기본 타입 보장)
+            # 안전한 반환값(최소 TR 적용)
             TR_out = self._as_float(TR_base, DEFAULT_TR)
             TR_out = max(TR_out, float(self.min_TR))
-            # 필요 시 상한도 두고 싶으면 주석 해제
-            # TR_out = min(TR_out, 3.0)
             return TR_out
 
         elif df_profile == self.df_profiles.stock:
@@ -428,93 +443,73 @@ class DynamicFollow:
                          self._norm(self.lead_data.a_lead, 'a_lead'),
                          self._norm(self.lead_data.x_lead, 'x_lead')])
 
-    """def engine_brake_mod(self, TR_base):
-        # 기본적으로 엔진브레이크 비활성화
-        self.engine_brake_active = False
-
-        # 앞차가 존재하고 차량이 움직일 때만 고려
-        if self.car_data.v_ego > 0 and self.lead_data.status:
-            # 안전하게 x_lead 확보 (미존재 시 큰 값)
-            x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
-            v_rel = self.lead_data.v_lead - self.car_data.v_ego  # 앞차속도 - 내속도
-
-            # 엔진브레이크 적용 범위: 앞차가 느리고(즉 v_rel < 0) 거리가 15m 이상 80m 이하일 때
-            if v_rel < 0 and 15.0 <= x_lead <= 80.0:
-                self.engine_brake_active = True
-
-                # 상대속도 기반 축소 비율 (절대값 사용)
-                reduction_ratio = interp(abs(v_rel), [0.0, 5.0, 15.0], [0.0, 0.25, 0.5])
-
-                # 가까울수록(15m) 엔진브레이크를 더 강하게 -> 거리 보정계수
-                distance_factor = interp(x_lead, [15.0, 80.0], [1.3, 1.0])
-
-                final_ratio = min(reduction_ratio * distance_factor, 1.0)
-
-                # TR_base 보정: (기존 코드 의도에 맞춰) 비율만큼 곱해 감소시킴
-                TR_base *= (1.0 - final_ratio)
-            else:
-                self.engine_brake_active = False
-
-        return TR_base"""
-
-    """def engine_brake_mod(self, TR_base):
-        # 기본값: 이전 상태 유지 (바로 꺼지지 않게)
-        active = False
-
-        if self.car_data.v_ego > 0 and (self.lead_data.status or self.lead_data.x_lead is not None):
-            x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 200.0
-            v_rel = self.lead_data.v_lead - self.car_data.v_ego
-
-            # 엔진브레이크 적용 범위 (거리 10~120m, 내 차가 더 빠를 때)
-            if v_rel < 0 and 12.0 <= x_lead <= 120.0:
-                active = True
-
-                reduction_ratio = interp(abs(v_rel), [0.0, 5.0, 15.0],
-                                         [0.0, 0.25, 0.5])
-                distance_factor = interp(x_lead, [10.0, 120.0], [1.3, 1.0])
-                final_ratio = min(reduction_ratio * distance_factor, 1.0)
-
-                TR_base *= (1.0 - final_ratio)
-
-        self.engine_brake_active = active
-        return TR_base"""
-
+    # ---------------------------
+    # 엔진브레이크 강화 (TR 보정)
+    # ---------------------------
     def engine_brake_mod(self, TR_base):
+        """
+        앞차 거리와 속도차 기반 엔진 브레이크 적용.
+        - 0~40 km/h: 저속 부드러운 엔진 브레이크
+        - 40 km/h 이상: 기존 속도/거리 기반 엔진 브레이크
+        - 앞차 신호 끊겨도 일정 시간 유지(hold)
+        참고: 본 함수는 TR을 감소시키는 방향으로 보정하여, 페달 사용 시 감속 체감을 강화합니다.
+        """
         active = False
         v_kph = self.car_data.v_ego * 3.6
+        dt = 0.05  # 호출 주기(초), 실제 주기에 맞게 조정
 
-        # 최소 안전거리 (속도 기반)
-        min_safe_dist = interp(v_kph, [0., 20., 60., 100.],
-                               [8.0, 12.0, 30.0, 60.0])
+        # 최소/최대 안전거리
+        min_safe_dist = interp(v_kph, [0., 20., 60., 100.], [8.0, 12.0, 30.0, 60.0])
+        max_dist = interp(v_kph, [0., 40., 100.], [50.0, 80.0, 120.0])
 
-        # 앞차 감지 신뢰도 개선
+        # 앞차 신뢰도
         self.lead_stable_counter = getattr(self, "lead_stable_counter", 0)
         if self.lead_data.status:
-            self.lead_stable_counter = min(self.lead_stable_counter + 1, 5)
+            self.lead_stable_counter = min(self.lead_stable_counter + 1, 10)
         else:
-            self.lead_stable_counter = max(self.lead_stable_counter - 1, -5)
-        lead_confident = self.lead_stable_counter > -3
+            self.lead_stable_counter = max(self.lead_stable_counter - 1, -10)
 
-        # 거리값 필터링
+        # 앞차 Hold Timer
+        self.lead_hold_timer = getattr(self, "lead_hold_timer", 0.0)
+        hold_time = 1.0  # 초 단위 유지 시간
+        if self.lead_data.status:
+            self.lead_hold_timer = hold_time
+        elif self.lead_hold_timer > 0:
+            self.lead_hold_timer -= dt
+
+        # 최종 앞차 신뢰 판단
+        lead_confident = (self.lead_stable_counter > -5) or (self.lead_hold_timer > 0)
+
+        # 거리 필터
         self.filtered_x_lead = getattr(self, "filtered_x_lead", self.lead_data.x_lead or 200.0)
         if self.lead_data.x_lead is not None:
             alpha = 0.3
             self.filtered_x_lead = alpha * self.lead_data.x_lead + (1 - alpha) * self.filtered_x_lead
-
         x_lead = self.filtered_x_lead
+
+        # 상대 속도
         v_rel = self.lead_data.v_lead - self.car_data.v_ego if self.lead_data.v_lead is not None else -1.0
 
-        # 조건: 앞차 신뢰도 확보 + 내가 더 빠를 때 + 거리 조건 충족
-        if self.car_data.v_ego > 0 and lead_confident and v_rel < 0 and min_safe_dist <= x_lead <= 120.0:
+        # 엔진 브레이크 조건
+        if self.car_data.v_ego > 0 and lead_confident and v_rel < -0.5 and min_safe_dist <= x_lead <= max_dist:
             active = True
+            v_rel_abs = abs(v_rel)
 
-            # 🚨 엔진브레이크 강도 강화 (최대 100%)
-            reduction_ratio = interp(abs(v_rel), [0.0, 5.0, 15.0],
-                                     [0.0, 0.5, 1.0])
-            # 가까울수록 강하게 (최대 1.5배)
-            distance_factor = interp(x_lead, [min_safe_dist, 120.0], [1.5, 1.0])
+            # 속도 구간별 최대 감속 적용 비율
+            if v_kph <= 40:
+                max_ratio = 0.2  # 저속 부드러운 감속
+            elif v_kph <= 80:
+                max_ratio = interp(v_kph, [40., 80.], [0.2, 0.5])
+            else:
+                max_ratio = 0.6  # 고속 제한
 
-            final_ratio = min(reduction_ratio * distance_factor, 1.0)
+            # 감속 비율 계산 (상대속도 기반)
+            reduction_ratio = interp(v_rel_abs, [0.0, 5.0, 15.0], [0.0, max_ratio * 0.6, max_ratio])
+
+            # 거리 보정 (가까우면 조금 더 강하게)
+            distance_factor = interp(x_lead, [min_safe_dist, max_dist], [1.2, 1.0])
+
+            final_ratio = min(reduction_ratio * distance_factor, max_ratio)
             TR_base *= (1.0 - final_ratio)
         else:
             active = False
@@ -522,15 +517,9 @@ class DynamicFollow:
         self.engine_brake_active = active
         return TR_base
 
-    def _get_live_params(self):
-        g = Params().get("globalDfMod", encoding="utf8")
-        self.global_df_mod = float(g) if g is not None else 1.0
-        self.global_df_mod = clip(self.global_df_mod, 0.85, 2.5)
-
-        m = Params().get("minTR", encoding="utf8")
-        self.min_TR = float(m) if m is not None else DEFAULT_TR
-        self.min_TR = clip(self.min_TR, 0.85, 2.7)
-
+    # ---------------------------
+    # Live 파라미터
+    # ---------------------------
     def _get_live_params(self):
         g = Params().get("globalDfMod", encoding="utf8")
         try:
@@ -545,4 +534,3 @@ class DynamicFollow:
         except (ValueError, TypeError):
             self.min_TR = DEFAULT_TR
         self.min_TR = clip(self.min_TR, 0.85, 2.7)
-
