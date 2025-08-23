@@ -15,27 +15,34 @@ from common.filter_simple import FirstOrderFilter
 from selfdrive.swaglog import cloudlog
 from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 
+# ------------------------------
+# 상수 정의 (차량별 최적화 버전)
+# ------------------------------
 HISTORY = 5  # secs
 POINTS_PER_BUCKET = 1500
-MIN_POINTS_TOTAL = 2000
-MIN_POINTS_TOTAL_QLOG = 600
+MIN_BUCKET_POINTS = np.array([50, 150, 300, 400, 400, 300, 150, 50])
+MIN_POINTS_TOTAL = 1500
+MIN_POINTS_TOTAL_QLOG = 400
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
-MIN_VEL = 3.3
+MIN_VEL = 2.78   # 10 km/h
 FRICTION_FACTOR = 1.5
 FACTOR_SANITY = 0.3
 FRICTION_SANITY = 0.5
-STEER_MIN_THRESHOLD = 0.02
+STEER_MIN_THRESHOLD = 0.005
 MIN_FILTER_DECAY = 50
 MAX_FILTER_DECAY = 250
 LAT_ACC_THRESHOLD = 3.0
-STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0), (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
-MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
+STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0),
+                       (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # secs
 VERSION = 1
 CACHE_TTL_SEC = 30*24*3600  # 30일
 
+# ------------------------------
+# 헬퍼 함수
+# ------------------------------
 def slope2rot(slope):
     sin = np.sqrt(slope**2 / (slope**2 + 1))
     cos = np.sqrt(1 / (slope**2 + 1))
@@ -46,9 +53,8 @@ def make_restore_hash(CP, version):
               f"{CP.lateralTuning.torque.friction}_{CP.lateralTuning.torque.latAccelFactor}_{version}"
     return hashlib.sha256(key_str.encode()).hexdigest()
 
-
 # ------------------------------
-# NPQueue / PointBuckets 클래스 (기존 코드 그대로)
+# NPQueue / PointBuckets 클래스
 # ------------------------------
 class NPQueue:
     def __init__(self, maxlen, rowsize):
@@ -102,9 +108,8 @@ class PointBuckets:
         for x, y in points:
             self.add_point(x, y)
 
-
 # ------------------------------
-# TorqueEstimator 클래스 (핵심 변경)
+# TorqueEstimator 클래스
 # ------------------------------
 class TorqueEstimator:
     def __init__(self, CP, decimated=False):
@@ -129,13 +134,11 @@ class TorqueEstimator:
             self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.3
 
         self.reset()
-
         self.version = VERSION
         self.params = Params()
         self.restore_hash = make_restore_hash(CP, self.version)
         self.load_cached_params(CP)
 
-        # 초기 필터 세팅
         initial_params = {
             'latAccelFactor': self.offline_latAccelFactor,
             'latAccelOffset': 0.0,
@@ -161,19 +164,12 @@ class TorqueEstimator:
             car_cache = self.params.get("LiveTorqueCarParams")
             if torque_cache is None or car_cache is None:
                 return
-
             cache_ltp = log.Event.from_bytes(torque_cache).liveTorqueParameters
-            cache_CP = car.CarParams.from_bytes(car_cache)
-
             cache_hash = getattr(cache_ltp, "restore_hash", None)
             cache_time = getattr(cache_ltp, "timestamp", 0)
-            if cache_hash != self.restore_hash:
-                cloudlog.info("Torque cache hash mismatch -> invalidating")
+            if cache_hash != self.restore_hash or (time.time() - cache_time) > CACHE_TTL_SEC:
+                cloudlog.info("Torque cache invalidated")
                 return
-            if (time.time() - cache_time) > CACHE_TTL_SEC:
-                cloudlog.info("Torque cache expired -> invalidating")
-                return
-
             if cache_ltp.liveValid:
                 self.filtered_params['latAccelFactor'].x = cache_ltp.latAccelFactorFiltered
                 self.filtered_params['latAccelOffset'].x = cache_ltp.latAccelOffsetFiltered
@@ -189,20 +185,81 @@ class TorqueEstimator:
             except Exception:
                 cloudlog.exception("Error removing invalid torque cache")
 
-    # 기존 estimate_params, update_params, handle_log, get_msg 함수 등은 그대로 유지
-    # get_msg()에서 restore_hash와 timestamp 저장 추가
+    # ------------------------------
+    # SVD / 포인트 수집 / handle_log
+    # ------------------------------
+    def estimate_params(self):
+        points = self.filtered_points.get_points(self.fit_points)
+        if len(points) < 2:
+            return self.offline_latAccelFactor, 0.0, self.offline_friction
+        try:
+            _, _, v = np.linalg.svd(points, full_matrices=False)
+            slope, offset = -v.T[0:2, 2] / v.T[2, 2]
+            _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
+            friction_coeff = np.std(spread) * FRICTION_FACTOR
+        except np.linalg.LinAlgError:
+            slope, offset, friction_coeff = self.offline_latAccelFactor, 0.0, self.offline_friction
+        return slope, offset, friction_coeff
+
+    def update_params(self, params):
+        self.decay = min(self.decay + DT_MDL, MAX_FILTER_DECAY)
+        for param, value in params.items():
+            self.filtered_params[param].update(value)
+            self.filtered_params[param].update_alpha(self.decay)
+
+    def is_sane(self, latAccelFactor, latAccelOffset, friction):
+        return (self.offline_friction*(1-FRICTION_SANITY) <= friction <= self.offline_friction*(1+FRICTION_SANITY) and
+                self.offline_latAccelFactor*(1-FACTOR_SANITY) <= latAccelFactor <= self.offline_latAccelFactor*(1+FACTOR_SANITY))
+
+    def handle_log(self, t, which, msg):
+        if which == "carControl":
+            self.raw_points["carControl_t"].append(t + self.lag)
+            self.raw_points["steer_torque"].append(-msg.actuatorsOutput.steer)
+        elif which == "carState":
+            self.raw_points["carState_t"].append(t + self.lag)
+            self.raw_points["vego"].append(msg.vEgo)
+            self.raw_points["steer_override"].append(msg.steeringPressed)
+        elif which == "liveLocationKalman":
+            if len(self.raw_points['steer_torque']) < self.hist_len:
+                return
+            yaw_rate = msg.angularVelocityCalibrated.value[2]
+            roll = msg.orientationNED.value[0]
+            vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
+            steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
+            lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+            steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+                                       self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
+            if (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+                self.filtered_points.add_point(float(steer), float(lateral_acc))
+            elif abs(steer) <= STEER_MIN_THRESHOLD and vego > MIN_VEL:
+                self.filtered_points.add_point(0.0, lateral_acc*0.5)
+
+    # ------------------------------
+    # get_msg
+    # ------------------------------
     def get_msg(self, valid=True, with_points=False):
         msg = messaging.new_message('liveTorqueParameters')
         liveTorqueParameters = msg.liveTorqueParameters
         liveTorqueParameters.version = VERSION
-        # 기존 값 세팅...
+        lat, offset, fric = self.estimate_params()
+        liveTorqueParameters.latAccelFactorRaw = float(lat)
+        liveTorqueParameters.latAccelOffsetRaw = float(offset)
+        liveTorqueParameters.frictionCoefficientRaw = float(fric)
+        liveTorqueParameters.latAccelFactorFiltered = float(self.filtered_params['latAccelFactor'].x)
+        liveTorqueParameters.latAccelOffsetFiltered = float(self.filtered_params['latAccelOffset'].x)
+        liveTorqueParameters.frictionCoefficientFiltered = float(self.filtered_params['frictionCoefficient'].x)
+        liveTorqueParameters.totalBucketPoints = len(self.filtered_points)
+        liveTorqueParameters.bucketPoints = self.filtered_points.show_bucket_status()
+        liveTorqueParameters.decay = self.decay
+        liveTorqueParameters.maxResets = self.resets
         liveTorqueParameters.restore_hash = self.restore_hash
         liveTorqueParameters.timestamp = time.time()
+        if with_points:
+            liveTorqueParameters.points = self.filtered_points.get_points()[:, [0, 2]].tolist()
         return msg
 
-
 # ------------------------------
-# main() 함수
+# main
 # ------------------------------
 def main(sm=None, pm=None):
     config_realtime_process(2, Priority.CTRL_LOW)
@@ -210,14 +267,13 @@ def main(sm=None, pm=None):
         sm = messaging.SubMaster(['carControl', 'carState', 'liveLocationKalman'], poll=['liveLocationKalman'])
     if pm is None:
         pm = messaging.PubMaster(['liveTorqueParameters'])
-
     params = Params()
     CP = car.CarParams.from_bytes(params.get("CarParams", block=True))
     estimator = TorqueEstimator(CP)
 
     def cache_params(sig, frame):
         signal.signal(sig, signal.SIG_DFL)
-        cloudlog.warning("caching torque params")
+        cloudlog.warning("Caching torque params")
         params.put("LiveTorqueCarParams", CP.as_builder().to_bytes())
         msg = estimator.get_msg(with_points=True)
         params.put("LiveTorqueParameters", msg.to_bytes())
@@ -232,10 +288,8 @@ def main(sm=None, pm=None):
             if sm.updated[which]:
                 t = sm.logMonoTime[which] * 1e-9
                 estimator.handle_log(t, which, sm[which])
-
         if sm.frame % 5 == 0:
             pm.send('liveTorqueParameters', estimator.get_msg(valid=sm.all_checks()))
-
 
 if __name__ == "__main__":
     main()
