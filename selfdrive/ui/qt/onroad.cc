@@ -806,7 +806,6 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.setOpacity(1.0);*/
 
   // 2. long control state
-  //x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
   x = radius / 2 + (bdr_s * 2) + (radius + 50);
   int longControlState = (int)controls_state.getLongControlState();
   const char* long_state[] = {"off", "pid", "stopping", "starting"};
@@ -825,16 +824,16 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.setOpacity(1.0);
 
 
-  // 3. Engine brake
+  // 3. Curved brake
   x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
-  bool engineBrake_bool = controls_state.getEngineBrake();
+  bool curveBrake_bool = controls_state.getCurveBrake();
   p.setPen(Qt::NoPen);
   p.setBrush(blackColor(200));
   p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
 
   textColor = QColor(255, 255, 255, 200);
 
-  if(engineBrake_bool == true) {
+  if(curveBrake_bool == true) {
     str = "ON";
     textColor = QColor(120, 255, 120, 200);
   }
@@ -851,42 +850,8 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.setOpacity(1.0);
 
 
-
-  // 4. brake
+  // 4. PEDAL
   x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 3);
-  bool brake_valid = car_state.getBrakePressed();
-  img_alpha = brake_valid ? 1.0f : 0.15f;
-  bg_alpha = brake_valid ? 0.3f : 0.1f;
-  drawIcon(p, x, y2, ic_brake, QColor(0, 0, 0, (255 * bg_alpha)), img_alpha);
-  p.setOpacity(1.0);
-
-  // 5. ACC on/off
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
-  bool acc_bool = car_state.getAdaptiveCruise();
-  p.setPen(Qt::NoPen);
-  p.setBrush(blackColor(200));
-  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
-
-  textColor = QColor(255, 255, 255, 200);
-
-  if(acc_bool == true) {
-    str = "ON";
-    textColor = QColor(120, 255, 120, 200);
-  }
-  else {
-    str = "OFF";
-    textColor = QColor(254, 32, 32, 200);
-  }
-
-  configFont(p, "Open Sans", 38, "Bold");
-  drawText(p, x, y2-20, "ACC", 200);
-
-  configFont(p, "Open Sans", textSize, "Bold");
-  drawTextWithColor(p, x, y2+50, str, textColor);
-  p.setOpacity(1.0);
-
-  // 5. PEDAL
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
   float accel = car_control.getActuators().getAccel();
 
   p.setPen(Qt::NoPen);
@@ -914,6 +879,41 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   configFont(p, "Open Sans", textSize, "Bold");
   drawTextWithColor(p, x, y2+50, str, textColor);
   p.setOpacity(1.0);
+
+
+  // 5. ACC on/off
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
+  bool acc_bool = car_state.getAdaptiveCruise();
+  p.setPen(Qt::NoPen);
+  p.setBrush(blackColor(200));
+  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
+
+  textColor = QColor(255, 255, 255, 200);
+
+  if(acc_bool == true) {
+    str = "ON";
+    textColor = QColor(120, 255, 120, 200);
+  }
+  else {
+    str = "OFF";
+    textColor = QColor(254, 32, 32, 200);
+  }
+
+  configFont(p, "Open Sans", 38, "Bold");
+  drawText(p, x, y2-20, "ACC", 200);
+
+  configFont(p, "Open Sans", textSize, "Bold");
+  drawTextWithColor(p, x, y2+50, str, textColor);
+  p.setOpacity(1.0);
+
+  // 6. brake
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
+  bool brake_valid = car_state.getBrakePressed();
+  img_alpha = brake_valid ? 1.0f : 0.15f;
+  bg_alpha = brake_valid ? 0.3f : 0.1f;
+  drawIcon(p, x, y2, ic_brake, QColor(0, 0, 0, (255 * bg_alpha)), img_alpha);
+  p.setOpacity(1.0);
+
 
 
 }
