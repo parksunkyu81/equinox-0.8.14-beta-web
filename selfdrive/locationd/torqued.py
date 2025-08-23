@@ -130,7 +130,7 @@ class TorqueEstimator:
     if CP.lateralTuning.which() == 'torque':
       self.offline_friction = CP.lateralTuning.torque.friction
       # 기본 latAccelFactor 20% 강화, 조향 응답 속도 강화(1.3~1.5)
-      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.4
+      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.3
 
     self.reset()
 

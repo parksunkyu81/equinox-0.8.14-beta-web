@@ -322,7 +322,7 @@ class Controls:
 
         return 0
 
-    def cal_curve_speed(self, sm, v_ego, frame):
+    """def cal_curve_speed(self, sm, v_ego, frame):
 
         lateralPlan = sm['lateralPlan']
         if len(lateralPlan.curvatures) == CONTROL_N:
@@ -339,8 +339,32 @@ class Controls:
             if np.isnan(self.curve_speed_ms):
                 self.curve_speed_ms = 255.
         else:
-            self.curve_speed_ms = 255.
+            self.curve_speed_ms = 255."""
 
+    def cal_curve_speed(self, sm, v_ego, frame):
+
+        lateralPlan = sm['lateralPlan']
+        if len(lateralPlan.curvatures) == CONTROL_N:
+            curv = lateralPlan.curvatures[-1]
+
+            # 기존 최대 횡가속 a_y_max
+            a_y_max = 2.975 - v_ego * 0.0375  # ~1.85 @ 75mph, ~2.6 @ 25mph
+            v_curvature = sqrt(a_y_max / max(abs(curv), 1e-4))
+
+            # 민감도를 전반적으로 높이기 위해 계수 낮춤 (0.85 → 0.7)
+            factor = 0.7
+            model_speed = v_curvature * 0.7 * factor
+
+            # 현재 속도보다 여유 있게 감속 개입 (3 m/s 여유)
+            if model_speed < (v_ego - 3.0):
+                self.curve_speed_ms = float(max(model_speed, MIN_CURVE_SPEED))
+            else:
+                self.curve_speed_ms = 255.
+
+            if np.isnan(self.curve_speed_ms):
+                self.curve_speed_ms = 255.
+        else:
+            self.curve_speed_ms = 255.
 
     # [크루즈 MAX 속도 설정] #
     def cal_max_speed(self, frame: int, vEgo, sm, CS):
@@ -357,6 +381,9 @@ class Controls:
         # print("max_speed_log : ", max_speed_log)
 
         curv_limit = 0
+        #min_curve_speed = 0.
+        #if float((CS.vEgo * 3.6) > 10.):
+        #    min_curve_speed = float((CS.vEgo * 3.6) - 10.)  # km 변환
         self.cal_curve_speed(sm, vEgo, frame)
         if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
             max_speed_clu = min(self.v_cruise_kph * CV.KPH_TO_MS, self.curve_speed_ms) * self.speed_conv_to_clu
