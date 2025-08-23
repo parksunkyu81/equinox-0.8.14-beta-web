@@ -349,19 +349,19 @@ class DynamicFollow:
             if self.sng:
                 # 앞차가 충분히 멀리 있을 때만 Fast-Go
                 lead_go = (
-                        (x_lead is not None and x_lead > 3.0) or  # 거리 최소 3m
-                        (v_rel is not None and v_rel > 0.2) or  # 속도차 최소 0.2 m/s
-                        (self.lead_data.a_lead is not None and self.lead_data.a_lead > 0.2) or
-                        (self.lead_data.v_lead is not None and self.lead_data.v_lead > 0.5)
+                        (x_lead is not None and x_lead > 2.0) or  # 거리 최소 2m
+                        (v_rel is not None and v_rel > 0.05) or  # 속도차 최소 0.05 m/s (거의 즉시 반응)
+                        (self.lead_data.a_lead is not None and self.lead_data.a_lead > 0.1) or
+                        (self.lead_data.v_lead is not None and self.lead_data.v_lead > 0.2)
                 )
 
                 if lead_go:
-                    # 출발 즉시 TR 낮춤, 단 저속에서는 과도하게 줄이지 않음
+                    # 출발 즉시 TR 낮춤 (빠릿한 반응)
                     TR_base = max(self.min_TR, self.sng_go_TR_min * 1.05)
                     self.sng = False
-                    self._sng_go_until = sec_since_boot() + self.sng_go_relax_time
+                    # 출발 후 TR 하한 유지시간: 0.5초 (즉시 가속 반영)
+                    self._sng_go_until = sec_since_boot() + 0.5
                 else:
-                    # 여전히 정지로 판단 → 기존 SNG TR 유지
                     TR_base = self.sng_TR
             else:
                 # SNG 진입 조건 완화: v_rel 임계값 낮춤
@@ -446,14 +446,14 @@ class DynamicFollow:
     # ---------------------------
     # 엔진브레이크 강화 (TR 보정)
     # ---------------------------
-    def engine_brake_mod(self, TR_base):
-        """
+    """def engine_brake_mod(self, TR_base):
+
         앞차 거리와 속도차 기반 엔진 브레이크 적용.
         - 0~40 km/h: 저속 부드러운 엔진 브레이크
         - 40 km/h 이상: 기존 속도/거리 기반 엔진 브레이크
         - 앞차 신호 끊겨도 일정 시간 유지(hold)
         참고: 본 함수는 TR을 감소시키는 방향으로 보정하여, 페달 사용 시 감속 체감을 강화합니다.
-        """
+
         active = False
         v_kph = self.car_data.v_ego * 3.6
         dt = 0.05  # 호출 주기(초), 실제 주기에 맞게 조정
@@ -509,6 +509,85 @@ class DynamicFollow:
             # 거리 보정 (가까우면 조금 더 강하게)
             distance_factor = interp(x_lead, [min_safe_dist, max_dist], [1.2, 1.0])
 
+            final_ratio = min(reduction_ratio * distance_factor, max_ratio)
+            TR_base *= (1.0 - final_ratio)
+        else:
+            active = False
+
+        self.engine_brake_active = active
+        return TR_base"""
+
+    def engine_brake_mod(self, TR_base):
+        """
+        앞차 거리와 속도차 기반 엔진 브레이크 적용.
+        - 0~40 km/h: 저속 부드러운 엔진 브레이크 (단, 40m 이내 접근 시 강하게)
+        - 40 km/h 이상: 기존 속도/거리 기반 엔진 브레이크
+        - 앞차 신호 끊겨도 일정 시간 유지(hold)
+        참고: 본 함수는 TR을 감소시키는 방향으로 보정하여, 페달 사용 시 감속 체감을 강화합니다.
+        """
+
+        active = False
+        v_kph = self.car_data.v_ego * 3.6
+        dt = 0.05  # 호출 주기(초)
+
+        # 최소/최대 안전거리 (저속에서는 짧게, 고속에서는 길게)
+        min_safe_dist = interp(v_kph, [0., 20., 60., 100.], [8.0, 12.0, 30.0, 60.0])
+        max_dist = interp(v_kph, [0., 40., 100.], [60.0, 100.0, 150.0])
+
+        # 앞차 신뢰도
+        self.lead_stable_counter = getattr(self, "lead_stable_counter", 0)
+        if self.lead_data.status:
+            self.lead_stable_counter = min(self.lead_stable_counter + 1, 10)
+        else:
+            self.lead_stable_counter = max(self.lead_stable_counter - 1, -10)
+
+        # 앞차 Hold Timer
+        self.lead_hold_timer = getattr(self, "lead_hold_timer", 0.0)
+        hold_time = 1.0  # 초 단위 유지 시간
+        if self.lead_data.status:
+            self.lead_hold_timer = hold_time
+        elif self.lead_hold_timer > 0:
+            self.lead_hold_timer -= dt
+
+        # 최종 앞차 신뢰 판단
+        lead_confident = (self.lead_stable_counter > -5) or (self.lead_hold_timer > 0)
+
+        # 거리 필터링 (노이즈 방지)
+        self.filtered_x_lead = getattr(self, "filtered_x_lead", self.lead_data.x_lead or 200.0)
+        if self.lead_data.x_lead is not None:
+            alpha = 0.3
+            self.filtered_x_lead = alpha * self.lead_data.x_lead + (1 - alpha) * self.filtered_x_lead
+        x_lead = self.filtered_x_lead
+
+        # 상대 속도
+        v_rel = self.lead_data.v_lead - self.car_data.v_ego if self.lead_data.v_lead is not None else -1.0
+
+        # --------------------------
+        # 엔진 브레이크 적용 조건
+        # --------------------------
+        if self.car_data.v_ego > 0 and lead_confident and v_rel < -0.5 and min_safe_dist <= x_lead <= max_dist:
+            active = True
+            v_rel_abs = abs(v_rel)
+
+            # 속도 구간별 최대 감속 비율
+            if v_kph <= 40:
+                max_ratio = 0.35  # 시내에서 조금 더 강하게
+            elif v_kph <= 80:
+                max_ratio = interp(v_kph, [40., 80.], [0.35, 0.5])
+            else:
+                max_ratio = 0.6  # 고속 제한
+
+            # --------------------------
+            # 거리 기반 보정 (시내 핵심 부분)
+            #   - 40m 이하: 가장 강한 감속
+            #   - 80m 이상: 감속 거의 없음
+            # --------------------------
+            distance_factor = interp(x_lead, [40.0, 80.0], [1.2, 0.0])
+
+            # 속도차 기반 감속
+            reduction_ratio = interp(v_rel_abs, [0.0, 5.0, 15.0], [0.0, max_ratio * 0.6, max_ratio])
+
+            # 최종 비율
             final_ratio = min(reduction_ratio * distance_factor, max_ratio)
             TR_base *= (1.0 - final_ratio)
         else:
