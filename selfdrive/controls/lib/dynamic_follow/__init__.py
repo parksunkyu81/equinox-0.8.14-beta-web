@@ -685,16 +685,22 @@ class DynamicFollow:
             # --------------------------
             # 거리 기반 보정 (시내 핵심 부분)
             #   - 40m 이하: 가장 강한 감속
-            #   - 80m 이상: 감속 거의 없음
+            #   - 80m: 중간 감속
+            #   - 120m 이상: 감속 거의 없음
             # --------------------------
-            distance_factor = interp(x_lead, [40.0, 80.0], [1.2, 0.0])
+            distance_factor = interp(x_lead,
+                                     [40.0, 80.0, 120.0],  # 거리 구간
+                                     [1.2, 0.6, 0.4])  # 보정값 (강 → 중간 → 약)
 
             # 속도차 기반 감속
-            reduction_ratio = interp(v_rel_abs, [0.0, 5.0, 15.0], [0.0, max_ratio * 0.6, max_ratio])
+            reduction_ratio = interp(v_rel_abs,
+                                     [0.0, 5.0, 15.0],
+                                     [0.0, max_ratio * 0.6, max_ratio])
 
             # 최종 비율
             final_ratio = min(reduction_ratio * distance_factor, max_ratio)
             TR_base *= (1.0 - final_ratio)
+
         else:
             active = False
 
