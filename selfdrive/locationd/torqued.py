@@ -123,14 +123,14 @@ class TorqueEstimator:
       self.min_points_total = MIN_POINTS_TOTAL
       self.fit_points = FIT_POINTS_TOTAL
 
-    self.offline_friction = 0.175
-    self.offline_latAccelFactor = 2.4
+    self.offline_friction = 0.0
+    self.offline_latAccelFactor = 0.0
     self.resets = 0.0
 
     if CP.lateralTuning.which() == 'torque':
       self.offline_friction = CP.lateralTuning.torque.friction
       # 기본 latAccelFactor 20% 강화
-      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
+      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.2
 
     self.reset()
 
@@ -217,16 +217,16 @@ class TorqueEstimator:
   """
   def is_sane(self, latAccelFactor, latAccelOffset, friction):
     if any([val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, friction]]):
-      #print("is_sane not in value ========================")
+      print("is_sane not in value ========================")
       return False
-    """else:
+    else:
       print("self.min_friction ========================", self.min_friction)
       print("friction ========================", friction)
       print("self.max_friction ========================", self.max_friction)
 
       print("self.min_lataccel_factor ========================", self.min_lataccel_factor)
       print("latAccelFactor ========================", latAccelFactor)
-      print("self.max_lataccel_factor ========================", self.max_lataccel_factor)"""
+      print("self.max_lataccel_factor ========================", self.max_lataccel_factor)
     return (self.max_friction >= friction >= self.min_friction) and\
       (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
@@ -254,7 +254,7 @@ class TorqueEstimator:
         active = False
         if (current_lkas_enable and abs(vego * 3.6) >= 10):
           active = True
-        #print("torque active ===========", active)
+        print("torque active ===========", active)
         #if active and (not any(steer_override)) and (vego > MIN_VEL) and \
         if (not any(steer_override)) and (vego > MIN_VEL) and \
                 (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
