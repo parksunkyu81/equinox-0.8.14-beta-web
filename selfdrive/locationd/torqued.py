@@ -16,7 +16,7 @@ from selfdrive.swaglog import cloudlog
 from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 
 # ------------------------------
-# 상수 정의 (차량별 최적화 버전)
+# 상수 정의
 # ------------------------------
 HISTORY = 5  # secs
 POINTS_PER_BUCKET = 1500
@@ -25,7 +25,7 @@ MIN_POINTS_TOTAL = 1500
 MIN_POINTS_TOTAL_QLOG = 400
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
-MIN_VEL = 2.78   # 10 km/h
+MIN_VEL = 2.78
 FRICTION_FACTOR = 1.5
 FACTOR_SANITY = 0.3
 FRICTION_SANITY = 0.5
@@ -37,7 +37,7 @@ STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0),
                        (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # secs
-VERSION = 1
+VERSION = 2  # 캐시 구조 변경 시 1씩 증가
 CACHE_TTL_SEC = 30*24*3600  # 30일
 
 # ------------------------------
@@ -54,7 +54,7 @@ def make_restore_hash(CP, version):
     return hashlib.sha256(key_str.encode()).hexdigest()
 
 # ------------------------------
-# NPQueue / PointBuckets 클래스
+# NPQueue / PointBuckets
 # ------------------------------
 class NPQueue:
     def __init__(self, maxlen, rowsize):
@@ -98,24 +98,21 @@ class PointBuckets:
                 self.buckets[(bound_min, bound_max)].append([x, 1.0, y])
                 break
     def get_points(self, num_points=None):
-        points = np.vstack([x.arr for x in self.buckets.values()])
-        if num_points is None:
+        points = np.vstack([x.arr for x in self.buckets.values()]) if len(self.buckets) > 0 else np.empty((0,3))
+        if num_points is None or len(points)==0:
             return points
-        if len(points) == 0:
-            return np.empty((0,3))
         return points[np.random.choice(np.arange(len(points)), min(len(points), num_points), replace=False)]
     def load_points(self, points):
         for x, y in points:
             self.add_point(x, y)
 
 # ------------------------------
-# TorqueEstimator 클래스
+# TorqueEstimator
 # ------------------------------
 class TorqueEstimator:
     def __init__(self, CP, decimated=False):
         self.hist_len = int(HISTORY / DT_MDL)
         self.lag = CP.steerActuatorDelay + 0.2
-
         if decimated:
             self.min_bucket_points = MIN_BUCKET_POINTS / 10
             self.min_points_total = MIN_POINTS_TOTAL_QLOG
@@ -124,11 +121,9 @@ class TorqueEstimator:
             self.min_bucket_points = MIN_BUCKET_POINTS
             self.min_points_total = MIN_POINTS_TOTAL
             self.fit_points = FIT_POINTS_TOTAL
-
         self.offline_latAccelFactor = 2.5
         self.offline_friction = 0.15
         self.resets = 0.0
-
         if CP.lateralTuning.which() == 'torque':
             self.offline_friction = CP.lateralTuning.torque.friction
             self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.3
@@ -165,8 +160,8 @@ class TorqueEstimator:
             if torque_cache is None or car_cache is None:
                 return
             cache_ltp = log.Event.from_bytes(torque_cache).liveTorqueParameters
-            cache_hash = getattr(cache_ltp, "restore_hash", None)
             cache_time = getattr(cache_ltp, "timestamp", 0)
+            cache_hash = getattr(cache_ltp, "restore_hash", "")
             if cache_hash != self.restore_hash or (time.time() - cache_time) > CACHE_TTL_SEC:
                 cloudlog.info("Torque cache invalidated")
                 return
@@ -174,8 +169,8 @@ class TorqueEstimator:
                 self.filtered_params['latAccelFactor'].x = cache_ltp.latAccelFactorFiltered
                 self.filtered_params['latAccelOffset'].x = cache_ltp.latAccelOffsetFiltered
                 self.filtered_params['frictionCoefficient'].x = cache_ltp.frictionCoefficientFiltered
-                self.filtered_points.load_points(cache_ltp.points)
-                self.decay = cache_ltp.decay
+                self.filtered_points.load_points(getattr(cache_ltp, "points", []))
+                self.decay = getattr(cache_ltp, "decay", MIN_FILTER_DECAY)
                 cloudlog.info("Restored torque params from cache")
         except Exception:
             cloudlog.exception("Failed to restore cached torque params")
@@ -185,9 +180,6 @@ class TorqueEstimator:
             except Exception:
                 cloudlog.exception("Error removing invalid torque cache")
 
-    # ------------------------------
-    # SVD / 포인트 수집 / handle_log
-    # ------------------------------
     def estimate_params(self):
         points = self.filtered_points.get_points(self.fit_points)
         if len(points) < 2:
@@ -234,9 +226,6 @@ class TorqueEstimator:
             elif abs(steer) <= STEER_MIN_THRESHOLD and vego > MIN_VEL:
                 self.filtered_points.add_point(0.0, lateral_acc*0.5)
 
-    # ------------------------------
-    # get_msg
-    # ------------------------------
     def get_msg(self, valid=True, with_points=False):
         msg = messaging.new_message('liveTorqueParameters')
         liveTorqueParameters = msg.liveTorqueParameters
@@ -254,6 +243,7 @@ class TorqueEstimator:
         liveTorqueParameters.maxResets = self.resets
         liveTorqueParameters.restore_hash = self.restore_hash
         liveTorqueParameters.timestamp = time.time()
+        liveTorqueParameters.liveValid = valid
         if with_points:
             liveTorqueParameters.points = self.filtered_points.get_points()[:, [0, 2]].tolist()
         return msg
