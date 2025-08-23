@@ -202,15 +202,26 @@ class TorqueEstimator:
 
     def estimate_params(self):
         points = self.filtered_points.get_points(self.fit_points)
-        if len(points) < 2:
+
+        # 최소 데이터 체크
+        if len(points) < 2 or points.shape[1] < 3:
             return self.offline_latAccelFactor, 0.0, self.offline_friction
+
         try:
+            # SVD 수행
             _, _, v = np.linalg.svd(points, full_matrices=False)
-            slope, offset = -v.T[0:2, 2] / v.T[2, 2]
-            _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
-            friction_coeff = np.std(spread) * FRICTION_FACTOR
+
+            # v.T shape 체크 후 안전하게 slope/offset 계산
+            if v.T.shape[1] >= 3 and v.T.shape[0] >= 3:
+                slope, offset = -v.T[0:2, 2] / v.T[2, 2]
+                _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
+                friction_coeff = np.std(spread) * FRICTION_FACTOR
+            else:
+                slope, offset, friction_coeff = self.offline_latAccelFactor, 0.0, self.offline_friction
+
         except np.linalg.LinAlgError:
             slope, offset, friction_coeff = self.offline_latAccelFactor, 0.0, self.offline_friction
+
         return slope, offset, friction_coeff
 
     def update_params(self, params):
