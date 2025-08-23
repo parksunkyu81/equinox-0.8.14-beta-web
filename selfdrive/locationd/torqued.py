@@ -123,10 +123,8 @@ class TorqueEstimator:
       self.min_points_total = MIN_POINTS_TOTAL
       self.fit_points = FIT_POINTS_TOTAL
 
-
-    # ✅ 이쿼녹스 기본값 반영
-    self.offline_latAccelFactor = 2.5
-    self.offline_friction = 0.15
+    self.offline_friction = 0.0
+    self.offline_latAccelFactor = 0.0
     self.resets = 0.0
 
     if CP.lateralTuning.which() == 'torque':
