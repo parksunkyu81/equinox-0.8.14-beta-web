@@ -1728,6 +1728,7 @@ struct LiveTorqueParameters {
   version @11 :Int32;
   useParams @12 :Bool;
   bucketPoints @13 :Text;
+  restore_hash @14 :Text;
 }
 
 struct LiveMapDataDEPRECATED {
