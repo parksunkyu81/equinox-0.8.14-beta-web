@@ -109,6 +109,49 @@ class PointBuckets:
 # TorqueEstimator
 # ------------------------------
 class TorqueEstimator:
+    """def __init__(self, CP, decimated=False):
+        self.hist_len = int(HISTORY / DT_MDL)
+        self.lag = CP.steerActuatorDelay + 0.2
+
+        # restore_hash 먼저 생성
+        try:
+            self.restore_hash = make_restore_hash(CP, self.version)
+        except Exception:
+            cloudlog.exception("Failed to make restore_hash, using default")
+            self.restore_hash = "none"
+
+
+        if decimated:
+            self.min_bucket_points = MIN_BUCKET_POINTS / 10
+            self.min_points_total = MIN_POINTS_TOTAL_QLOG
+            self.fit_points = FIT_POINTS_TOTAL_QLOG
+        else:
+            self.min_bucket_points = MIN_BUCKET_POINTS
+            self.min_points_total = MIN_POINTS_TOTAL
+            self.fit_points = FIT_POINTS_TOTAL
+        self.offline_latAccelFactor = 2.5
+        self.offline_friction = 0.15
+        self.resets = 0.0
+        if CP.lateralTuning.which() == 'torque':
+            self.offline_friction = CP.lateralTuning.torque.friction
+            self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.3
+
+        self.reset()
+        self.version = VERSION
+        self.params = Params()
+        self.restore_hash = make_restore_hash(CP, self.version)
+        self.load_cached_params(CP)
+
+        initial_params = {
+            'latAccelFactor': self.offline_latAccelFactor,
+            'latAccelOffset': 0.0,
+            'frictionCoefficient': self.offline_friction,
+            'points': []
+        }
+        self.filtered_params = {}
+        for param in initial_params:
+            self.filtered_params[param] = FirstOrderFilter(initial_params[param], self.decay, DT_MDL)"""
+
     def __init__(self, CP, decimated=False):
         self.hist_len = int(HISTORY / DT_MDL)
         self.lag = CP.steerActuatorDelay + 0.2
@@ -189,6 +232,7 @@ class TorqueEstimator:
                 cloudlog.info("Torque cache missing liveTorqueParameters")
                 return
 
+            # 필드명 일치 (restoreHash)
             cache_hash = getattr(cache_ltp, "restoreHash", None)
             if not cache_hash:
                 cloudlog.info("Torque cache missing restoreHash, invalidating cache")
@@ -200,6 +244,7 @@ class TorqueEstimator:
                 return
 
             if getattr(cache_ltp, "liveValid", False):
+                # 필터가 이미 생성된 상태에서 값 로드
                 self.filtered_params['latAccelFactor'].x = getattr(
                     cache_ltp, "latAccelFactorFiltered", self.offline_latAccelFactor
                 )
@@ -223,18 +268,26 @@ class TorqueEstimator:
 
     def estimate_params(self):
         points = self.filtered_points.get_points(self.fit_points)
+
+        # 최소 데이터 체크
         if len(points) < 2 or points.shape[1] < 3:
             return self.offline_latAccelFactor, 0.0, self.offline_friction
+
         try:
+            # SVD 수행
             _, _, v = np.linalg.svd(points, full_matrices=False)
+
+            # v.T shape 체크 후 안전하게 slope/offset 계산
             if v.T.shape[1] >= 3 and v.T.shape[0] >= 3:
                 slope, offset = -v.T[0:2, 2] / v.T[2, 2]
                 _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
                 friction_coeff = np.std(spread) * FRICTION_FACTOR
             else:
                 slope, offset, friction_coeff = self.offline_latAccelFactor, 0.0, self.offline_friction
+
         except np.linalg.LinAlgError:
             slope, offset, friction_coeff = self.offline_latAccelFactor, 0.0, self.offline_friction
+
         return slope, offset, friction_coeff
 
     def update_params(self, params):
@@ -307,7 +360,7 @@ def main(sm=None, pm=None):
 
     def cache_params(sig, frame):
         signal.signal(sig, signal.SIG_DFL)
-        cloudlog.warning("Caching torque params (signal)")
+        cloudlog.warning("Caching torque params")
         params.put("LiveTorqueCarParams", CP.as_builder().to_bytes())
         msg = estimator.get_msg(with_points=True)
         params.put("LiveTorqueParameters", msg.to_bytes())
@@ -316,27 +369,14 @@ def main(sm=None, pm=None):
     if "REPLAY" not in os.environ:
         signal.signal(signal.SIGINT, cache_params)
 
-    # ----- 주기 저장용 -----
-    last_save_t = time.monotonic()
-
     while True:
         sm.update()
         for which in sm.updated.keys():
             if sm.updated[which]:
                 t = sm.logMonoTime[which] * 1e-9
                 estimator.handle_log(t, which, sm[which])
-
         if sm.frame % 5 == 0:
-            msg = estimator.get_msg(valid=sm.all_checks())
-            pm.send('liveTorqueParameters', msg)
-
-            # ----- 추가: 1분마다 Params 저장 -----
-            now = time.monotonic()
-            if now - last_save_t > 60:
-                params.put("LiveTorqueCarParams", CP.as_builder().to_bytes())
-                params.put("LiveTorqueParameters", msg.to_bytes())
-                last_save_t = now
-                cloudlog.info("Torque params cached (periodic 60s)")
+            pm.send('liveTorqueParameters', estimator.get_msg(valid=sm.all_checks()))
 
 if __name__ == "__main__":
     main()
