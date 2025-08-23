@@ -37,7 +37,7 @@ STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0),
                        (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2
-VERSION = 2
+VERSION = 3
 CACHE_TTL_SEC = 30*24*3600
 
 # ------------------------------
@@ -181,13 +181,13 @@ class TorqueEstimator:
         # ------------------------
         # 기본 오프라인 튜닝값
         # ------------------------
-        self.offline_latAccelFactor = 2.5
-        self.offline_friction = 0.15
+        self.offline_latAccelFactor = 2.4
+        self.offline_friction = 0.175
         self.resets = 0.0
 
         if CP.lateralTuning.which() == 'torque':
             self.offline_friction = CP.lateralTuning.torque.friction
-            self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.3
+            self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
 
         # ------------------------
         # 초기화 / 캐시 로드
