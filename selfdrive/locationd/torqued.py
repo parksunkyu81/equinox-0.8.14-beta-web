@@ -18,7 +18,7 @@ from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 # ------------------------------
 # 상수 정의
 # ------------------------------
-HISTORY = 5
+HISTORY = 5  # secs
 POINTS_PER_BUCKET = 1500
 MIN_BUCKET_POINTS = np.array([50, 150, 300, 400, 400, 300, 150, 50])
 MIN_POINTS_TOTAL = 1500
@@ -36,9 +36,9 @@ LAT_ACC_THRESHOLD = 3.0
 STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0),
                        (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
 MAX_INVALID_THRESHOLD = 10
-MIN_ENGAGE_BUFFER = 2
-VERSION = 2
-CACHE_TTL_SEC = 30*24*3600
+MIN_ENGAGE_BUFFER = 2  # secs
+VERSION = 2  # 캐시 구조 변경 시 1씩 증가
+CACHE_TTL_SEC = 30*24*3600  # 30일
 
 # ------------------------------
 # 헬퍼 함수
@@ -75,6 +75,7 @@ class PointBuckets:
         self.buckets = {bounds: NPQueue(maxlen=POINTS_PER_BUCKET, rowsize=3) for bounds in x_bounds}
         self.buckets_min_points = {bounds: min_point for bounds, min_point in zip(x_bounds, min_points)}
         self.min_points_total = min_points_total
+
     def bucket_lengths(self):
         return [len(v) for v in self.buckets.values()]
     def __len__(self):
@@ -158,27 +159,30 @@ class TorqueEstimator:
             car_cache = self.params.get("LiveTorqueCarParams")
             if torque_cache is None or car_cache is None:
                 return
+
             cache_event = log.Event.from_bytes(torque_cache)
             cache_ltp = getattr(cache_event, "liveTorqueParameters", None)
             if cache_ltp is None:
                 cloudlog.info("Torque cache missing liveTorqueParameters")
                 return
 
-            # restore_hash 안전 체크
+            # restore_hash 존재 여부 안전 체크
             cache_hash = getattr(cache_ltp, "restore_hash", None)
-            if not cache_hash:
+            cache_time = getattr(cache_ltp, "timestamp", 0)
+            if cache_hash is None:
                 cloudlog.info("Torque cache missing restore_hash, invalidating cache")
                 return
 
-            cache_time = getattr(cache_ltp, "timestamp", 0)
             if cache_hash != self.restore_hash or (time.time() - cache_time) > CACHE_TTL_SEC:
                 cloudlog.info("Torque cache hash mismatch or expired, invalidating cache")
                 return
 
             if getattr(cache_ltp, "liveValid", False):
-                self.filtered_params['latAccelFactor'].x = getattr(cache_ltp, "latAccelFactorFiltered", self.offline_latAccelFactor)
+                self.filtered_params['latAccelFactor'].x = getattr(cache_ltp, "latAccelFactorFiltered",
+                                                                   self.offline_latAccelFactor)
                 self.filtered_params['latAccelOffset'].x = getattr(cache_ltp, "latAccelOffsetFiltered", 0.0)
-                self.filtered_params['frictionCoefficient'].x = getattr(cache_ltp, "frictionCoefficientFiltered", self.offline_friction)
+                self.filtered_params['frictionCoefficient'].x = getattr(cache_ltp, "frictionCoefficientFiltered",
+                                                                        self.offline_friction)
                 points = getattr(cache_ltp, "points", [])
                 self.filtered_points.load_points(points)
                 self.decay = getattr(cache_ltp, "decay", MIN_FILTER_DECAY)
