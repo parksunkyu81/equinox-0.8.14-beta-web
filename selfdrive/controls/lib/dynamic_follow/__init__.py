@@ -347,17 +347,17 @@ class DynamicFollow:
                 self.sng = False
 
             if self.sng:
-                # --- Fast-Go 조건: 미세한 출발 신호도 즉시 인지 ---
+                # 앞차가 충분히 멀리 있을 때만 Fast-Go
                 lead_go = (
-                    (x_lead is not None and x_lead > self.sng_xlead_exit) or
-                    (v_rel is not None and v_rel > self.sng_vrel_exit) or
-                    (self.lead_data.a_lead is not None and self.lead_data.a_lead > self.sng_alead_exit) or
-                    (self.lead_data.v_lead is not None and self.lead_data.v_lead > self.sng_vlead_exit)
+                        (x_lead is not None and x_lead > 3.0) or  # 거리 최소 3m
+                        (v_rel is not None and v_rel > 0.2) or  # 속도차 최소 0.2 m/s
+                        (self.lead_data.a_lead is not None and self.lead_data.a_lead > 0.2) or
+                        (self.lead_data.v_lead is not None and self.lead_data.v_lead > 0.5)
                 )
 
                 if lead_go:
-                    # 출발 즉시: TR을 낮춰 붙고, 짧은 시간 유지
-                    TR_base = max(self.min_TR, self.sng_go_TR_min)
+                    # 출발 즉시 TR 낮춤, 단 저속에서는 과도하게 줄이지 않음
+                    TR_base = max(self.min_TR, self.sng_go_TR_min * 1.05)
                     self.sng = False
                     self._sng_go_until = sec_since_boot() + self.sng_go_relax_time
                 else:
