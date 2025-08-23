@@ -109,7 +109,7 @@ class PointBuckets:
 # TorqueEstimator
 # ------------------------------
 class TorqueEstimator:
-    """def __init__(self, CP, decimated=False):
+    def __init__(self, CP, decimated=False):
         self.hist_len = int(HISTORY / DT_MDL)
         self.lag = CP.steerActuatorDelay + 0.2
 
@@ -150,66 +150,7 @@ class TorqueEstimator:
         }
         self.filtered_params = {}
         for param in initial_params:
-            self.filtered_params[param] = FirstOrderFilter(initial_params[param], self.decay, DT_MDL)"""
-
-    class TorqueEstimator:
-        def __init__(self, CP, decimated=False):
-            self.hist_len = int(HISTORY / DT_MDL)
-            self.lag = CP.steerActuatorDelay + 0.2
-
-            # ------------------------
-            # 버전/해시 먼저 세팅
-            # ------------------------
-            self.version = VERSION
-            try:
-                self.restore_hash = make_restore_hash(CP, self.version)
-            except Exception:
-                cloudlog.exception("Failed to make restore_hash, using default")
-                self.restore_hash = "none"
-
-            # ------------------------
-            # 버킷/포인트 관련 세팅
-            # ------------------------
-            if decimated:
-                self.min_bucket_points = MIN_BUCKET_POINTS / 10
-                self.min_points_total = MIN_POINTS_TOTAL_QLOG
-                self.fit_points = FIT_POINTS_TOTAL_QLOG
-            else:
-                self.min_bucket_points = MIN_BUCKET_POINTS
-                self.min_points_total = MIN_POINTS_TOTAL
-                self.fit_points = FIT_POINTS_TOTAL
-
-            # ------------------------
-            # 기본 오프라인 튜닝값
-            # ------------------------
-            self.offline_latAccelFactor = 2.5
-            self.offline_friction = 0.15
-            self.resets = 0.0
-
-            if CP.lateralTuning.which() == 'torque':
-                self.offline_friction = CP.lateralTuning.torque.friction
-                self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.3
-
-            # ------------------------
-            # 초기화 / 캐시 로드
-            # ------------------------
-            self.reset()
-            self.params = Params()
-            self.load_cached_params(CP)
-
-            # ------------------------
-            # 필터 초기화
-            # ------------------------
-            initial_params = {
-                'latAccelFactor': self.offline_latAccelFactor,
-                'latAccelOffset': 0.0,
-                'frictionCoefficient': self.offline_friction,
-                'points': []
-            }
-            self.filtered_params = {
-                param: FirstOrderFilter(initial_params[param], self.decay, DT_MDL)
-                for param in initial_params
-            }
+            self.filtered_params[param] = FirstOrderFilter(initial_params[param], self.decay, DT_MDL)
 
     def reset(self):
         self.resets += 1.0
@@ -226,17 +167,16 @@ class TorqueEstimator:
             car_cache = self.params.get("LiveTorqueCarParams")
             if torque_cache is None or car_cache is None:
                 return
-
             cache_event = log.Event.from_bytes(torque_cache)
             cache_ltp = getattr(cache_event, "liveTorqueParameters", None)
             if cache_ltp is None:
                 cloudlog.info("Torque cache missing liveTorqueParameters")
                 return
 
-            # 필드명 일치 (restoreHash)
-            cache_hash = getattr(cache_ltp, "restoreHash", None)
+            # restore_hash 안전 체크
+            cache_hash = getattr(cache_ltp, "restore_hash", None)
             if not cache_hash:
-                cloudlog.info("Torque cache missing restoreHash, invalidating cache")
+                cloudlog.info("Torque cache missing restore_hash, invalidating cache")
                 return
 
             cache_time = getattr(cache_ltp, "timestamp", 0)
@@ -245,16 +185,9 @@ class TorqueEstimator:
                 return
 
             if getattr(cache_ltp, "liveValid", False):
-                # 필터가 이미 생성된 상태에서 값 로드
-                self.filtered_params['latAccelFactor'].x = getattr(
-                    cache_ltp, "latAccelFactorFiltered", self.offline_latAccelFactor
-                )
-                self.filtered_params['latAccelOffset'].x = getattr(
-                    cache_ltp, "latAccelOffsetFiltered", 0.0
-                )
-                self.filtered_params['frictionCoefficient'].x = getattr(
-                    cache_ltp, "frictionCoefficientFiltered", self.offline_friction
-                )
+                self.filtered_params['latAccelFactor'].x = getattr(cache_ltp, "latAccelFactorFiltered", self.offline_latAccelFactor)
+                self.filtered_params['latAccelOffset'].x = getattr(cache_ltp, "latAccelOffsetFiltered", 0.0)
+                self.filtered_params['frictionCoefficient'].x = getattr(cache_ltp, "frictionCoefficientFiltered", self.offline_friction)
                 points = getattr(cache_ltp, "points", [])
                 self.filtered_points.load_points(points)
                 self.decay = getattr(cache_ltp, "decay", MIN_FILTER_DECAY)
