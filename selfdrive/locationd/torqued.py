@@ -152,64 +152,63 @@ class TorqueEstimator:
         for param in initial_params:
             self.filtered_params[param] = FirstOrderFilter(initial_params[param], self.decay, DT_MDL)"""
 
-    class TorqueEstimator:
-        def __init__(self, CP, decimated=False):
-            self.hist_len = int(HISTORY / DT_MDL)
-            self.lag = CP.steerActuatorDelay + 0.2
+    def __init__(self, CP, decimated=False):
+        self.hist_len = int(HISTORY / DT_MDL)
+        self.lag = CP.steerActuatorDelay + 0.2
 
-            # ------------------------
-            # 버전/해시 먼저 세팅
-            # ------------------------
-            self.version = VERSION
-            try:
-                self.restore_hash = make_restore_hash(CP, self.version)
-            except Exception:
-                cloudlog.exception("Failed to make restore_hash, using default")
-                self.restore_hash = "none"
+        # ------------------------
+        # 버전/해시 먼저 세팅
+        # ------------------------
+        self.version = VERSION
+        try:
+            self.restore_hash = make_restore_hash(CP, self.version)
+        except Exception:
+            cloudlog.exception("Failed to make restore_hash, using default")
+            self.restore_hash = "none"
 
-            # ------------------------
-            # 버킷/포인트 관련 세팅
-            # ------------------------
-            if decimated:
-                self.min_bucket_points = MIN_BUCKET_POINTS / 10
-                self.min_points_total = MIN_POINTS_TOTAL_QLOG
-                self.fit_points = FIT_POINTS_TOTAL_QLOG
-            else:
-                self.min_bucket_points = MIN_BUCKET_POINTS
-                self.min_points_total = MIN_POINTS_TOTAL
-                self.fit_points = FIT_POINTS_TOTAL
+        # ------------------------
+        # 버킷/포인트 관련 세팅
+        # ------------------------
+        if decimated:
+            self.min_bucket_points = MIN_BUCKET_POINTS / 10
+            self.min_points_total = MIN_POINTS_TOTAL_QLOG
+            self.fit_points = FIT_POINTS_TOTAL_QLOG
+        else:
+            self.min_bucket_points = MIN_BUCKET_POINTS
+            self.min_points_total = MIN_POINTS_TOTAL
+            self.fit_points = FIT_POINTS_TOTAL
 
-            # ------------------------
-            # 기본 오프라인 튜닝값
-            # ------------------------
-            self.offline_latAccelFactor = 2.5
-            self.offline_friction = 0.15
-            self.resets = 0.0
+        # ------------------------
+        # 기본 오프라인 튜닝값
+        # ------------------------
+        self.offline_latAccelFactor = 2.5
+        self.offline_friction = 0.15
+        self.resets = 0.0
 
-            if CP.lateralTuning.which() == 'torque':
-                self.offline_friction = CP.lateralTuning.torque.friction
-                self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.3
+        if CP.lateralTuning.which() == 'torque':
+            self.offline_friction = CP.lateralTuning.torque.friction
+            self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.3
 
-            # ------------------------
-            # 초기화 / 캐시 로드
-            # ------------------------
-            self.reset()
-            self.params = Params()
-            self.load_cached_params(CP)
+        # ------------------------
+        # 초기화 / 캐시 로드
+        # ------------------------
+        self.reset()
+        self.params = Params()
+        self.load_cached_params(CP)
 
-            # ------------------------
-            # 필터 초기화
-            # ------------------------
-            initial_params = {
-                'latAccelFactor': self.offline_latAccelFactor,
-                'latAccelOffset': 0.0,
-                'frictionCoefficient': self.offline_friction,
-                'points': []
-            }
-            self.filtered_params = {
-                param: FirstOrderFilter(initial_params[param], self.decay, DT_MDL)
-                for param in initial_params
-            }
+        # ------------------------
+        # 필터 초기화
+        # ------------------------
+        initial_params = {
+            'latAccelFactor': self.offline_latAccelFactor,
+            'latAccelOffset': 0.0,
+            'frictionCoefficient': self.offline_friction,
+            'points': []
+        }
+        self.filtered_params = {
+            param: FirstOrderFilter(initial_params[param], self.decay, DT_MDL)
+            for param in initial_params
+        }
 
     def reset(self):
         self.resets += 1.0
