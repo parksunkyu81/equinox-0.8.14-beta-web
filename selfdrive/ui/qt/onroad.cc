@@ -533,7 +533,7 @@ void NvgWindow::drawHud(QPainter &p) {
         liveValidStr = "OFF";
   }
 
-  infoText.sprintf("LiveValid:%s (AccelFactor:%.2f / Friction:%.2f / BucketPoint:%.0f) SR(%.2f) SAD(%.2f)",
+  infoText.sprintf("LiveValid:%s (AccelFactor:%.4f / Friction:%.4f / BucketPoint:%.0f) SR(%.2f) SAD(%.2f)",
                      qPrintable(liveValidStr), // QString → const char*
                      controls_state.getLatAccelFactor(),
                      controls_state.getFriction(),
@@ -556,7 +556,7 @@ void NvgWindow::drawHud(QPainter &p) {
 
 
   // info
-  configFont(p, "Open Sans", 44, "Regular");
+  configFont(p, "Open Sans", 43, "Regular");
   p.setPen(QColor(0, 255, 0, 255));
   p.drawText(rect().left() + 20, rect().height() - 15, infoText);
 
@@ -629,7 +629,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     }
     str.sprintf("%.1f", vision_dist);
   } else {
-    str = "──";
+    str = "SO FAR";
   }
 
   configFont(p, "Open Sans", 38, "Bold");
@@ -639,44 +639,42 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   drawTextWithColor(p, x, y1+50, str, textColor);
   p.setOpacity(1.0);
 
-  // 3. torque degree
+  // 3. torque accel factor
   float accel_factor = controls_state.getLatAccelFactor();
-  float friction = controls_state.getFriction();
-
   x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
   p.setPen(Qt::NoPen);
   p.setBrush(blackColor(200));
   p.drawEllipse(x - radius / 2, y1 - radius / 2, radius, radius);
   textColor = QColor(255, 127, 0, 200);
 
-  textSize = 48.f;
+  str.sprintf("%.4f", accel_factor);
 
-  str.sprintf("af:%.2f", accel_factor);
-  str2.sprintf("fri:%.2f", friction);
+  configFont(p, "Open Sans", 38, "Bold");
+  drawText(p, x, y1-20, "AccelFactor", 200);
 
-  textColor = QColor(255, 127, 0, 200);
-  //configFont(p, "Open Sans", 40, "Bold");
+  configFont(p, "Open Sans", 38, "Bold");
   drawTextWithColor(p, x, y1+50, str, textColor);
-
-  drawText(p, x, y1-20, str, 200);
-
-  configFont(p, "Open Sans", 40, "Bold");
-  drawTextWithColor(p, x, y1+50, str2, textColor);
   p.setOpacity(1.0);
 
+  // 4. torque friction
+  float friction = controls_state.getFriction();
 
-  // 4.auto hold
-  int autohold = car_state.getAutoHold();
-  if(autohold >= 0) {
-    x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 3);
-    img_alpha = autohold > 0 ? 1.0f : 0.15f;
-    bg_alpha = autohold > 0 ? 0.3f : 0.1f;
-    drawIcon(p, x, y1, autohold > 1 ? ic_autohold_warning : ic_autohold_active,
-            QColor(0, 0, 0, (255 * bg_alpha)), img_alpha);
-    p.setOpacity(1.0);
-  }
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 3);
+  p.setPen(Qt::NoPen);
+  p.setBrush(blackColor(200));
+  p.drawEllipse(x - radius / 2, y1 - radius / 2, radius, radius);
+  textColor = QColor(255, 127, 0, 200);
 
-  // 5. LKAS
+  str.sprintf("%.4f", friction);
+
+  configFont(p, "Open Sans", 38, "Bold");
+  drawText(p, x, y1-20, "Friction", 200);
+
+  configFont(p, "Open Sans", 38, "Bold");
+  drawTextWithColor(p, x, y1+50, str, textColor);
+  p.setOpacity(1.0);
+
+  // 4. LKAS
   x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 4);
   bool lkas_bool = car_state.getLkasEnable();
 
@@ -707,6 +705,17 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   configFont(p, "Open Sans", textSize, "Bold");
   drawTextWithColor(p, x, y1+50, str, textColor);
   p.setOpacity(1.0);
+
+  // 5.auto hold
+  int autohold = car_state.getAutoHold();
+  if(autohold >= 0) {
+    x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 5);
+    img_alpha = autohold > 0 ? 1.0f : 0.15f;
+    bg_alpha = autohold > 0 ? 0.3f : 0.1f;
+    drawIcon(p, x, y1, autohold > 1 ? ic_autohold_warning : ic_autohold_active,
+            QColor(0, 0, 0, (255 * bg_alpha)), img_alpha);
+    p.setOpacity(1.0);
+  }
 
   // ================================================================================================================ //
   x = 140;
@@ -856,7 +865,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     textColor = QColor(120, 255, 120, 200);
   }
   else if(accel == 0.0) {
-    str = "──";
+    str = "MANUAL";
     textColor = QColor(255, 185, 15, 200);
   }
   else {

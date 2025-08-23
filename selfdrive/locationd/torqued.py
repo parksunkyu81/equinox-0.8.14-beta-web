@@ -15,19 +15,19 @@ from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 
 HISTORY = 5  # secs
 POINTS_PER_BUCKET = 1500
-MIN_POINTS_TOTAL = 2000   # 적은 데이터만으로 튜닝 값이 적용 → 출발 직후부터 더 민첩.
+MIN_POINTS_TOTAL = 4000
 MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
 MIN_VEL = 3.3  # m/s -> 15-->54km
 MIN_VEL = 15  # m/s -> 15-->54km
 FRICTION_FACTOR = 1.5  # ~85% of data coverage
-FACTOR_SANITY = 0.3  # 0.3, latAccelFactor 허용 범위 60% 확대, 안전 계수(sanity factor) → 값이 낮을수록 안전하게, 급격한 토크를 억제)
+FACTOR_SANITY = 0.6  # 0.3, latAccelFactor 허용 범위 60% 확대
 FRICTION_SANITY = 0.5
 STEER_MIN_THRESHOLD = 0.02
 MIN_FILTER_DECAY = 50
 MAX_FILTER_DECAY = 250
-LAT_ACC_THRESHOLD = 3.0     # 횡가속 한계 완화 → 더 많은 학습 허용 (DEF:1)
+LAT_ACC_THRESHOLD = 2.0     # 횡가속 한계 완화 → 더 많은 학습 허용 (DEF:1)
 STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0), (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
 MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
 MAX_RESETS = 5.0
@@ -123,14 +123,14 @@ class TorqueEstimator:
       self.min_points_total = MIN_POINTS_TOTAL
       self.fit_points = FIT_POINTS_TOTAL
 
-    self.offline_friction = 0.0
-    self.offline_latAccelFactor = 0.0
+    self.offline_friction = 0.175
+    self.offline_latAccelFactor = 2.4
     self.resets = 0.0
 
     if CP.lateralTuning.which() == 'torque':
       self.offline_friction = CP.lateralTuning.torque.friction
-      # 기본 latAccelFactor 20% 강화, 조향 응답 속도 강화(1.3~1.5)
-      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.3
+      # 기본 latAccelFactor 20% 강화
+      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
 
     self.reset()
 
@@ -217,11 +217,20 @@ class TorqueEstimator:
   """
   def is_sane(self, latAccelFactor, latAccelOffset, friction):
     if any([val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, friction]]):
+      #print("is_sane not in value ========================")
       return False
+    """else:
+      print("self.min_friction ========================", self.min_friction)
+      print("friction ========================", friction)
+      print("self.max_friction ========================", self.max_friction)
+
+      print("self.min_lataccel_factor ========================", self.min_lataccel_factor)
+      print("latAccelFactor ========================", latAccelFactor)
+      print("self.max_lataccel_factor ========================", self.max_lataccel_factor)"""
     return (self.max_friction >= friction >= self.min_friction) and\
       (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
-  """def handle_log(self, t, which, msg):
+  def handle_log(self, t, which, msg):
     if which == "carControl":
       self.raw_points["carControl_t"].append(t + self.lag)
       self.raw_points["steer_torque"].append(-msg.actuatorsOutput.steer)
@@ -245,62 +254,11 @@ class TorqueEstimator:
         active = False
         if (current_lkas_enable and abs(vego * 3.6) >= 10):
           active = True
-        print("torque active ===========", active)
+        #print("torque active ===========", active)
         #if active and (not any(steer_override)) and (vego > MIN_VEL) and \
         if (not any(steer_override)) and (vego > MIN_VEL) and \
                 (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-          self.filtered_points.add_point(float(steer), float(lateral_acc))"""
-
-  """
-  
-  [장거리 고속도로 문제]
-
-  - 고속도로 직선 주행에서는 steer 토크와 lateral acceleration이 거의 0
-  - handle_log 조건 때문에 포인트가 거의 쌓이지 않음
-  - 버킷이 거의 비어 있음
-  - SVD 계산 시 slope/offset이 제대로 잡히지 않음
-  
-  - fallback 값 또는 초기 필터 값으로 latAccelFactor=1.0, friction=1.0 반환
-  → 결과적으로 장거리 직선 주행에서는 항상 1.0만 나오는 것이 정상 동작처럼 보임.
-  
-  """
-  def handle_log(self, t, which, msg):
-    if which == "carControl":
-        self.raw_points["carControl_t"].append(t + self.lag)
-        self.raw_points["steer_torque"].append(-msg.actuatorsOutput.steer)
-        self.raw_points["active"].append(msg.latActive)
-    elif which == "carState":
-        self.raw_points["carState_t"].append(t + self.lag)
-        self.raw_points["vego"].append(msg.vEgo)
-        self.raw_points["steer_override"].append(msg.steeringPressed)
-    elif which == "liveLocationKalman":
-        if len(self.raw_points['steer_torque']) == self.hist_len:
-            yaw_rate = msg.angularVelocityCalibrated.value[2]
-            roll = msg.orientationNED.value[0]
-            current_lkas_enable = len(self.raw_points.get("lkas_enable", [])) > 0 and self.raw_points["lkas_enable"][-1]
-
-            steer_override = np.interp(
-                np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-                self.raw_points['carState_t'],
-                self.raw_points['steer_override']
-            ).astype(bool)
-
-            vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
-            steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
-            lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
-
-            # 개선: 저속 10km/h 이상에서도 포인트 추가
-            min_steer = 0.005  # 직선 주행에도 포인트
-            min_vel = 2.78     # 10 km/h ≈ 2.78 m/s
-            max_latacc = LAT_ACC_THRESHOLD + 1.0
-
-            if (not any(steer_override)) and (vego > min_vel) and (abs(steer) > min_steer) and (abs(lateral_acc) <= max_latacc):
-                self.filtered_points.add_point(float(steer), float(lateral_acc))
-
-            # fallback: steer 거의 0인 경우에도 일정 비율 포인트 추가
-            if (abs(steer) <= min_steer) and (vego > min_vel):
-                self.filtered_points.add_point(float(0.0), float(lateral_acc) * 0.5)
-
+          self.filtered_points.add_point(float(steer), float(lateral_acc))
 
   def get_msg(self, valid=True, with_points=False):
     msg = messaging.new_message('liveTorqueParameters')

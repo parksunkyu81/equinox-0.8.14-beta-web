@@ -1,4 +1,4 @@
- #!/usr/bin/env python3
+#!/usr/bin/env python3
 import os
 import math
 import numpy as np
@@ -33,10 +33,10 @@ from selfdrive.manager.process_config import managed_processes
 
 from selfdrive.ntune import ntune_common_get, ntune_common_enabled, ntune_scc_get, ntune_torque_get
 from selfdrive.road_speed_limiter import road_speed_limiter_get_max_speed, road_speed_limiter_get_active, \
-  get_road_speed_limiter
+    get_road_speed_limiter
 from selfdrive.controls.lib.drive_helpers import V_CRUISE_MAX, V_CRUISE_MIN, CONTROL_N
 from selfdrive.car.gm.values import SLOW_ON_CURVES, MIN_CURVE_SPEED
-#from decimal import Decimal
+# from decimal import Decimal
 from selfdrive.controls.lib.dynamic_follow.df_manager import dfManager
 
 MIN_SET_SPEED_KPH = V_CRUISE_MIN
@@ -99,7 +99,8 @@ class Controls:
             self.sm = messaging.SubMaster(
                 ['deviceState', 'pandaStates', 'peripheralState', 'modelV2', 'liveCalibration',
                  'driverMonitoringState', 'longitudinalPlan', 'lateralPlan', 'liveLocationKalman', 'dynamicFollowData',
-                 'managerState', 'liveParameters', 'radarState', 'liveTorqueParameters'] + self.camera_packets + joystick_packet,
+                 'managerState', 'liveParameters', 'radarState',
+                 'liveTorqueParameters'] + self.camera_packets + joystick_packet,
                 ignore_alive=ignore, ignore_avg_freq=['radarState', 'longitudinalPlan'])
 
         self.df_manager = dfManager()
@@ -121,9 +122,8 @@ class Controls:
         else:
             self.CI, self.CP = CI, CI.CP
 
-
         # read params
-        #self.is_live_torque = params.get_bool('IsLiveTorque')
+        # self.is_live_torque = params.get_bool('IsLiveTorque')
         self.is_live_torque = True
         self.is_metric = params.get_bool("IsMetric")
         self.is_ldw_enabled = params.get_bool("IsLdwEnabled")
@@ -164,7 +164,6 @@ class Controls:
             self.LaC = LatControlLQR(self.CP, self.CI)
         elif self.CP.lateralTuning.which() == 'torque':
             self.LaC = LatControlTorque(self.CP, self.CI)
-
 
         self.initialized = False
         self.state = State.disabled
@@ -265,10 +264,10 @@ class Controls:
             self.startup_event = None
 
         # NDA
-        #if self.slowing_down_sound_alert:
+        # if self.slowing_down_sound_alert:
         #    self.slowing_down_sound_alert = False
         #    self.events.add(EventName.slowingDownSpeedSound, static=True)
-        #elif self.slowing_down_alert:
+        # elif self.slowing_down_alert:
         #    self.events.add(EventName.slowingDownSpeed, static=True)
 
         # controlsd is driven by can recv, expected at 100Hz
@@ -388,15 +387,17 @@ class Controls:
         # print("max_speed_log : ", max_speed_log)
 
         curv_limit = 0
-        #min_curve_speed = 0.
-        #if float((CS.vEgo * 3.6) > 10.):
+        # min_curve_speed = 0.
+        # if float((CS.vEgo * 3.6) > 10.):
         #    min_curve_speed = float((CS.vEgo * 3.6) - 10.)  # km 변환
         self.cal_curve_speed(sm, vEgo, frame)
         if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
             max_speed_clu = min(self.v_cruise_kph * CV.KPH_TO_MS, self.curve_speed_ms) * self.speed_conv_to_clu
             curv_limit = int(max_speed_clu)
+            self.curve_brake_active = True
         else:
             max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
+            self.curve_brake_active = False
 
         if road_speed_limiter.roadLimitSpeed is not None:
             camSpeedFactor = clip(road_speed_limiter.roadLimitSpeed.camSpeedFactor, 1.0, 1.1)
@@ -407,7 +408,7 @@ class Controls:
 
         max_speed_log = ""
 
-        if apply_limit_speed >= self.kph_to_clu(V_CRUISE_MIN):       # 크루즈 최저 속도보다 큰 경우 설정
+        if apply_limit_speed >= self.kph_to_clu(V_CRUISE_MIN):  # 크루즈 최저 속도보다 큰 경우 설정
 
             # 크루즈 초기 설정 속도 (PSK)
             # controls.v_cruise_kph : 크루즈 설정 속도
@@ -437,8 +438,7 @@ class Controls:
                     self.max_speed_clu = vEgo + 3.
                     self.limited_lead = True
         else:
-          self.limited_lead = False
-
+            self.limited_lead = False
 
         self.update_max_speed(int(max_speed_clu + 0.5), CS,
                               curv_limit != 0 and curv_limit == int(max_speed_clu))
@@ -473,13 +473,13 @@ class Controls:
         self.events.add_from_msg(self.sm['driverMonitoringState'].events)
 
         # Create events for battery, temperature, disk space, and memory
-        #if EON and (self.sm['peripheralState'].pandaType != PandaType.uno) and \
+        # if EON and (self.sm['peripheralState'].pandaType != PandaType.uno) and \
         #        self.sm['deviceState'].batteryPercent < 1 and self.sm['deviceState'].chargingError:
-            # at zero percent battery, while discharging, OP should not allowed
+        # at zero percent battery, while discharging, OP should not allowed
         #    self.events.add(EventName.lowBattery)
-        #if EON and (self.sm['peripheralState'].pandaType != PandaType.uno) and \
+        # if EON and (self.sm['peripheralState'].pandaType != PandaType.uno) and \
         #        self.sm['deviceState'].batteryPercent < 30:
-            # at zero percent battery, while discharging, OP should not allowed
+        # at zero percent battery, while discharging, OP should not allowed
         #    self.events.add(EventName.lowBattery)
         if self.sm['deviceState'].thermalStatus >= ThermalStatus.red:
             self.events.add(EventName.overheat)
@@ -493,7 +493,7 @@ class Controls:
         # TODO: enable this once loggerd CPU usage is more reasonable
         cpus = list(self.sm['deviceState'].cpuUsagePercent)[:(-1 if EON else None)]
         if max(cpus, default=0) > 95 and not SIMULATION:
-          self.events.add(EventName.highCpuUsage)
+            self.events.add(EventName.highCpuUsage)
 
         # Alert if fan isn't spinning for 5 seconds
         if self.sm['peripheralState'].pandaType in (PandaType.uno, PandaType.dos):
@@ -528,7 +528,7 @@ class Controls:
                                                         LaneChangeState.laneChangeFinishing):
             self.events.add(EventName.laneChange)
 
-        #if not CS.canValid:
+        # if not CS.canValid:
         #    self.events.add(EventName.canError)
 
         for i, pandaState in enumerate(self.sm['pandaStates']):
@@ -687,8 +687,9 @@ class Controls:
         # if CS.adaptiveCruise:
         # update_v_cruise(v_cruise_kph, buttonEvents, button_timers, enabled, metric):
         if not self.CP.pcmCruise:
-          if CS.adaptiveCruise:
-            self.v_cruise_kph = update_v_cruise(self.v_cruise_kph, CS.buttonEvents, self.button_timers, self.enabled, self.is_metric)
+            if CS.adaptiveCruise:
+                self.v_cruise_kph = update_v_cruise(self.v_cruise_kph, CS.buttonEvents, self.button_timers,
+                                                    self.enabled, self.is_metric)
         elif CS.cruiseState.enabled:
             self.v_cruise_kph = CS.cruiseState.speed * CV.MS_TO_KPH
 
@@ -780,7 +781,7 @@ class Controls:
                 torque_params = self.sm['liveTorqueParameters']
 
                 if (torque_params.latAccelFactorFiltered > 0) and (self.sm.valid['liveTorqueParameters']):
-                    #print("torqued active ==========================")
+                    # print("torqued active ==========================")
                     self.torque_latAccelFactor = torque_params.latAccelFactorFiltered
                     self.torque_latAccelOffset = torque_params.latAccelOffsetFiltered
                     self.torque_friction = torque_params.frictionCoefficientFiltered
@@ -800,7 +801,6 @@ class Controls:
                 self.LaC.update_live_torque_params(self.torque_latAccelFactor, self.torque_latAccelOffset,
                                                    self.torque_friction)
 
-
         lat_plan = self.sm['lateralPlan']
         long_plan = self.sm['longitudinalPlan']
 
@@ -815,8 +815,8 @@ class Controls:
         actuators = CC.actuators
         actuators.longControlState = self.LoC.long_control_state
 
-        #actuators = car.CarControl.Actuators.new_message()
-        #actuators.longControlState = self.LoC.long_control_state
+        # actuators = car.CarControl.Actuators.new_message()
+        # actuators.longControlState = self.LoC.long_control_state
 
         if CS.leftBlinker or CS.rightBlinker:
             self.last_blinker_frame = self.sm.frame
@@ -860,9 +860,9 @@ class Controls:
             #             and abs(CS.steeringAngleDeg) < self.CP.maxSteeringAngleDeg
 
             self.desired_curvature, self.desired_curvature_rate = get_lag_adjusted_curvature(self.CP, CS.vEgo,
-                                                                                   lat_plan.psis,
-                                                                                   lat_plan.curvatures,
-                                                                                   lat_plan.curvatureRates)
+                                                                                             lat_plan.psis,
+                                                                                             lat_plan.curvatures,
+                                                                                             lat_plan.curvatureRates)
             actuators.steer, actuators.steeringAngleDeg, lac_log = self.LaC.update(CC.latActive, CS, self.VM, params,
                                                                                    self.last_actuators,
                                                                                    self.steer_limited,
@@ -918,7 +918,7 @@ class Controls:
                 self.button_timers[b.type.raw] = 1 if b.pressed else 0
 
     def calculate_steering_torque(self, lateral_acceleration, latAccelFactor, friction,
-                                  steering_torque_prev, max_torque = 300) -> float:
+                                  steering_torque_prev, max_torque=300) -> float:
         """
         횡가속도 기반 조향 토크 계산 함수
 
@@ -933,29 +933,29 @@ class Controls:
           조향 토크 명령 (float)
         """
 
-        #print("lateral_acceleration ==================== ", lateral_acceleration)
-        #print("latAccelFactor ==================== ", latAccelFactor)
-        #print("friction ==================== ", friction)
-        #print("steering_torque_prev ==================== ", steering_torque_prev)
-        #print("max_torque ==================== ", max_torque)
+        # print("lateral_acceleration ==================== ", lateral_acceleration)
+        # print("latAccelFactor ==================== ", latAccelFactor)
+        # print("friction ==================== ", friction)
+        # print("steering_torque_prev ==================== ", steering_torque_prev)
+        # print("max_torque ==================== ", max_torque)
 
         # 횡가속도 비례 기본 토크
         desired_torque = latAccelFactor * lateral_acceleration
-        #print("desired_torque ==================== ", desired_torque)
+        # print("desired_torque ==================== ", desired_torque)
 
         # 이전 토크 방향 기준 마찰 보상 (+/-)
         sign_prev = 1 if steering_torque_prev >= 0 else -1
         friction_compensation = friction * sign_prev
-        #print("friction_compensation ==================== ", friction_compensation)
+        # print("friction_compensation ==================== ", friction_compensation)
 
         # 마찰 보상 적용
         steering_torque_cmd = desired_torque - friction_compensation
-        #print("steering_torque_cmd 1 ==================== ", steering_torque_cmd)
+        # print("steering_torque_cmd 1 ==================== ", steering_torque_cmd)
 
         # 최대 토크 제한
         steering_torque_cmd = max(-max_torque, min(max_torque, steering_torque_cmd))
 
-        #print("steering_torque_cmd 2 ==================== ", steering_torque_cmd)
+        # print("steering_torque_cmd 2 ==================== ", steering_torque_cmd)
         return steering_torque_cmd
 
     # ------------------------------
@@ -969,7 +969,6 @@ class Controls:
             return 10.0  # 평균값 (8~12kph)
         else:  # 80km/h 이상
             return 13.0  # 평균값 (12~15kph)
-
 
     def publish_logs(self, CS, start_time, actuators, lac_log):
         """Send actuators and hud commands to the car, send controlsstate and MPC logging"""
@@ -1063,8 +1062,8 @@ class Controls:
         # 조향 토크 계산 (PSK) =========================== #
         # liveLocationKalman 메시지에서 yaw rate와 roll 가져오기
         kalman = self.sm['liveLocationKalman']
-        #yaw_rate = kalman.angularVelocityCalibrated.value[2]  # Z축 각속도 (rad/s)
-        #roll = kalman.orientationNED.value[0]  # 롤 (rad)
+        # yaw_rate = kalman.angularVelocityCalibrated.value[2]  # Z축 각속도 (rad/s)
+        # roll = kalman.orientationNED.value[0]  # 롤 (rad)
         yaw_rate = kalman.angularVelocityCalibrated.value[2] if len(kalman.angularVelocityCalibrated.value) > 2 else 0.0
         roll = kalman.orientationNED.value[0] if len(kalman.orientationNED.value) > 0 else 0.0
 
@@ -1159,9 +1158,9 @@ class Controls:
         controlsState.bucketPoints = self.sm['liveTorqueParameters'].bucketPoints
 
         # Dynamic TR
-        #controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
+        # controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
         controlsState.minTR = float(Params().get("minTR", encoding="utf8"))
-        #controlsState.dynamicTRMode = int(self.sm['longitudinalPlan'].dynamicTRMode)
+        # controlsState.dynamicTRMode = int(self.sm['longitudinalPlan'].dynamicTRMode)
         controlsState.dynamicTRMode = Params().get("DynamicTRGap", encoding="utf8")
         controlsState.globalDfMod = float(Params().get("globalDfMod", encoding="utf8"))
         # self.sm['liveTorqueParameters']
@@ -1173,29 +1172,29 @@ class Controls:
 
         lat_tuning = self.CP.lateralTuning.which()
         if self.joystick_mode:
-          controlsState.lateralControlState.debugState = lac_log
+            controlsState.lateralControlState.debugState = lac_log
         elif self.CP.steerControlType == car.CarParams.SteerControlType.angle:
-          controlsState.lateralControlState.angleState = lac_log
+            controlsState.lateralControlState.angleState = lac_log
         elif lat_tuning == 'pid':
-          controlsState.lateralControlState.pidState = lac_log
+            controlsState.lateralControlState.pidState = lac_log
         elif lat_tuning == 'lqr':
-          controlsState.lateralControlState.lqrState = lac_log
+            controlsState.lateralControlState.lqrState = lac_log
         elif lat_tuning == 'indi':
-          controlsState.lateralControlState.indiState = lac_log
+            controlsState.lateralControlState.indiState = lac_log
         elif lat_tuning == 'torque':
-          controlsState.lateralControlState.torqueState = lac_log
+            controlsState.lateralControlState.torqueState = lac_log
 
         self.pm.send('controlsState', dat)
 
         # live Torque
-        #print("m['liveTorqueParameters'].liveValid ====== ",float(self.sm['liveTorqueParameters'].liveValid))
-        #print("m['liveTorqueParameters'].latAccelFactorRaw ====== ",float(self.sm['liveTorqueParameters'].latAccelFactorRaw))
-        #print("m['liveTorqueParameters'].latAccelOffsetRaw ====== ",float(self.sm['liveTorqueParameters'].latAccelOffsetRaw))
-        #print("m['liveTorqueParameters'].frictionCoefficientRaw ====== ",float(self.sm['liveTorqueParameters'].frictionCoefficientRaw))
-        #print("m['liveTorqueParameters'].latAccelFactorFiltered ====== ",float(self.sm['liveTorqueParameters'].latAccelFactorFiltered))
-        #print("m['liveTorqueParameters'].latAccelOffsetFiltered ====== ",float(self.sm['liveTorqueParameters'].latAccelOffsetFiltered))
-        #print("m['liveTorqueParameters'].frictionCoefficientFiltered ====== ",float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered))
-        #print("m['liveTorqueParameters'].totalBucketPoints ====== ",float(self.sm['liveTorqueParameters'].totalBucketPoints))
+        # print("m['liveTorqueParameters'].liveValid ====== ",float(self.sm['liveTorqueParameters'].liveValid))
+        # print("m['liveTorqueParameters'].latAccelFactorRaw ====== ",float(self.sm['liveTorqueParameters'].latAccelFactorRaw))
+        # print("m['liveTorqueParameters'].latAccelOffsetRaw ====== ",float(self.sm['liveTorqueParameters'].latAccelOffsetRaw))
+        # print("m['liveTorqueParameters'].frictionCoefficientRaw ====== ",float(self.sm['liveTorqueParameters'].frictionCoefficientRaw))
+        # print("m['liveTorqueParameters'].latAccelFactorFiltered ====== ",float(self.sm['liveTorqueParameters'].latAccelFactorFiltered))
+        # print("m['liveTorqueParameters'].latAccelOffsetFiltered ====== ",float(self.sm['liveTorqueParameters'].latAccelOffsetFiltered))
+        # print("m['liveTorqueParameters'].frictionCoefficientFiltered ====== ",float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered))
+        # print("m['liveTorqueParameters'].totalBucketPoints ====== ",float(self.sm['liveTorqueParameters'].totalBucketPoints))
 
         # carState
         car_events = self.events.to_msg()
@@ -1205,7 +1204,7 @@ class Controls:
         cs_send.carState.events = car_events
 
         # 콤마 페달 비활성화
-        #cs_send.carState.adaptiveCruise = self.engine_brake_active
+        # cs_send.carState.adaptiveCruise = self.engine_brake_active
         self.pm.send('carState', cs_send)
 
         # carEvents - logged every second or on change
