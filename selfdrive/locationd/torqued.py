@@ -30,15 +30,17 @@ FRICTION_FACTOR = 1.5
 FACTOR_SANITY = 0.3
 FRICTION_SANITY = 0.5
 STEER_MIN_THRESHOLD = 0.005
-MIN_FILTER_DECAY = 50
-MAX_FILTER_DECAY = 250
 LAT_ACC_THRESHOLD = 3.0
 STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0),
                        (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
-MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2
 VERSION = 3
-CACHE_TTL_SEC = 30*24*3600
+
+# 보수적 + 반응성
+MIN_FILTER_DECAY = 30
+MAX_FILTER_DECAY = 150
+CACHE_TTL_SEC = 7*24*3600
+EMA_ALPHA = 0.2  # 기존값 우선 + 새 데이터 점진적 반영
 
 # ------------------------------
 # 헬퍼 함수
@@ -112,10 +114,6 @@ class TorqueEstimator:
     def __init__(self, CP, decimated=False):
         self.hist_len = int(HISTORY / DT_MDL)
         self.lag = CP.steerActuatorDelay + 0.2
-
-        # ------------------------
-        # 버전/해시 먼저 세팅
-        # ------------------------
         self.version = VERSION
         try:
             self.restore_hash = make_restore_hash(CP, self.version)
@@ -123,9 +121,6 @@ class TorqueEstimator:
             cloudlog.exception("Failed to make restore_hash, using default")
             self.restore_hash = "none"
 
-        # ------------------------
-        # 버킷/포인트 관련 세팅
-        # ------------------------
         if decimated:
             self.min_bucket_points = MIN_BUCKET_POINTS / 10
             self.min_points_total = MIN_POINTS_TOTAL_QLOG
@@ -135,27 +130,17 @@ class TorqueEstimator:
             self.min_points_total = MIN_POINTS_TOTAL
             self.fit_points = FIT_POINTS_TOTAL
 
-        # ------------------------
-        # 기본 오프라인 튜닝값
-        # ------------------------
         self.offline_latAccelFactor = 2.4
         self.offline_friction = 0.175
         self.resets = 0.0
-
         if CP.lateralTuning.which() == 'torque':
             self.offline_friction = CP.lateralTuning.torque.friction
             self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
 
-        # ------------------------
-        # 초기화 / 캐시 로드
-        # ------------------------
         self.reset()
         self.params = Params()
         self.load_cached_params(CP)
 
-        # ------------------------
-        # 필터 초기화
-        # ------------------------
         initial_params = {
             'latAccelFactor': self.offline_latAccelFactor,
             'latAccelOffset': 0.0,
@@ -182,44 +167,28 @@ class TorqueEstimator:
             car_cache = self.params.get("LiveTorqueCarParams")
             if torque_cache is None or car_cache is None:
                 return
-
             cache_event = log.Event.from_bytes(torque_cache)
             cache_ltp = getattr(cache_event, "liveTorqueParameters", None)
             if cache_ltp is None:
                 cloudlog.info("Torque cache missing liveTorqueParameters")
                 return
-
             cache_hash = getattr(cache_ltp, "restoreHash", None)
-            if not cache_hash:
-                cloudlog.info("Torque cache missing restoreHash, invalidating cache")
-                return
-
             cache_time = getattr(cache_ltp, "timestamp", 0)
-            if cache_hash != self.restore_hash or (time.time() - cache_time) > CACHE_TTL_SEC:
-                cloudlog.info("Torque cache hash mismatch or expired, invalidating cache")
-                return
-
+            if cache_hash != self.restore_hash:
+                cloudlog.warning("Torque cache hash mismatch, using anyway")
+            if (time.time() - cache_time) > CACHE_TTL_SEC:
+                cloudlog.warning("Torque cache expired, using anyway")
             if getattr(cache_ltp, "liveValid", False):
-                self.filtered_params['latAccelFactor'].x = getattr(
-                    cache_ltp, "latAccelFactorFiltered", self.offline_latAccelFactor
-                )
-                self.filtered_params['latAccelOffset'].x = getattr(
-                    cache_ltp, "latAccelOffsetFiltered", 0.0
-                )
-                self.filtered_params['frictionCoefficient'].x = getattr(
-                    cache_ltp, "frictionCoefficientFiltered", self.offline_friction
-                )
+                # EMA 적용
+                self.filtered_params['latAccelFactor'].x = (1 - EMA_ALPHA) * self.filtered_params['latAccelFactor'].x + EMA_ALPHA * getattr(cache_ltp, "latAccelFactorFiltered", self.offline_latAccelFactor)
+                self.filtered_params['latAccelOffset'].x = (1 - EMA_ALPHA) * self.filtered_params['latAccelOffset'].x + EMA_ALPHA * getattr(cache_ltp, "latAccelOffsetFiltered", 0.0)
+                self.filtered_params['frictionCoefficient'].x = (1 - EMA_ALPHA) * self.filtered_params['frictionCoefficient'].x + EMA_ALPHA * getattr(cache_ltp, "frictionCoefficientFiltered", self.offline_friction)
                 points = getattr(cache_ltp, "points", [])
                 self.filtered_points.load_points(points)
                 self.decay = getattr(cache_ltp, "decay", MIN_FILTER_DECAY)
                 cloudlog.info("Restored torque params from cache safely")
         except Exception:
             cloudlog.exception("Failed to restore cached torque params")
-            try:
-                self.params.remove("LiveTorqueCarParams")
-                self.params.remove("LiveTorqueParameters")
-            except Exception:
-                cloudlog.exception("Error removing invalid torque cache")
 
     def estimate_params(self):
         points = self.filtered_points.get_points(self.fit_points)
@@ -240,7 +209,8 @@ class TorqueEstimator:
     def update_params(self, params):
         self.decay = min(self.decay + DT_MDL, MAX_FILTER_DECAY)
         for param, value in params.items():
-            self.filtered_params[param].update(value)
+            blended = (1 - EMA_ALPHA) * self.filtered_params[param].x + EMA_ALPHA * value
+            self.filtered_params[param].update(blended)
             self.filtered_params[param].update_alpha(self.decay)
 
     def is_sane(self, latAccelFactor, latAccelOffset, friction):
@@ -316,7 +286,6 @@ def main(sm=None, pm=None):
     if "REPLAY" not in os.environ:
         signal.signal(signal.SIGINT, cache_params)
 
-    # ----- 주기 저장용 -----
     last_save_t = time.monotonic()
 
     while True:
@@ -330,7 +299,6 @@ def main(sm=None, pm=None):
             msg = estimator.get_msg(valid=sm.all_checks())
             pm.send('liveTorqueParameters', msg)
 
-            # ----- 추가: 1분마다 Params 저장 -----
             now = time.monotonic()
             if now - last_save_t > 60:
                 params.put("LiveTorqueCarParams", CP.as_builder().to_bytes())
