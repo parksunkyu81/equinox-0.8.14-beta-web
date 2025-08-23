@@ -22,12 +22,12 @@ FIT_POINTS_TOTAL_QLOG = 600
 MIN_VEL = 3.3  # m/s -> 15-->54km
 MIN_VEL = 15  # m/s -> 15-->54km
 FRICTION_FACTOR = 1.5  # ~85% of data coverage
-FACTOR_SANITY = 0.6  # 0.3, latAccelFactor 허용 범위 60% 확대
+FACTOR_SANITY = 0.3
 FRICTION_SANITY = 0.5
 STEER_MIN_THRESHOLD = 0.02
 MIN_FILTER_DECAY = 50
 MAX_FILTER_DECAY = 250
-LAT_ACC_THRESHOLD = 2.0     # 횡가속 한계 완화 → 더 많은 학습 허용 (DEF:1)
+LAT_ACC_THRESHOLD = 1
 STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0), (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
 MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
 MAX_RESETS = 5.0
@@ -129,8 +129,7 @@ class TorqueEstimator:
 
     if CP.lateralTuning.which() == 'torque':
       self.offline_friction = CP.lateralTuning.torque.friction
-      # 기본 latAccelFactor 20% 강화
-      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.2
+      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
 
     self.reset()
 
