@@ -112,6 +112,15 @@ class TorqueEstimator:
     def __init__(self, CP, decimated=False):
         self.hist_len = int(HISTORY / DT_MDL)
         self.lag = CP.steerActuatorDelay + 0.2
+
+        # restore_hash 먼저 생성
+        try:
+            self.restore_hash = make_restore_hash(CP, self.version)
+        except Exception:
+            cloudlog.exception("Failed to make restore_hash, using default")
+            self.restore_hash = "none"
+
+
         if decimated:
             self.min_bucket_points = MIN_BUCKET_POINTS / 10
             self.min_points_total = MIN_POINTS_TOTAL_QLOG
