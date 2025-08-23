@@ -113,6 +113,8 @@ class TorqueEstimator:
         self.hist_len = int(HISTORY / DT_MDL)
         self.lag = CP.steerActuatorDelay + 0.2
 
+        self.restore_hash = "none"
+
         # restore_hash 먼저 생성
         try:
             self.restore_hash = make_restore_hash(CP, self.version)
