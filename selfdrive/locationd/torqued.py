@@ -159,19 +159,34 @@ class TorqueEstimator:
             car_cache = self.params.get("LiveTorqueCarParams")
             if torque_cache is None or car_cache is None:
                 return
-            cache_ltp = log.Event.from_bytes(torque_cache).liveTorqueParameters
-            cache_time = getattr(cache_ltp, "timestamp", 0)
-            cache_hash = getattr(cache_ltp, "restore_hash", "")
-            if cache_hash != self.restore_hash or (time.time() - cache_time) > CACHE_TTL_SEC:
-                cloudlog.info("Torque cache invalidated")
+
+            cache_event = log.Event.from_bytes(torque_cache)
+            cache_ltp = getattr(cache_event, "liveTorqueParameters", None)
+            if cache_ltp is None:
+                cloudlog.info("Torque cache missing liveTorqueParameters")
                 return
-            if cache_ltp.liveValid:
-                self.filtered_params['latAccelFactor'].x = cache_ltp.latAccelFactorFiltered
-                self.filtered_params['latAccelOffset'].x = cache_ltp.latAccelOffsetFiltered
-                self.filtered_params['frictionCoefficient'].x = cache_ltp.frictionCoefficientFiltered
-                self.filtered_points.load_points(getattr(cache_ltp, "points", []))
+
+            # restore_hash 존재 여부 안전 체크
+            cache_hash = getattr(cache_ltp, "restore_hash", None)
+            cache_time = getattr(cache_ltp, "timestamp", 0)
+            if cache_hash is None:
+                cloudlog.info("Torque cache missing restore_hash, invalidating cache")
+                return
+
+            if cache_hash != self.restore_hash or (time.time() - cache_time) > CACHE_TTL_SEC:
+                cloudlog.info("Torque cache hash mismatch or expired, invalidating cache")
+                return
+
+            if getattr(cache_ltp, "liveValid", False):
+                self.filtered_params['latAccelFactor'].x = getattr(cache_ltp, "latAccelFactorFiltered",
+                                                                   self.offline_latAccelFactor)
+                self.filtered_params['latAccelOffset'].x = getattr(cache_ltp, "latAccelOffsetFiltered", 0.0)
+                self.filtered_params['frictionCoefficient'].x = getattr(cache_ltp, "frictionCoefficientFiltered",
+                                                                        self.offline_friction)
+                points = getattr(cache_ltp, "points", [])
+                self.filtered_points.load_points(points)
                 self.decay = getattr(cache_ltp, "decay", MIN_FILTER_DECAY)
-                cloudlog.info("Restored torque params from cache")
+                cloudlog.info("Restored torque params from cache safely")
         except Exception:
             cloudlog.exception("Failed to restore cached torque params")
             try:
