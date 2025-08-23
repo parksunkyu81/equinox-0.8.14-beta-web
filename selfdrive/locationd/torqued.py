@@ -15,7 +15,7 @@ from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 
 HISTORY = 5  # secs
 POINTS_PER_BUCKET = 1500
-MIN_POINTS_TOTAL = 4000
+MIN_POINTS_TOTAL = 2000   # 적은 데이터만으로 튜닝 값이 적용 → 출발 직후부터 더 민첩.
 MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
@@ -27,7 +27,7 @@ FRICTION_SANITY = 0.5
 STEER_MIN_THRESHOLD = 0.02
 MIN_FILTER_DECAY = 50
 MAX_FILTER_DECAY = 250
-LAT_ACC_THRESHOLD = 2.0     # 횡가속 한계 완화 → 더 많은 학습 허용 (DEF:1)
+LAT_ACC_THRESHOLD = 3.0     # 횡가속 한계 완화 → 더 많은 학습 허용 (DEF:1)
 STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0), (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
 MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
 MAX_RESETS = 5.0
@@ -129,8 +129,8 @@ class TorqueEstimator:
 
     if CP.lateralTuning.which() == 'torque':
       self.offline_friction = CP.lateralTuning.torque.friction
-      # 기본 latAccelFactor 20% 강화
-      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.2
+      # 기본 latAccelFactor 20% 강화, 조향 응답 속도 강화(1.3~1.5)
+      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.4
 
     self.reset()
 
@@ -217,16 +217,7 @@ class TorqueEstimator:
   """
   def is_sane(self, latAccelFactor, latAccelOffset, friction):
     if any([val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, friction]]):
-      print("is_sane not in value ========================")
       return False
-    else:
-      print("self.min_friction ========================", self.min_friction)
-      print("friction ========================", friction)
-      print("self.max_friction ========================", self.max_friction)
-
-      print("self.min_lataccel_factor ========================", self.min_lataccel_factor)
-      print("latAccelFactor ========================", latAccelFactor)
-      print("self.max_lataccel_factor ========================", self.max_lataccel_factor)
     return (self.max_friction >= friction >= self.min_friction) and\
       (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
