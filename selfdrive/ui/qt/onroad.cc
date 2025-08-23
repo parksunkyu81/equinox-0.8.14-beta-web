@@ -826,14 +826,14 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
   // 3. Curved brake
   x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
-  bool curveBrake_bool = controls_state.getCurveBrake();
+  bool engineBrake_bool = controls_state.getEngineBrake();
   p.setPen(Qt::NoPen);
   p.setBrush(blackColor(200));
   p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
 
   textColor = QColor(255, 255, 255, 200);
 
-  if(curveBrake_bool == true) {
+  if(engineBrake_bool == true) {
     str = "ON";
     textColor = QColor(120, 255, 120, 200);
   }
@@ -843,7 +843,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   }
 
   configFont(p, "Open Sans", 38, "Bold");
-  drawText(p, x, y2-20, "CurveBrake", 200);
+  drawText(p, x, y2-20, "EngineBrake", 200);
 
   configFont(p, "Open Sans", textSize, "Bold");
   drawTextWithColor(p, x, y2+50, str, textColor);

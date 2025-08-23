@@ -183,8 +183,6 @@ class Controls:
         self.engine_brake_speed = 0.
         # 엔진 브레이크 활성화 여부
         self.engine_brake_active = False
-        # 커브 브레이크 활성화 여부
-        self.curve_brake_active = False
 
         self.slow_on_curves = Params().get_bool('SccSmootherSlowOnCurves')
         self.safe_distance_speed = Params().get_bool('SafeDistanceSpeed')
@@ -367,10 +365,8 @@ class Controls:
             if np.isnan(self.curve_speed_ms):
                 self.curve_speed_ms = 255.
 
-            self.curve_brake_active = True;
         else:
             self.curve_speed_ms = 255.
-            self.curve_brake_active = False
 
     # [크루즈 MAX 속도 설정] #
     def cal_max_speed(self, frame: int, vEgo, sm, CS):
@@ -394,10 +390,8 @@ class Controls:
         if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
             max_speed_clu = min(self.v_cruise_kph * CV.KPH_TO_MS, self.curve_speed_ms) * self.speed_conv_to_clu
             curv_limit = int(max_speed_clu)
-            self.curve_brake_active = True
         else:
             max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
-            self.curve_brake_active = False
 
         if road_speed_limiter.roadLimitSpeed is not None:
             camSpeedFactor = clip(road_speed_limiter.roadLimitSpeed.camSpeedFactor, 1.0, 1.1)
@@ -1113,13 +1107,16 @@ class Controls:
             clip(self.v_cruise_kph, MIN_SET_SPEED_KPH, self.max_speed_clu * self.speed_conv_to_ms * CV.MS_TO_KPH))
         controlsState.cruiseMaxSpeed = self.v_cruise_kph
 
-        """if bool(self.sm['dynamicFollowData'].engineBrake):
+        if bool(self.sm['dynamicFollowData'].engineBrake):
             v_ego_kph = CS.vEgo * CV.MS_TO_KPH  # v_ego는 보통 m/s 단위 → kph 변환
             drop_kph = self.calc_engine_brake_drop(v_ego_kph)
             self.engine_brake_speed = float(max(MIN_SET_SPEED_KPH, v_ego_kph - drop_kph))
             if controlsState.applyMaxSpeed >= self.engine_brake_speed:
                 controlsState.applyMaxSpeed = self.engine_brake_speed
-        """
+                self.engine_brake_active = True
+            else:
+                self.engine_brake_active = False
+
 
         if controlsState.applyMaxSpeed == controlsState.cruiseMaxSpeed:
             controlsState.vCruise = float(controlsState.cruiseMaxSpeed)
@@ -1146,7 +1143,6 @@ class Controls:
         controlsState.sccGasFactor = ntune_scc_get('sccGasFactor')
         controlsState.sccBrakeFactor = ntune_scc_get('sccBrakeFactor')
         controlsState.sccCurvatureFactor = ntune_scc_get('sccCurvatureFactor')
-        controlsState.curveBrake = bool(self.curve_brake_active)
 
         # Live Torque
         controlsState.torqueLiveValid = bool(self.sm['liveTorqueParameters'].liveValid)
