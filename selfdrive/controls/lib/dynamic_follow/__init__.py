@@ -450,7 +450,7 @@ class DynamicFollow:
             # ---------------------------
             # SNG(Fast-Go) 처리
             # ---------------------------
-            v_rel = self.lead_data.v_lead - self.car_data.v_ego
+            """v_rel = self.lead_data.v_lead - self.car_data.v_ego
             x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
 
             if self.car_data.v_ego > self.sng_speed:
@@ -469,6 +469,61 @@ class DynamicFollow:
                     self._sng_go_until = sec_since_boot() + 0.5
                 else:
                     TR_base = self.sng_TR
+            else:
+                if (self.car_data.v_ego >= self.sng_speed or (
+                        v_rel is not None and v_rel > self.sng_vrel_exit)) and not self.sng:
+                    TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
+                else:
+                    self.sng = True
+                    x = [self.sng_speed * 0.7, self.sng_speed]
+                    y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
+                    TR_base = interp(self.car_data.v_ego, x, y)
+                    if v_rel is not None and v_rel > self.sng_vrel_exit:
+                        reduction_ratio = interp(min(v_rel, 1.5), [self.sng_vrel_exit, 1.5], [1.0, 0.7])
+                        TR_base *= reduction_ratio
+                        self.sng = False
+                        self._sng_go_until = sec_since_boot() + self.sng_go_relax_time
+
+            # TR 하한 유지 (Fast-Go 후 부드러운 TR 회복)
+            now = sec_since_boot()
+            if self._sng_go_until > 0.0:
+                if now <= self._sng_go_until:
+                    TR_base = max(TR_base, self.sng_go_TR_min)
+                else:
+                    self._sng_go_until = 0.0
+
+            # 최종 거리/속도 기반 보정
+            TR_base *= v_rel_dist_factor
+            TR_base *= a_lead_dist_factor"""
+
+            # ---------------------------
+            # SNG(Fast-Go) 처리
+            # ---------------------------
+            v_rel = self.lead_data.v_lead - self.car_data.v_ego
+            x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
+
+            # SNG 종료 조건
+            if self.car_data.v_ego > self.sng_speed:
+                self.sng = False
+
+            if self.sng:
+                lead_go = (
+                        (x_lead is not None and x_lead > 2.0) or
+                        (v_rel is not None and v_rel > 0.05) or
+                        (self.lead_data.a_lead is not None and self.lead_data.a_lead > 0.1) or
+                        (self.lead_data.v_lead is not None and self.lead_data.v_lead > 0.2)
+                )
+                if lead_go:
+                    TR_base = max(self.min_TR, self.sng_go_TR_min * 1.05)
+                    self.sng = False
+                    self._sng_go_until = sec_since_boot() + 0.5
+                else:
+                    # 🔹 속도 구간별 TR 커브
+                    # 0 km/h → 1.05, 20 km/h → 1.03, 40 km/h → 1.0, 60 km/h → 0.95, sng_speed → self.sng_TR
+                    speed_points = [0.0, 20.0, 40.0, 60.0, self.sng_speed]
+                    TR_points = [1.05, 1.03, 1.0, 0.95, self.sng_TR]
+                    TR_base = interp(self.car_data.v_ego, speed_points, TR_points)
+
             else:
                 if (self.car_data.v_ego >= self.sng_speed or (
                         v_rel is not None and v_rel > self.sng_vrel_exit)) and not self.sng:
@@ -648,7 +703,7 @@ class DynamicFollow:
 
         # 앞차 Hold Timer
         self.lead_hold_timer = getattr(self, "lead_hold_timer", 0.0)
-        hold_time = 1.0  # 초 단위 유지 시간
+        hold_time = 1.5  # 초 단위 유지 시간
         if self.lead_data.status:
             self.lead_hold_timer = hold_time
         elif self.lead_hold_timer > 0:
@@ -670,7 +725,8 @@ class DynamicFollow:
         # --------------------------
         # 엔진 브레이크 적용 조건
         # --------------------------
-        if self.car_data.v_ego > 0 and lead_confident and v_rel < -0.5 and min_safe_dist <= x_lead <= max_dist:
+        #if self.car_data.v_ego > 0 and lead_confident and v_rel < -0.5 and min_safe_dist <= x_lead <= max_dist:
+        if self.car_data.v_ego > 0 and lead_confident and min_safe_dist <= x_lead <= max_dist:
             active = True
             v_rel_abs = abs(v_rel)
 

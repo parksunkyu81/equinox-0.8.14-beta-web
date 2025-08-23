@@ -358,8 +358,25 @@ class Controls:
             model_speed = v_curvature * 0.7 * factor
 
             # 현재 속도보다 여유 있게 감속 개입 (3 m/s 여유)
-            if model_speed < (v_ego - 3.0):
-                self.curve_speed_ms = float(max(model_speed, MIN_CURVE_SPEED))
+
+            # 현재 속도(v_ego, m/s → km/h 변환)
+            v_kph = v_ego * 3.6
+
+            # 속도 구간별 감속 마진(kph)
+            if v_kph < 40:
+                margin_kph = 10
+            elif v_kph < 60:
+                margin_kph = 15
+            elif v_kph < 80:
+                margin_kph = 20
+            elif v_kph <= 120:
+                margin_kph = 30
+            else:
+                margin_kph = 0  # 120 초과는 마진 없음 (원하는 대로 조정 가능)
+
+            margine_curve_speed = float(v_ego - (margin_kph / 3.6))
+            if model_speed < (v_ego - 3.0): # 현재 속도에서 10키로 더 감속
+                self.curve_speed_ms = float(max(model_speed, margine_curve_speed))
             else:
                 self.curve_speed_ms = 255.
 
@@ -1117,7 +1134,7 @@ class Controls:
                 controlsState.applyMaxSpeed = self.engine_brake_speed
                 #self.engine_brake_active = True
             #else:
-                s#elf.engine_brake_active = False
+                #self.engine_brake_active = False
 
 
         if controlsState.applyMaxSpeed == controlsState.cruiseMaxSpeed:
