@@ -261,7 +261,7 @@ class TorqueEstimator:
         liveTorqueParameters.bucketPoints = self.filtered_points.show_bucket_status()
         liveTorqueParameters.decay = self.decay
         liveTorqueParameters.maxResets = self.resets
-        liveTorqueParameters.restoreHash = self.restore_hash
+        liveTorqueParameters.restore_hash = self.restore_hash
         liveTorqueParameters.timestamp = time.time()
         liveTorqueParameters.liveValid = valid
         if with_points:
