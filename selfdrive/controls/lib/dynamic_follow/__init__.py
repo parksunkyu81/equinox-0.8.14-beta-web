@@ -13,8 +13,8 @@ from selfdrive.controls.lib.dynamic_follow.support import LeadData, CarData, dfD
 from common.data_collector import DataCollector
 
 travis = False
-DEFAULT_TR = 1.45   #1.45
-SNG_TR = 1.05
+DEFAULT_TR = 1.3   #1.45
+SNG_TR = 1.3
 
 class DistanceModController:
   def __init__(self, k_i, k_d, x_clip, mods):
