@@ -725,4 +725,3 @@ class DynamicFollow:
     self.min_TR = float(Params().get("minTR", encoding="utf8"))
     if self.min_TR != 1.:
       self.min_TR = clip(self.min_TR, 0.85, 2.7)
-s
