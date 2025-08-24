@@ -675,11 +675,11 @@ class DynamicFollow:
 
             final_ratio = min(reduction_ratio * distance_factor, max_ratio)
             TR_base *= (1.0 - final_ratio)
+            print("engine_brake_mod============>", self.engine_brake_active)
         else:
             active = False
             self.engine_brake_active = active
 
-        print("engine_brake_mod============>", self.engine_brake_active)
         return TR_base
 
     # ---------------------------
