@@ -8,6 +8,13 @@ Safer live torque estimator (Equinox 2020 Diesel tuned)
 - Tames straight-line fallback sampling (reduces bias)
 - Broader exception handling around SVD
 - Stronger fail-safes + clearer logs
+- (Updated) Straight-line sampling tighter (abs(latAcc)<0.2 & 5%)
+- (Updated) Faster early adaptation, slower stabilization (decay schedule)
+- (Updated) Narrow sanity bands when enough points collected
+- (Fix) filtered_params no longer created for 'points'
+- (Fix) decimated min_bucket_points are ints (min 1)
+- (Fix) enough_points uses self.min_points_total consistently
+- (Safe) interp guards to avoid early-timeline errors
 """
 
 import os
@@ -37,10 +44,10 @@ FIT_POINTS_TOTAL_QLOG = 600
 # Velocity threshold (m/s). 10 km/h ≈ 2.78 m/s
 MIN_VEL_MS = 2.78
 
-FRICTION_FACTOR = 1.5  # ~85% of data coverage
-FACTOR_SANITY = 0.3    # latAccelFactor sanity band ±30%
-FRICTION_SANITY = 0.5  # friction sanity band ±50%
-OFFSET_SANITY_ABS = 0.5  # |latAccelOffset| ≤ 0.5 (empirical safe bound)
+FRICTION_FACTOR = 1.5   # ~85% of data coverage
+FACTOR_SANITY = 0.3     # latAccelFactor sanity band ±30%
+FRICTION_SANITY = 0.5   # friction sanity band ±50%
+OFFSET_SANITY_ABS = 0.5 # |latAccelOffset| ≤ 0.5 (empirical safe bound)
 
 STEER_MIN_THRESHOLD = 0.02
 MIN_FILTER_DECAY = 50
@@ -87,8 +94,8 @@ class PointBuckets:
   def __init__(self, x_bounds, min_points, min_points_total):
     self.x_bounds = x_bounds
     self.buckets = {bounds: NPQueue(maxlen=POINTS_PER_BUCKET, rowsize=3) for bounds in x_bounds}
-    self.buckets_min_points = {bounds: min_point for bounds, min_point in zip(x_bounds, min_points)}
-    self.min_points_total = min_points_total
+    self.buckets_min_points = {bounds: int(min_point) for bounds, min_point in zip(x_bounds, min_points)}
+    self.min_points_total = int(min_points_total)
 
   def bucket_lengths(self):
     return [len(v) for v in self.buckets.values()]
@@ -134,7 +141,8 @@ class TorqueEstimator:
     self.lag = CP.steerActuatorDelay + 0.2   # from controlsd
 
     if decimated:
-      self.min_bucket_points = MIN_BUCKET_POINTS / 10
+      # ensure ints and min 1
+      self.min_bucket_points = np.maximum((MIN_BUCKET_POINTS // 10), 1).astype(int)
       self.min_points_total = MIN_POINTS_TOTAL_QLOG
       self.fit_points = FIT_POINTS_TOTAL_QLOG
     else:
@@ -158,9 +166,11 @@ class TorqueEstimator:
       'latAccelFactor': self.offline_latAccelFactor,
       'latAccelOffset': 0.0,
       'frictionCoefficient': self.offline_friction,
-      'points': []
     }
+    initial_points = []
     self.decay = MIN_FILTER_DECAY
+
+    # dynamic sanity bounds (base)
     self.min_lataccel_factor = (1.0 - FACTOR_SANITY) * self.offline_latAccelFactor
     self.max_lataccel_factor = (1.0 + FACTOR_SANITY) * self.offline_latAccelFactor
     self.min_friction = (1.0 - FRICTION_SANITY) * self.offline_friction
@@ -182,9 +192,9 @@ class TorqueEstimator:
               'latAccelOffset': cache_ltp.latAccelOffsetFiltered,
               'frictionCoefficient': cache_ltp.frictionCoefficientFiltered
             }
-          initial_params['points'] = cache_ltp.points
+          initial_points = cache_ltp.points
           self.decay = cache_ltp.decay
-          self.filtered_points.load_points(initial_params['points'])
+          self.filtered_points.load_points(initial_points)
           cloudlog.info("restored torque params from cache")
       except Exception:
         cloudlog.exception("failed to restore cached torque params")
@@ -192,11 +202,14 @@ class TorqueEstimator:
           params.remove("LiveTorqueCarParams")
           params.remove("LiveTorqueParameters")
         except Exception as e:
-          cloudlog.warning(f"torqued cache remove error: {e}")
+          cloudlog.warning(f"torque cache remove error: {e}")
 
-    self.filtered_params = {}
-    for param in initial_params:
-      self.filtered_params[param] = FirstOrderFilter(initial_params[param], self.decay, DT_MDL)
+    # filters only for scalar params
+    self.filtered_params = {
+      'latAccelFactor': FirstOrderFilter(initial_params['latAccelFactor'], self.decay, DT_MDL),
+      'latAccelOffset': FirstOrderFilter(initial_params['latAccelOffset'], self.decay, DT_MDL),
+      'frictionCoefficient': FirstOrderFilter(initial_params['frictionCoefficient'], self.decay, DT_MDL),
+    }
 
   def get_restore_key(self, CP, version):
     a, b = None, None
@@ -222,6 +235,10 @@ class TorqueEstimator:
       # not enough for robust SVD
       return np.nan, np.nan, np.nan
     try:
+      # validate shape (N,3) with columns [x,1.0,y]
+      if points.ndim != 2 or points.shape[1] != 3:
+        raise ValueError(f"unexpected points shape: {points.shape}")
+
       # total least squares: both x and y noisy
       _, _, v = np.linalg.svd(points, full_matrices=False)
       if v.shape[0] < 3 or v.shape[1] < 3:
@@ -229,23 +246,51 @@ class TorqueEstimator:
       slope, offset = -v.T[0:2, 2] / v.T[2, 2]
       _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
       friction_coeff = float(np.std(spread) * FRICTION_FACTOR)
+
+      # safety: ensure finite/valid friction
+      if not np.isfinite(friction_coeff) or friction_coeff < 0.0:
+        friction_coeff = np.nan
+
     except (np.linalg.LinAlgError, IndexError, ValueError) as e:
       cloudlog.exception(f"Error computing live torque params: {e}")
       slope = offset = friction_coeff = np.nan
     return float(slope), float(offset), float(friction_coeff)
 
+  def _update_decay(self):
+    # Faster early adaptation, slower later up to MAX_FILTER_DECAY
+    if self.decay < 100:
+      self.decay = min(self.decay + 3 * DT_MDL, 100)
+    else:
+      self.decay = min(self.decay + DT_MDL, MAX_FILTER_DECAY)
+
   def update_params(self, params):
-    self.decay = min(self.decay + DT_MDL, MAX_FILTER_DECAY)
+    self._update_decay()
     for param, value in params.items():
       self.filtered_params[param].update(value)
       self.filtered_params[param].update_alpha(self.decay)
 
+  def _dynamic_bands(self):
+    # Narrow bands if enough points collected
+    if len(self.filtered_points) > 1.5 * self.min_points_total:
+      factor_band = FACTOR_SANITY * 0.5
+      friction_band = FRICTION_SANITY * 0.5
+    else:
+      factor_band = FACTOR_SANITY
+      friction_band = FRICTION_SANITY
+
+    min_factor = (1.0 - factor_band) * self.offline_latAccelFactor
+    max_factor = (1.0 + factor_band) * self.offline_latAccelFactor
+    min_fric   = (1.0 - friction_band) * self.offline_friction
+    max_fric   = (1.0 + friction_band) * self.offline_friction
+    return min_factor, max_factor, min_fric, max_fric
+
   def is_sane(self, latAccelFactor, latAccelOffset, friction):
     if any([val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, friction]]):
       return False
+    min_factor, max_factor, min_fric, max_fric = self._dynamic_bands()
     return (
-      (self.max_friction >= friction >= self.min_friction) and
-      (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor) and
+      (max_fric >= friction >= min_fric) and
+      (max_factor >= latAccelFactor >= min_factor) and
       (abs(latAccelOffset) <= self.max_offset_abs)
     )
 
@@ -264,16 +309,27 @@ class TorqueEstimator:
       if len(self.raw_points['steer_torque']) == self.hist_len:
         yaw_rate = msg.angularVelocityCalibrated.value[2]
         roll = msg.orientationNED.value[0]
-        current_lkas_enable = len(self.raw_points.get("lkas_enable", [])) > 0 and self.raw_points["lkas_enable"][-1]
 
-        steer_override = np.interp(
-          np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-          self.raw_points['carState_t'],
-          self.raw_points['steer_override']
-        ).astype(bool)
+        # Guards for interp (early times)
+        if len(self.raw_points['carState_t']) >= 2 and len(self.raw_points['steer_override']) >= 2:
+          steer_override = np.interp(
+            np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+            self.raw_points['carState_t'],
+            self.raw_points['steer_override']
+          ).astype(bool)
+        else:
+          steer_override = np.array([False], dtype=bool)
 
-        vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
-        steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
+        if len(self.raw_points['carState_t']) >= 2 and len(self.raw_points['vego']) >= 2:
+          vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
+        else:
+          return
+
+        if len(self.raw_points['carControl_t']) >= 2 and len(self.raw_points['steer_torque']) >= 2:
+          steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
+        else:
+          return
+
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
 
         # relaxed thresholds for data collection
@@ -283,9 +339,9 @@ class TorqueEstimator:
         if (not any(steer_override)) and (vego > MIN_VEL_MS) and (abs(steer) > min_steer) and (abs(lateral_acc) <= max_latacc):
           self.filtered_points.add_point(float(steer), float(lateral_acc))
 
-        # straight-line fallback: downsample aggressively to avoid bias
+        # straight-line fallback: aggressively downsample & only near zero latAcc
         if (abs(steer) <= min_steer) and (vego > MIN_VEL_MS) and (abs(lateral_acc) <= max_latacc):
-          if np.random.rand() < 0.1:  # 10% chance
+          if (abs(lateral_acc) < 0.2) and (np.random.rand() < 0.05):  # 5% chance
             self.filtered_points.add_point(0.0, float(lateral_acc) * 0.5)
 
   def get_msg(self, valid=True, with_points=False):
@@ -301,7 +357,7 @@ class TorqueEstimator:
       liveTorqueParameters.frictionCoefficientRaw = float(friction_coeff)
 
       sane = self.is_sane(latAccelFactor, latAccelOffset, friction_coeff)
-      enough_points = len(self.filtered_points) >= MIN_POINTS_TOTAL
+      enough_points = len(self.filtered_points) >= self.min_points_total
 
       if sane or enough_points:
         if not sane and enough_points:
@@ -316,11 +372,14 @@ class TorqueEstimator:
         )
         self.invalid_values_tracker = max(0.0, self.invalid_values_tracker - 0.5)
       else:
-        cloudlog.warning("live torque: params outside acceptable bounds; marking invalid")
+        cloudlog.warning(
+          f"live torque: params outside acceptable bounds; marking invalid "
+          f"(latAccelFactor={latAccelFactor:.3f}, offset={latAccelOffset:.3f}, friction={friction_coeff:.3f})"
+        )
         liveTorqueParameters.liveValid = False
         self.invalid_values_tracker += 1.0
         # reset if too many invalids and not enough points
-        if self.invalid_values_tracker > MAX_INVALID_THRESHOLD and len(self.filtered_points) < MIN_POINTS_TOTAL:
+        if self.invalid_values_tracker > MAX_INVALID_THRESHOLD and len(self.filtered_points) < self.min_points_total:
           self.reset()
 
         # hard fail-safe: even with many points, if sustained invalids occur, reset

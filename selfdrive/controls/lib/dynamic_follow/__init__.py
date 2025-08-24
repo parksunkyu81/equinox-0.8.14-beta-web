@@ -419,13 +419,13 @@ class DynamicFollow:
     def _get_TR(self):
         """
         DynamicFollow TR 계산
-            v_rel_dist_factor + a_lead_dist_factor 연동 → 거리/속도 기반 TR 보정
-            Fast-Go(SNG) 조건 강화 → 출발 직후 TR 즉시 하향 + 하한 유지
-            _sng_go_until 기반 출발 후 TR 회복 시간 조절
-            engine_brake_mod() 완벽 연동 → 엔진브레이크 조건 만족 시 추가 TR 보정
-            Stock/Auto/Roadtrip 프로파일도 기존 그대로 유지
+          - 모든 프로파일에서 SNG/엔진브레이크 무조건 실행
+          - 정차 시에는 min_TR 유지
+          - 출발 시점에는 min_TR 적용 후 0.5~1초 유지, 이후 기본 TR 회복
         """
-        # 현재 프로파일 선택
+        # ---------------------------
+        # 프로파일별 기본 TR 설정
+        # ---------------------------
         if self.df_manager.is_auto:
             df_profile = self.model_profile
         else:
@@ -435,91 +435,71 @@ class DynamicFollow:
             self.profile_change_time = sec_since_boot()
         self.last_effective_profile = df_profile
 
-        # ---------------------------
-        # Traffic profile (시내/정체) 처리
-        # ---------------------------
         if df_profile == self.df_profiles.traffic:
-            # 기본 x_vel, y_dist 설정
             x_vel = [-30 / CV.MS_TO_KPH, -20 / CV.MS_TO_KPH, -10 / CV.MS_TO_KPH, 0.0,
                      5 / CV.MS_TO_KPH, 10 / CV.MS_TO_KPH, 20 / CV.MS_TO_KPH, 30 / CV.MS_TO_KPH, 40 / CV.MS_TO_KPH]
             y_dist = [1.45, 1.45, 1.45, 1.45, 1.4, 1.35, 1.3, 1.25, 1.2]
             y_dist = self.global_profile_mod(x_vel, y_dist)
+            TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
 
-            # v_rel, a_lead 기반 TR 보정 계수
-            v_rel_dist_factor = self.dmc_v_rel.update(self.lead_data.v_lead - self.car_data.v_ego)
-            a_lead_dist_factor = self.dmc_a_rel.update(self.lead_data.a_lead - self.car_data.a_ego)
-
-            # ---------------------------
-            # SNG(Fast-Go) 처리
-            # ---------------------------
-            v_rel = self.lead_data.v_lead - self.car_data.v_ego
-            x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
-
-            if self.car_data.v_ego > self.sng_speed:
-                self.sng = False
-
-            if self.sng:
-                lead_go = (
-                        (x_lead is not None and x_lead > 2.0) or
-                        (v_rel is not None and v_rel > 0.05) or
-                        (self.lead_data.a_lead is not None and self.lead_data.a_lead > 0.1) or
-                        (self.lead_data.v_lead is not None and self.lead_data.v_lead > 0.2)
-                )
-                if lead_go:
-                    TR_base = max(self.min_TR, self.sng_go_TR_min * 1.05)
-                    self.sng = False
-                    self._sng_go_until = sec_since_boot() + 0.5
-                else:
-                    TR_base = self.sng_TR
-            else:
-                if (self.car_data.v_ego >= self.sng_speed or (
-                        v_rel is not None and v_rel > self.sng_vrel_exit)) and not self.sng:
-                    TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
-                else:
-                    self.sng = True
-                    x = [self.sng_speed * 0.7, self.sng_speed]
-                    y = [self.sng_TR, interp(self.sng_speed, x_vel, y_dist)]
-                    TR_base = interp(self.car_data.v_ego, x, y)
-                    if v_rel is not None and v_rel > self.sng_vrel_exit:
-                        reduction_ratio = interp(min(v_rel, 1.5), [self.sng_vrel_exit, 1.5], [1.0, 0.7])
-                        TR_base *= reduction_ratio
-                        self.sng = False
-                        self._sng_go_until = sec_since_boot() + self.sng_go_relax_time
-
-            # TR 하한 유지 (Fast-Go 후 부드러운 TR 회복)
-            now = sec_since_boot()
-            if self._sng_go_until > 0.0:
-                if now <= self._sng_go_until:
-                    TR_base = max(TR_base, self.sng_go_TR_min)
-                else:
-                    self._sng_go_until = 0.0
-
-            # 최종 거리/속도 기반 보정
-            TR_base *= v_rel_dist_factor
-            TR_base *= a_lead_dist_factor
-
-            # ---------------------------
-            # 엔진브레이크 보정 연동
-            # ---------------------------
-            TR_base = self.engine_brake_mod(TR_base)
-
-            # 안전한 반환값
-            TR_out = max(self._as_float(TR_base, DEFAULT_TR), float(self.min_TR))
-            return TR_out
-
-        # ---------------------------
-        # Stock / Auto / Roadtrip profile
-        # ---------------------------
         elif df_profile == self.df_profiles.stock:
-            TR_const = 1.45
+            TR_base = 1.45
         elif df_profile == self.df_profiles.auto:
-            TR_const = DEFAULT_TR
+            TR_base = DEFAULT_TR
         elif df_profile == self.df_profiles.roadtrip:
-            TR_const = 1.8
+            TR_base = 1.8
         else:
             raise Exception('Unknown profile type: {}'.format(df_profile))
 
-        return max(self._as_float(TR_const, DEFAULT_TR), float(self.min_TR))
+        # ---------------------------
+        # SNG(Fast-Go) 처리 (공통)
+        # ---------------------------
+        v_rel = self.lead_data.v_lead - self.car_data.v_ego
+        x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
+
+        if self.car_data.v_ego > self.sng_speed:
+            self.sng = False
+
+        if self.sng:
+            lead_go = (
+                    (x_lead is not None and x_lead > 2.0) or
+                    (v_rel is not None and v_rel > 0.05) or
+                    (self.lead_data.a_lead is not None and self.lead_data.a_lead > 0.1) or
+                    (self.lead_data.v_lead is not None and self.lead_data.v_lead > 0.2)
+            )
+            if lead_go:
+                # 🚨 출발 시점 → min_TR 적용 + 유지 타이머 설정
+                TR_base = self.min_TR
+                self.sng = False
+                self._sng_go_until = sec_since_boot() + 0.7  # 0.5~1초 유지 (여기선 0.7초)
+            else:
+                # 🚨 정차 중 → min_TR 유지
+                TR_base = self.min_TR
+        else:
+            if (self.car_data.v_ego >= self.sng_speed or (
+                    v_rel is not None and v_rel > self.sng_vrel_exit)):
+                pass  # 프로파일 기본 TR 유지
+            else:
+                # 🚨 정차 진입
+                self.sng = True
+                TR_base = self.min_TR
+
+        # 출발 후 유지 시간 동안 min_TR 강제
+        now = sec_since_boot()
+        if self._sng_go_until > 0.0:
+            if now <= self._sng_go_until:
+                TR_base = self.min_TR
+            else:
+                self._sng_go_until = 0.0
+
+        # ---------------------------
+        # 엔진브레이크 보정 (공통)
+        # ---------------------------
+        TR_base = self.engine_brake_mod(TR_base)
+
+        # 최종 안전값
+        TR_out = max(self._as_float(TR_base, DEFAULT_TR), float(self.min_TR))
+        return TR_out
 
     # ---------------------------
     # Lead 업데이트
