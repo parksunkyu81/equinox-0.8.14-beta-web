@@ -577,21 +577,6 @@ class DynamicFollow:
         TR_out = max(self._as_float(TR_base, DEFAULT_TR), float(self.min_TR))
         return TR_out
 
-    def engine_brake_mod(self, TR_base: float) -> float:
-        """
-        엔진브레이크 상황에서는 TR을 살짝 줄여줌
-        """
-        v_ego = self.car_data.v_ego
-        a_ego = self.car_data.a_ego
-        brake = self.car_data.brake_pressed
-        gear = getattr(self.car_data, "gear_shifter", None)
-
-        if v_ego > 5.0 and a_ego < -0.3 and not brake:
-            if gear in ("drive", None):
-                return max(self.min_TR, TR_base * 0.9)
-
-        print("engine_brake_mod============>", TR_base)
-        return TR_base
 
     # ---------------------------
     # Lead 업데이트
@@ -625,7 +610,7 @@ class DynamicFollow:
     # ---------------------------
     # 엔진브레이크 강화 (TR 보정)
     # ---------------------------
-    """def engine_brake_mod(self, TR_base):
+    def engine_brake_mod(self, TR_base):
 
         active = False
         v_kph = self.car_data.v_ego * 3.6
@@ -693,7 +678,9 @@ class DynamicFollow:
         else:
             active = False
             self.engine_brake_active = active
-        return TR_base"""
+
+        print("engine_brake_mod============>", self.engine_brake_active)
+        return TR_base
 
     # ---------------------------
     # Live 파라미터
