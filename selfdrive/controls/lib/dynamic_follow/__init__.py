@@ -416,13 +416,8 @@ class DynamicFollow:
         else:
             raise Exception('Unknown profile type: {}'.format(df_profile))"""
 
-    def _get_TR(self):
-        """
-        DynamicFollow TR 계산
-          - 모든 프로파일에서 SNG/엔진브레이크 무조건 실행
-          - 정차 시에는 min_TR 유지
-          - 출발 시점에는 min_TR 적용 후 0.5~1초 유지, 이후 기본 TR 회복
-        """
+    """def _get_TR(self):
+
         # ---------------------------
         # 프로파일별 기본 TR 설정
         # ---------------------------
@@ -499,7 +494,104 @@ class DynamicFollow:
 
         # 최종 안전값
         TR_out = max(self._as_float(TR_base, DEFAULT_TR), float(self.min_TR))
+        return TR_out"""
+
+    def _get_TR(self):
+        """
+        DynamicFollow TR 계산
+          - 모든 프로파일에서 SNG / 엔진브레이크 무조건 실행
+          - 정차 시에는 min_TR 유지
+          - 출발 시점에는 min_TR 적용 후 1초 유지, 이후 기본 TR 회복
+        """
+        # ---------------------------
+        # 프로파일별 기본 TR 설정
+        # ---------------------------
+        if self.df_manager.is_auto:
+            df_profile = self.model_profile
+        else:
+            df_profile = self.user_profile
+
+        if df_profile != self.last_effective_profile:
+            self.profile_change_time = sec_since_boot()
+        self.last_effective_profile = df_profile
+
+        if df_profile == self.df_profiles.traffic:
+            x_vel = [-30 / CV.MS_TO_KPH, -20 / CV.MS_TO_KPH, -10 / CV.MS_TO_KPH, 0.0,
+                     5 / CV.MS_TO_KPH, 10 / CV.MS_TO_KPH, 20 / CV.MS_TO_KPH, 30 / CV.MS_TO_KPH, 40 / CV.MS_TO_KPH]
+            y_dist = [1.45, 1.45, 1.45, 1.45, 1.4, 1.35, 1.3, 1.25, 1.2]
+            y_dist = self.global_profile_mod(x_vel, y_dist)
+            TR_base = interp(self.car_data.v_ego, x_vel, y_dist)
+        elif df_profile == self.df_profiles.stock:
+            TR_base = 1.45
+        elif df_profile == self.df_profiles.auto:
+            TR_base = DEFAULT_TR
+        elif df_profile == self.df_profiles.roadtrip:
+            TR_base = 1.8
+        else:
+            TR_base = DEFAULT_TR
+
+        # ---------------------------
+        # SNG(Fast-Go) 처리 (공통)
+        # ---------------------------
+        v_rel = self.lead_data.v_lead - self.car_data.v_ego
+        x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
+
+        if self.car_data.v_ego < self.sng_speed and not self.sng:
+            # 🚨 정차 진입
+            self.sng = True
+            TR_base = self.min_TR
+
+        if self.sng:
+            lead_go = (
+                    (x_lead > 2.0) or
+                    (v_rel is not None and v_rel > 0.05) or
+                    (self.lead_data.a_lead is not None and self.lead_data.a_lead > 0.1) or
+                    (self.lead_data.v_lead is not None and self.lead_data.v_lead > 0.2)
+            )
+            if lead_go:
+                # 🚨 출발 시점: min_TR 적용 + 1초 유지
+                TR_base = self.min_TR
+                self._sng_go_until = sec_since_boot() + 1.0
+                print("sng starting ==================>", TR_base)
+                self.sng = False
+
+        # 출발 후 유지 타이머
+        now = sec_since_boot()
+        if self._sng_go_until > 0.0:
+            if now <= self._sng_go_until:
+                TR_base = self.min_TR
+            else:
+                self._sng_go_until = 0.0
+
+        # ---------------------------
+        # 엔진브레이크 보정 (공통)
+        # ---------------------------
+        before = TR_base
+        TR_base = self.engine_brake_mod(TR_base)
+        if abs(TR_base - before) > 1e-3:
+            cloudlog.info(f"[DF] Engine brake applied: {before:.2f} → {TR_base:.2f}")
+
+        # ---------------------------
+        # 최종 안전값
+        # ---------------------------
+        TR_out = max(self._as_float(TR_base, DEFAULT_TR), float(self.min_TR))
         return TR_out
+
+    def engine_brake_mod(self, TR_base: float) -> float:
+        """
+        엔진브레이크 상황에서는 TR을 살짝 줄여줌
+        """
+        v_ego = self.car_data.v_ego
+        a_ego = self.car_data.a_ego
+        brake = self.car_data.brake_pressed
+        gear = getattr(self.car_data, "gear_shifter", None)
+
+        if v_ego > 5.0 and a_ego < -0.3 and not brake:
+            if gear in ("drive", None):
+                return max(self.min_TR, TR_base * 0.9)
+
+        print("engine_brake_mod============>", TR_base)
+        return TR_base
 
     # ---------------------------
     # Lead 업데이트
@@ -533,13 +625,7 @@ class DynamicFollow:
     # ---------------------------
     # 엔진브레이크 강화 (TR 보정)
     # ---------------------------
-    def engine_brake_mod(self, TR_base):
-
-        """앞차 거리와 속도차 기반 엔진 브레이크 적용.
-        - 0~40 km/h: 저속 부드러운 엔진 브레이크
-        - 40 km/h 이상: 기존 속도/거리 기반 엔진 브레이크
-        - 앞차 신호 끊겨도 일정 시간 유지(hold)
-        참고: 본 함수는 TR을 감소시키는 방향으로 보정하여, 페달 사용 시 감속 체감을 강화합니다."""
+    """def engine_brake_mod(self, TR_base):
 
         active = False
         v_kph = self.car_data.v_ego * 3.6
@@ -607,7 +693,7 @@ class DynamicFollow:
         else:
             active = False
             self.engine_brake_active = active
-        return TR_base
+        return TR_base"""
 
     # ---------------------------
     # Live 파라미터
