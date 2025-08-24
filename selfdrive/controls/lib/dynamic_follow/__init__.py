@@ -27,7 +27,9 @@ from common.data_collector import DataCollector
 travis = False
 DEFAULT_TR = 1.45   # 기본 TR : 1.45
 
-
+"""
+고속도로 100km 이상에서는 2.5 초 간격으로 가야 한다. (100km 에서는 69.45m 거리이다.)
+"""
 # ---------------------------
 # DistanceModController
 # ---------------------------
@@ -566,6 +568,11 @@ class DynamicFollow:
         # 최소/최대 안전거리
         min_safe_dist = interp(v_kph, [0., 20., 60., 100.], [8.0, 12.0, 30.0, 60.0])
         max_dist = interp(v_kph, [0., 40., 100.], [50.0, 80.0, 120.0])
+
+        # 100km/h 이상에서는 시간기반 최소거리 보정 (2.4초)
+        if v_kph >= 100:
+            v_mps = self.car_data.v_ego  # 이미 m/s 단위
+            min_safe_dist = max(min_safe_dist, v_mps * 2.4)
 
         # 앞차 신뢰도
         self.lead_stable_counter = getattr(self, "lead_stable_counter", 0)
