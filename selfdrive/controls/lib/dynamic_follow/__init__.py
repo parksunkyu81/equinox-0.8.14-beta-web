@@ -16,33 +16,39 @@ from common.data_collector import DataCollector
 travis = False
 DEFAULT_TR = 1.45   # 기본 TR
 
-# 공통 속도 테이블 (0 ~ 130 km/h)
+# ==========================
+# 속도-TR 매핑 테이블
+# ==========================
 X_VEL = [0,
          10 / 3.6, 20 / 3.6, 30 / 3.6, 40 / 3.6, 50 / 3.6, 60 / 3.6,
          70 / 3.6, 80 / 3.6,
          90 / 3.6, 100 / 3.6,
          110 / 3.6, 120 / 3.6, 130 / 3.6]
 
-# 모드별 TR 테이블
 Y_DIST_TABLE = {
-    "traffic": [1.3,
-                1.3, 1.3, 1.3, 1.3, 1.3, 1.3,
+    # 🚦 traffic 모드 (시내 촘촘, 고속은 넉넉)
+    "traffic": [1.1,
+                1.1, 1.15, 1.2, 1.25, 1.3, 1.3,
                 1.4, 1.4,
-                2.0, 2.0,
-                2.5, 2.5, 2.5],
+                2.0, 2.2,
+                2.4, 2.5, 2.6],
 
-    "eco":     [1.0,
-                1.0, 1.05, 1.1, 1.1, 1.15, 1.2,
+    # 🌱 ECO 모드 (저속 타이트 1.1~1.2, 고속은 여유있음)
+    "eco":     [1.1,
+                1.1, 1.12, 1.15, 1.18, 1.2, 1.2,
                 1.3, 1.4,
                 1.8, 2.0,
                 2.3, 2.5, 2.7],
 
-    "sport":   [0.9,
-                0.9, 0.9, 0.95, 1.0, 1.0, 1.05,
-                1.1, 1.2,
-                1.5, 1.6,
-                1.8, 2.0, 2.2]
+    # 🏎 SPORT 모드 (저속은 최소 1.0 보장, 고속은 2.4~2.6 확장)
+    "sport":   [1.0,    # 0 km/h
+                1.0, 1.0, 1.0, 1.05, 1.05, 1.05,   # 10~60 km/h
+                1.1, 1.2,                         # 70~80 km/h
+                1.5, 1.8,                         # 90~100 km/h
+                2.4, 2.5, 2.6]                    # 110~130 km/h
 }
+
+
 
 """
 | 장점                  | 설명                                              |
@@ -420,9 +426,16 @@ class DynamicFollow:
         # ===== 안전 처리 =====
         TR_out = self._as_float(TR_base, DEFAULT_TR)
 
-        # 🚨 저속 TR 최소 1.3 보장 (eco/traffic/sport 공통, 10 km/h 미만)
-        if self.car_data.v_ego < (10 / 3.6):  # 10 km/h ≈ 2.78 m/s
+        # 🚨 저속 TR 최소 1.3 보장 (모드 공통, 10 km/h 미만)
+        if self.car_data.v_ego < (10 / 3.6):
             TR_out = max(TR_out, 1.3)
+
+        # 🛣️ 고속 안전 TR 보장 (100~120~130km/h 구간)
+        if self.car_data.v_ego > (100 / 3.6):
+            # 속도 기반 선형 보간
+            x = [100 / 3.6, 120 / 3.6, 130 / 3.6]
+            y = [2.4, 2.6, 2.6]
+            TR_out = max(TR_out, interp(self.car_data.v_ego, x, y))
 
         if self.sng:
             TR_out = float(self.min_TR)
@@ -445,24 +458,22 @@ class DynamicFollow:
         x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 999.0
         v_rel = (self.lead_data.v_lead - v_ego) if self.lead_data.v_lead is not None else 999.0
 
-        # ===== 앞차 신뢰도(깜빡 끊김 필터) =====
+        # ===== 앞차 신뢰도 =====
         self.lead_stable_counter = getattr(self, "lead_stable_counter", 0)
         if self.lead_data.status:
             self.lead_stable_counter = min(self.lead_stable_counter + 1, 6)
         else:
             self.lead_stable_counter = max(self.lead_stable_counter - 1, -6)
-        lead_confident = self.lead_stable_counter >= -2  # 잠깐 사라져도 유지
+        lead_confident = self.lead_stable_counter >= -2
 
         # ===== 엔브 트리거/홀드 관리 =====
         hold_ms = 0.4
-        self._eb_hold_until = max(getattr(self, "_eb_hold_until", 0.0), now)  # 존재 안 하면 0
+        self._eb_hold_until = max(getattr(self, "_eb_hold_until", 0.0), now)
         trigger = False
 
-        # 기본 트리거(자차 감속이 큰 경우)
         if a_ego < -0.5:
             trigger = True
 
-        # 거리 + closing 기반 트리거(가까울수록 적극)
         if lead_confident and v_rel < 0:
             if x_lead < 35.0:
                 trigger = True
@@ -470,42 +481,38 @@ class DynamicFollow:
         if trigger:
             self._eb_hold_until = now + hold_ms
 
-        # ===== 기본 감소계수(모드별 베이스) =====
-        # reduction_factor가 클수록 더 "강하게" 줄임 (TR_new = TR_base / reduction_factor)
+        # ===== reduction_factor 관리 =====
         if df_profile == self.df_profiles.eco:
-            base_factor = 0.9  # eco는 완화
+            base_factor = 0.9
         elif df_profile == self.df_profiles.sport:
-            base_factor = 1.5  # sport는 강하게
+            base_factor = 1.5
         else:
-            base_factor = 1.0  # traffic 기본
+            base_factor = 1.0
 
         reduction_factor = 1.0
 
-        # 베이스 적용: 실제 트리거 또는 홀드 중일 때만
+        # 베이스 적용
         if now < self._eb_hold_until:
             reduction_factor = max(reduction_factor, base_factor)
 
-        # ===== 거리/closing에 따른 가산 강화 =====
-        # 근접일수록 추가 강화. sport는 더 세게.
+        # 거리/closing에 따른 가산 강화
         if lead_confident and v_rel < 0:
-            if x_lead < 15.0:  # 매우 근접
+            if x_lead < 15.0:
                 reduction_factor = max(reduction_factor, 1.6 if df_profile == self.df_profiles.sport else 1.3)
-            elif x_lead < 25.0:  # 근접
+            elif x_lead < 25.0:
                 reduction_factor = max(reduction_factor, 1.3 if df_profile == self.df_profiles.sport else 1.15)
-            elif x_lead < 40.0:  # 비교적 가까움
+            elif x_lead < 40.0:
                 reduction_factor = max(reduction_factor, 1.15 if df_profile == self.df_profiles.sport else 1.05)
 
-        # ===== 속도 구간별 캡/보정 =====
-        # 저속: 과도 축소 방지 / 중저속: 완만 / 고속: 더 강함
-        if v_ego < 10 / 3.6:  # < 10 km/h
-            reduction_factor = min(reduction_factor, 1.0)  # 저속에선 강제 축소 금지
-        elif v_ego < 30 / 3.6:  # 10~30 km/h
-            reduction_factor = min(reduction_factor, 1.2)  # 약하게만
-        elif v_ego > 70 / 3.6:  # > 70 km/h
-            reduction_factor = max(reduction_factor, 1.3)  # 고속은 강화
+        # 속도 구간별 보정
+        if v_ego < 10 / 3.6:
+            reduction_factor = min(reduction_factor, 1.0)
+        elif v_ego < 30 / 3.6:
+            reduction_factor = min(reduction_factor, 1.2)
+        elif v_ego > 70 / 3.6:
+            reduction_factor = max(reduction_factor, 1.3)
 
-        # ===== Low-speed(저속)에서도 앞차 있으면 "조금"만 줄이기(요청 반영) =====
-        # 10~30km/h & closing & 근접 시: 모드별 소폭만
+        # 저속 bump
         if 10 / 3.6 <= v_ego < 30 / 3.6 and lead_confident and v_rel < 0:
             if x_lead < 25.0:
                 bump = 1.15 if df_profile == self.df_profiles.sport else (
@@ -514,16 +521,17 @@ class DynamicFollow:
 
         # ===== 최종 TR 계산 =====
         TR_new = TR_base / reduction_factor
-
-        # 상대 하한(목표 대비 50%) 보장
         TR_new = max(TR_new, TR_target * 0.5)
-
-        # 절대 하한(0.5s) 보장
         TR_new = max(TR_new, 0.5)
-
-        # 저속(10km/h 미만) 절대 하한(1.3s) — 호출부에서 한 번 더 보장하지만 안전망으로 한 번 더
         if v_ego < 10 / 3.6:
             TR_new = max(TR_new, 1.3)
+
+        # ===== 엔진브레이크 발동 여부 변수 =====
+        # reduction_factor > 1.0 또는 trigger 걸려있으면 "작동중"으로 판단
+        eb_active = (reduction_factor > 1.0 or now < self._eb_hold_until)
+
+        # 디버깅/외부 확인용 저장
+        engine_brake_active = eb_active
 
         return TR_new
 

@@ -1107,12 +1107,18 @@ class Controls:
             clip(self.v_cruise_kph, MIN_SET_SPEED_KPH, self.max_speed_clu * self.speed_conv_to_ms * CV.MS_TO_KPH))
         controlsState.cruiseMaxSpeed = self.v_cruise_kph
 
-        if bool(self.sm['dynamicFollowData'].engineBrake):
+        """if bool(self.sm['dynamicFollowData'].engineBrake):
             v_ego_kph = CS.vEgo * CV.MS_TO_KPH  # v_ego는 보통 m/s 단위 → kph 변환
             drop_kph = self.calc_engine_brake_drop(v_ego_kph)
             self.engine_brake_speed = float(max(MIN_SET_SPEED_KPH, v_ego_kph - drop_kph))
             if controlsState.applyMaxSpeed >= self.engine_brake_speed:
                 controlsState.applyMaxSpeed = self.engine_brake_speed
+                self.engine_brake_active = True
+            else:
+                self.engine_brake_active = False"""
+
+        if bool(self.sm['dynamicFollowData'].engineBrake):
+            if controlsState.applyMaxSpeed >= self.engine_brake_speed:
                 self.engine_brake_active = True
             else:
                 self.engine_brake_active = False
@@ -1200,7 +1206,7 @@ class Controls:
         cs_send.carState.events = car_events
 
         # 콤마 페달 비활성화
-        # cs_send.carState.adaptiveCruise = self.engine_brake_active
+        cs_send.carState.adaptiveCruise = self.engine_brake_active
         self.pm.send('carState', cs_send)
 
         # carEvents - logged every second or on change
