@@ -642,9 +642,9 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   vlayout->addSpacing(10);
   vlayout->addLayout(layoutBtn_1, 1);
   vlayout->addSpacing(10);
-  vlayout->addLayout(layoutBtn_2, 1);
+  //vlayout->addLayout(layoutBtn_2, 1);
   vlayout->addSpacing(10);
-  vlayout->addLayout(layoutBtn_4, 1);
+  //vlayout->addLayout(layoutBtn_4, 1);
   vlayout->addSpacing(10);
   vlayout->addWidget(scroller, 1);
 
