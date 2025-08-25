@@ -453,8 +453,8 @@ class DynamicFollow:
             else:
                 TR_min = 1.0
 
-            # 보간 (sqrt easing)
-            x = min(self.car_data.v_ego / (20 / 3.6), 1.0)
+            # 보간 (sqrt easing → 자연스럽게 복귀, 0~1 보장)
+            x = max(0.0, min(self.car_data.v_ego / (20 / 3.6), 1.0))
             easing = math.sqrt(x)
             TR_out = TR_min * (1 - easing) + TR_target * easing
         else:
