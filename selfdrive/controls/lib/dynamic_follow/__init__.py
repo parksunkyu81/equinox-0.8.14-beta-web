@@ -115,8 +115,13 @@ class DynamicFollow:
         self.v_ego_retention = 2.5
         self.v_rel_retention = 1.75
 
-        self.sng_TR = DEFAULT_TR
-        self.sng_speed = 20 / CV.MS_TO_KPH
+        # --- SNG 설정(정지/출발) ---
+        self.sng_TR = 0.9  # 완전 정지 시 TR
+        self.sng_start_TR = 1.0  # 바퀴만 굴러도(출발 직후) TR
+        # 이미 있다면 유지, 없으면 기본값 세팅
+        self.sng_speed = getattr(self, "sng_speed", 20 / CV.MS_TO_KPH)  # SNG 해제 속도(≈20km/h)
+        # 센서 노이즈 때문에 0 근처 튐 방지용(선택)
+        self.sng_noise_v_threshold = 0.12  # m/s (≈0.4 km/h)
 
         self._setup_collector()
         self._setup_changing_variables()
