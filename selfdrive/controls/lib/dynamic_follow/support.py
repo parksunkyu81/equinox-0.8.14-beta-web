@@ -26,6 +26,16 @@ class dfProfiles:
   sport = 2
 
   to_profile = {0: 'traffic', 1: 'eco', 2: 'sport'}
-  to_idx = {v: k for k, v in to_profile.items()}
+  to_idx = {
+    "traffic": traffic,
+    "eco": eco,
+    "sport": sport,  # ← 반드시 포함
+  }
+
+  to_name = {
+    traffic: "traffic",
+    eco: "eco",
+    sport: "sport",
+  }
 
   default = traffic
