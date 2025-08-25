@@ -357,7 +357,7 @@ class DynamicFollow:
     # TR 계산 (_get_TR) - DistanceModController, SNG, 글로벌 TR, 최소1.8 적용
     # ---------------------------
     def _get_TR(self):
-        # ===== 프로파일 선택 (auto 제거) =====
+        # ===== 프로파일 선택 =====
         df_profile = self.user_profile
 
         if df_profile != self.last_effective_profile:
@@ -385,7 +385,7 @@ class DynamicFollow:
             self.sng = False
 
         if self.sng:
-            if x_lead > 1.5 or v_rel > 0.3:  # ← 0.03 → 0.3 으로 수정
+            if x_lead > 1.5 or v_rel > 0.3:
                 TR_base = self.sng_start_TR
                 self.sng = False
             else:
@@ -408,16 +408,22 @@ class DynamicFollow:
                     self.sng = False
 
         # ===== v_rel, a_lead 보정 =====
-        v_rel_factor = self.dmc_v_rel.update(v_rel)
-        a_lead_factor = self.dmc_a_rel.update(self.lead_data.a_lead - self.car_data.a_ego)
-        TR_base *= v_rel_factor
-        TR_base *= a_lead_factor
+        if self.car_data.v_ego > 1.5:  # 5 km/h 이상일 때만 보정
+            v_rel_factor = self.dmc_v_rel.update(v_rel)
+            a_lead_factor = self.dmc_a_rel.update(self.lead_data.a_lead - self.car_data.a_ego)
+            TR_base *= v_rel_factor
+            TR_base *= a_lead_factor
 
         # ===== 엔진브레이크 보정 =====
         TR_base = self.engine_brake_mod(TR_base, TR_target, df_profile)
 
         # ===== 안전 처리 =====
         TR_out = self._as_float(TR_base, DEFAULT_TR)
+
+        # 🚨 저속 TR 최소 1.3 보장 (eco/traffic/sport 공통, 10 km/h 미만)
+        if self.car_data.v_ego < (10 / 3.6):  # 10 km/h ≈ 2.78 m/s
+            TR_out = max(TR_out, 1.3)
+
         if self.sng:
             TR_out = float(self.min_TR)
         else:
@@ -427,30 +433,100 @@ class DynamicFollow:
 
     def engine_brake_mod(self, TR_base, TR_target, df_profile):
         """
-        엔진브레이크 상황에서 TR을 보정하는 함수
-        - traffic : 기본 보정 (1.0배)
-        - eco     : 완화 (최대 0.9배까지만 줄임 → 여유 유지)
-        - sport   : 강화 (최대 1.5배까지 줄임 → 더 타이트)
+        엔진브레이크 보정 (1.6 디젤 + 콤마페달, 운전자 직접 제동 환경 최적화)
+          - 거리/closing 기반 가중
+          - 속도 구간별 차등
+          - 모드별 강도(eco < traffic < sport)
+          - 잠깐 사라지는 앞차에 대한 홀드(0.4s)
         """
+        now = sec_since_boot()
+        v_ego = self.car_data.v_ego
+        a_ego = self.car_data.a_ego
+        x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 999.0
+        v_rel = (self.lead_data.v_lead - v_ego) if self.lead_data.v_lead is not None else 999.0
+
+        # ===== 앞차 신뢰도(깜빡 끊김 필터) =====
+        self.lead_stable_counter = getattr(self, "lead_stable_counter", 0)
+        if self.lead_data.status:
+            self.lead_stable_counter = min(self.lead_stable_counter + 1, 6)
+        else:
+            self.lead_stable_counter = max(self.lead_stable_counter - 1, -6)
+        lead_confident = self.lead_stable_counter >= -2  # 잠깐 사라져도 유지
+
+        # ===== 엔브 트리거/홀드 관리 =====
+        hold_ms = 0.4
+        self._eb_hold_until = max(getattr(self, "_eb_hold_until", 0.0), now)  # 존재 안 하면 0
+        trigger = False
+
+        # 기본 트리거(자차 감속이 큰 경우)
+        if a_ego < -0.5:
+            trigger = True
+
+        # 거리 + closing 기반 트리거(가까울수록 적극)
+        if lead_confident and v_rel < 0:
+            if x_lead < 35.0:
+                trigger = True
+
+        if trigger:
+            self._eb_hold_until = now + hold_ms
+
+        # ===== 기본 감소계수(모드별 베이스) =====
+        # reduction_factor가 클수록 더 "강하게" 줄임 (TR_new = TR_base / reduction_factor)
+        if df_profile == self.df_profiles.eco:
+            base_factor = 0.9  # eco는 완화
+        elif df_profile == self.df_profiles.sport:
+            base_factor = 1.5  # sport는 강하게
+        else:
+            base_factor = 1.0  # traffic 기본
+
         reduction_factor = 1.0
 
-        if self.car_data.a_ego < -0.5:  # 자차 강한 감속 상황
-            if df_profile == self.df_profiles.traffic:
-                reduction_factor = 1.0
-            elif df_profile == self.df_profiles.eco:
-                reduction_factor = 0.9
-            elif df_profile == self.df_profiles.sport:
-                reduction_factor = 1.5
+        # 베이스 적용: 실제 트리거 또는 홀드 중일 때만
+        if now < self._eb_hold_until:
+            reduction_factor = max(reduction_factor, base_factor)
 
+        # ===== 거리/closing에 따른 가산 강화 =====
+        # 근접일수록 추가 강화. sport는 더 세게.
+        if lead_confident and v_rel < 0:
+            if x_lead < 15.0:  # 매우 근접
+                reduction_factor = max(reduction_factor, 1.6 if df_profile == self.df_profiles.sport else 1.3)
+            elif x_lead < 25.0:  # 근접
+                reduction_factor = max(reduction_factor, 1.3 if df_profile == self.df_profiles.sport else 1.15)
+            elif x_lead < 40.0:  # 비교적 가까움
+                reduction_factor = max(reduction_factor, 1.15 if df_profile == self.df_profiles.sport else 1.05)
+
+        # ===== 속도 구간별 캡/보정 =====
+        # 저속: 과도 축소 방지 / 중저속: 완만 / 고속: 더 강함
+        if v_ego < 10 / 3.6:  # < 10 km/h
+            reduction_factor = min(reduction_factor, 1.0)  # 저속에선 강제 축소 금지
+        elif v_ego < 30 / 3.6:  # 10~30 km/h
+            reduction_factor = min(reduction_factor, 1.2)  # 약하게만
+        elif v_ego > 70 / 3.6:  # > 70 km/h
+            reduction_factor = max(reduction_factor, 1.3)  # 고속은 강화
+
+        # ===== Low-speed(저속)에서도 앞차 있으면 "조금"만 줄이기(요청 반영) =====
+        # 10~30km/h & closing & 근접 시: 모드별 소폭만
+        if 10 / 3.6 <= v_ego < 30 / 3.6 and lead_confident and v_rel < 0:
+            if x_lead < 25.0:
+                bump = 1.15 if df_profile == self.df_profiles.sport else (
+                    1.08 if df_profile == self.df_profiles.traffic else 1.05)
+                reduction_factor = max(reduction_factor, bump)
+
+        # ===== 최종 TR 계산 =====
         TR_new = TR_base / reduction_factor
 
-        # TR_target 대비 최소 50%
+        # 상대 하한(목표 대비 50%) 보장
         TR_new = max(TR_new, TR_target * 0.5)
 
-        # 절대 하한 (0.5s)
+        # 절대 하한(0.5s) 보장
         TR_new = max(TR_new, 0.5)
 
+        # 저속(10km/h 미만) 절대 하한(1.3s) — 호출부에서 한 번 더 보장하지만 안전망으로 한 번 더
+        if v_ego < 10 / 3.6:
+            TR_new = max(TR_new, 1.3)
+
         return TR_new
+
     # ---------------------------
     # Lead 업데이트
     # ---------------------------
