@@ -2,6 +2,8 @@
 import math
 import numpy as np
 import cereal.messaging as messaging
+import math
+
 from common.realtime import sec_since_boot, DT_MDL
 from common.numpy_fast import interp, clip, mean
 from common.conversions import Conversions as CV
@@ -19,33 +21,31 @@ DEFAULT_TR = 1.45   # 기본 TR
 # ==========================
 # 속도-TR 매핑 테이블
 # ==========================
+
 X_VEL = [0,
-         10 / 3.6, 20 / 3.6, 30 / 3.6, 40 / 3.6, 50 / 3.6, 60 / 3.6,
-         70 / 3.6, 80 / 3.6,
-         90 / 3.6, 100 / 3.6,
-         110 / 3.6, 120 / 3.6, 130 / 3.6]
+         10/3.6, 20/3.6, 30/3.6, 40/3.6, 50/3.6, 60/3.6,
+         70/3.6, 80/3.6,
+         90/3.6, 100/3.6,
+         110/3.6, 120/3.6, 130/3.6]
 
 Y_DIST_TABLE = {
-    # 🚦 traffic 모드 (시내 촘촘, 고속은 넉넉)
-    "traffic": [1.1,
-                1.1, 1.15, 1.2, 1.25, 1.3, 1.3,
-                1.4, 1.4,
-                2.0, 2.2,
-                2.4, 2.5, 2.6],
-
-    # 🌱 ECO 모드 (저속 타이트 1.1~1.2, 고속은 여유있음)
-    "eco":     [1.1,
-                1.1, 1.12, 1.15, 1.18, 1.2, 1.2,
+    "traffic": [1.0,
+                1.0, 1.0, 1.0, 1.1, 1.1, 1.2,
                 1.3, 1.4,
-                1.8, 2.0,
-                2.3, 2.5, 2.7],
+                2.0, 2.4,
+                2.5, 2.6, 2.6],
 
-    # 🏎 SPORT 모드 (저속은 최소 1.0 보장, 고속은 2.4~2.6 확장)
-    "sport":   [1.0,    # 0 km/h
-                1.0, 1.0, 1.0, 1.05, 1.05, 1.05,   # 10~60 km/h
-                1.1, 1.2,                         # 70~80 km/h
-                1.5, 1.8,                         # 90~100 km/h
-                2.4, 2.5, 2.6]                    # 110~130 km/h
+    "eco":     [1.1,
+                1.1, 1.1, 1.15, 1.15, 1.2, 1.25,
+                1.3, 1.5,
+                2.0, 2.4,
+                2.5, 2.6, 2.6],
+
+    "sport":   [0.9,
+                0.9, 0.95, 1.0, 1.0, 1.05, 1.1,
+                1.2, 1.3,
+                1.6, 2.0,
+                2.3, 2.5, 2.6]
 }
 
 
@@ -381,7 +381,7 @@ class DynamicFollow:
             raise Exception(f'Unknown profile type: {df_profile}')
 
         TR_target = interp(self.car_data.v_ego, X_VEL, y_dist)
-        TR_base = TR_target
+        """TR_base = TR_target
 
         # ===== SNG 모드 처리 =====
         v_rel = self.lead_data.v_lead - self.car_data.v_ego
@@ -440,7 +440,29 @@ class DynamicFollow:
         if self.sng:
             TR_out = float(self.min_TR)
         else:
-            TR_out = max(TR_out, float(self.min_TR))
+            TR_out = max(TR_out, float(self.min_TR))"""
+
+        # 출발 타이트 TR 적용 (0 ~ 20 km/h 보간 복귀)
+        if self.lead_data.status and self.lead_data.v_lead > 0 and self.car_data.v_ego < 20 / 3.6:
+            if df_profile == self.df_profiles.eco:
+                TR_min = 1.1
+            elif df_profile == self.df_profiles.traffic:
+                TR_min = 1.0
+            elif df_profile == self.df_profiles.sport:
+                TR_min = 0.9
+            else:
+                TR_min = 1.0
+
+            # 보간 (sqrt easing)
+            x = min(self.car_data.v_ego / (20 / 3.6), 1.0)
+            easing = math.sqrt(x)
+            TR_out = TR_min * (1 - easing) + TR_target * easing
+        else:
+            TR_out = TR_target
+
+        # 저속 최소 보장
+        if self.car_data.v_ego < 10 / 3.6:
+            TR_out = max(TR_out, 1.3)
 
         return TR_out
 
@@ -527,10 +549,7 @@ class DynamicFollow:
             TR_new = max(TR_new, 1.3)
 
         # ===== 엔진브레이크 발동 여부 변수 =====
-        # reduction_factor > 1.0 또는 trigger 걸려있으면 "작동중"으로 판단
         eb_active = (reduction_factor > 1.0 or now < self._eb_hold_until)
-
-        # 디버깅/외부 확인용 저장
         self.engine_brake_active = eb_active
 
         return TR_new
