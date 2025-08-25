@@ -531,7 +531,7 @@ class DynamicFollow:
         eb_active = (reduction_factor > 1.0 or now < self._eb_hold_until)
 
         # 디버깅/외부 확인용 저장
-        engine_brake_active = eb_active
+        self.engine_brake_active = eb_active
 
         return TR_new
 
