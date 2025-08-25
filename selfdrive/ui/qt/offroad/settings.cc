@@ -549,8 +549,8 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
 
   QString dynamicTR_Gap = QString::fromStdString(Params().get("DynamicTRGap"));
   if(dynamicTR_Gap.length() == 0)
-    dynamicTR_Gap = "auto";
-  QPushButton* dynamicTRGapBtn = new QPushButton("Dynamic Follow Profile : " + dynamicTR_Gap);
+    dynamicTR_Gap = "traffic";
+  QPushButton* dynamicTRGapBtn = new QPushButton("Accel mode : " + dynamicTR_Gap);
   dynamicTRGapBtn->setObjectName("dynamicTRGapBtn");
 
   connect(dynamicTRGapBtn, &QPushButton::clicked, [=]() { main_layout->setCurrentWidget(dynamicTRGap); });
@@ -559,8 +559,8 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   connect(dynamicTRGap, &DynamicTRGap::selected, [=]() {
      QString dynamicTR_gap = QString::fromStdString(Params().get("DynamicTRGap"));
      if(dynamicTR_gap.length() == 0)
-       dynamicTR_gap = "auto";
-     dynamicTRGapBtn->setText("Dynamic Follow Profile : " + dynamicTR_gap);
+       dynamicTR_gap = "traffic";
+     dynamicTRGapBtn->setText("Accel mode : " + dynamicTR_gap);
      main_layout->setCurrentWidget(homeScreen);
   });
   main_layout->addWidget(dynamicTRGap);
@@ -569,7 +569,7 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   layoutBtn_1->addSpacing(10);
 
   // =============================================================================================================== //
-  QString min_tr = QString::fromStdString(Params().get("minTR"));
+  /*QString min_tr = QString::fromStdString(Params().get("minTR"));
   if(min_tr.length() == 0)
     min_tr = "0.9";
   QPushButton* minTrBtn = new QPushButton("Dynamic Follow Min TR (0.85 to 1.3, DEF:0.9) : " + min_tr);
@@ -588,9 +588,9 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   main_layout->addWidget(minTR);
   QHBoxLayout* layoutBtn_2 = new QHBoxLayout(homeWidget);
   layoutBtn_2->addWidget(minTrBtn);
-  layoutBtn_2->addSpacing(10);
+  layoutBtn_2->addSpacing(10);*/
   // =============================================================================================================== //
-  QString global_df_mod = QString::fromStdString(Params().get("globalDfMod"));
+  /*QString global_df_mod = QString::fromStdString(Params().get("globalDfMod"));
   if(global_df_mod.length() == 0)
     global_df_mod = "1.0";
   QPushButton* globalDfModBtn = new QPushButton("Dynamic Follow multiplier (0.85 to 2.5) : " + global_df_mod);
@@ -609,7 +609,7 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   main_layout->addWidget(globalDfMod);
   QHBoxLayout* layoutBtn_4 = new QHBoxLayout(homeWidget);
   layoutBtn_4->addWidget(globalDfModBtn);
-  layoutBtn_4->addSpacing(10);
+  layoutBtn_4->addSpacing(10);*/
   // =============================================================================================================== //
 
   QString lateral_control = QString::fromStdString(Params().get("LateralControl"));
@@ -858,7 +858,7 @@ DynamicTRGap::DynamicTRGap(QWidget* parent): QWidget(parent) {
   QScroller::grabGesture(list->viewport(), QScroller::LeftMouseButtonGesture);
   list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 
-  QStringList items = {"traffic", "stock", "roadtrip", "auto"};
+  QStringList items = {"traffic", "eco", "sport"};
   list->addItems(items);
   list->setCurrentRow(0);
 
