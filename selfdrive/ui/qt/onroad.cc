@@ -647,12 +647,12 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.drawEllipse(x - radius / 2, y1 - radius / 2, radius, radius);
   textColor = QColor(255, 127, 0, 200);
 
-  str.sprintf("%.4f", accel_factor);
+  str.sprintf("%.3f", accel_factor);
 
   configFont(p, "Open Sans", 38, "Bold");
   drawText(p, x, y1-20, "AccelFactor", 200);
 
-  configFont(p, "Open Sans", 38, "Bold");
+  configFont(p, "Open Sans", 48, "Bold");
   drawTextWithColor(p, x, y1+50, str, textColor);
   p.setOpacity(1.0);
 
@@ -665,12 +665,12 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.drawEllipse(x - radius / 2, y1 - radius / 2, radius, radius);
   textColor = QColor(255, 127, 0, 200);
 
-  str.sprintf("%.4f", friction);
+  str.sprintf("%.3f", friction);
 
   configFont(p, "Open Sans", 38, "Bold");
   drawText(p, x, y1-20, "Friction", 200);
 
-  configFont(p, "Open Sans", 38, "Bold");
+  configFont(p, "Open Sans", 48, "Bold");
   drawTextWithColor(p, x, y1+50, str, textColor);
   p.setOpacity(1.0);
 
