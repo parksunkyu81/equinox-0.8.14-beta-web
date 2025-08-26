@@ -1169,6 +1169,8 @@ class Controls:
         controlsState.dynamicTRValue = float(self.sm['dynamicFollowData'].mpcTR)
         # engine brake is active (20250819)
         controlsState.engineBrake = bool(self.sm['dynamicFollowData'].engineBrake)
+
+        print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
         # comma pedal degree (20250826)
         controlsState.commaPedalPercent = int(CC.gasCmd.pedal)
 
