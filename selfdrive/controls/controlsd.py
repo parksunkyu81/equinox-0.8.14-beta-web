@@ -1041,8 +1041,8 @@ class Controls:
             CC.actuatorsOutput = self.last_actuators
             self.steer_limited = abs(CC.actuators.steer - CC.actuatorsOutput.steer) > 1e-2
             # 콤마 페달 GAS 값 보냄
-            self.comma_pedal = CC.actuators.gas
-            print("self.comma_pedal ===============", self.comma_pedal)
+            self.comma_pedal = CC.actuatorsOutput.gas
+            #print("self.comma_pedal ===============", self.comma_pedal)
 
         force_decel = (self.sm['driverMonitoringState'].awarenessStatus < 0.) or \
                       (self.state == State.softDisabling)
