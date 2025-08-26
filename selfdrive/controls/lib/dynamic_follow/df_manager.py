@@ -47,7 +47,7 @@ class dfManager:
 
   @property
   def is_auto(self):
-    return self.cur_user_profile == self.df_profiles.traffic
+    return self.cur_user_profile == self.df_profiles.long
 
   @property
   def can_show_alert(self):
