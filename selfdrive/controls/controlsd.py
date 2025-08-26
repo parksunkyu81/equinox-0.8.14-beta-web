@@ -181,6 +181,8 @@ class Controls:
         self.roadLimitSpeed = 0
         self.roadLimitSpeedLeftDist = 0
         self.engine_brake_speed = 0.
+        # 콤마 페달 값
+        self.comma_pedal = 0.
 
         self.slow_on_curves = Params().get_bool('SccSmootherSlowOnCurves')
         self.safe_distance_speed = Params().get_bool('SafeDistanceSpeed')
@@ -1038,6 +1040,8 @@ class Controls:
             self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
             CC.actuatorsOutput = self.last_actuators
             self.steer_limited = abs(CC.actuators.steer - CC.actuatorsOutput.steer) > 1e-2
+            # 콤마 페달 GAS 값 보냄
+            self.comma_pedal = CC.actuators.gas
 
         force_decel = (self.sm['driverMonitoringState'].awarenessStatus < 0.) or \
                       (self.state == State.softDisabling)
@@ -1173,8 +1177,8 @@ class Controls:
         print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
 
         # comma pedal degree (20250826)
-        controlsState.commaPedalPercent = float(actuators.gas)
-        print(f"comma_pedal={actuators.gas:.2f}")
+        controlsState.commaPedalPercent = float(self.comma_pedal)
+        print(f"comma_pedal={self.comma_pedal:.2f}")
 
         controlsState.totalCameraOffset = totalCameraOffset
 
