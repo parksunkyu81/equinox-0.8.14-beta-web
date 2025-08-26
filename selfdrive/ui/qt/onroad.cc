@@ -835,25 +835,26 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
 
   // === 엔진브레이크 ON/OFF 표시 ===
-  QString str;
-  QColor textColor;
+  QString str3;
+  QColor engineBrakeColor;
 
   if (engineBrake_bool) {
-    str = "ON";
-    textColor = QColor(120, 255, 120, 200);   // 초록
+    str3 = QString("ON");
+    engineBrakeColor = QColor(120, 255, 120, 200);   // 초록
   } else {
-    str = "OFF";
-    textColor = QColor(254, 32, 32, 200);     // 빨강
+    str3 = QString("OFF");
+    engineBrakeColor = QColor(254, 32, 32, 200);     // 빨강
   }
 
   configFont(p, "Open Sans", textSize, "Bold");
-  drawTextWithColor(p, x, y2 - 20, str, textColor);
+  drawTextWithColor(p, x, y2 - 20, str3, engineBrakeColor);
 
   // === 콤마 페달 퍼센트 표시 ===
-  QString str2 = QString("%1%").arg(commaPedalPercent);
+  QString str4 = QString("%1%").arg(commaPedalPercent);
   configFont(p, "Open Sans", textSize, "Bold");
   QColor pedalColor = QColor(155, 255, 155, 200);   // 연두
-  drawTextWithColor(p, x, y2 + 50, str2, pedalColor);
+  drawTextWithColor(p, x, y2 + 50, str4, pedalColor);
+
   p.setOpacity(1.0);
 
 
