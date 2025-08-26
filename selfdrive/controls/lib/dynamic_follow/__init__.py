@@ -29,25 +29,24 @@ X_VEL = [0,
          110/3.6, 120/3.6, 130/3.6]
 
 Y_DIST_TABLE = {
-    "traffic": [1.0,
+    "medium": [1.0,
                 1.0, 1.0, 1.0, 1.1, 1.1, 1.2,
                 1.3, 1.4,
                 2.0, 2.4,
                 2.5, 2.6, 2.6],
 
-    "eco":     [1.1,
+    "long":     [1.1,
                 1.1, 1.1, 1.15, 1.15, 1.2, 1.25,
                 1.3, 1.5,
                 2.0, 2.4,
                 2.5, 2.6, 2.6],
 
-    "sport":   [0.9,
+    "short":   [0.9,
                 0.9, 0.95, 1.0, 1.0, 1.05, 1.1,
                 1.2, 1.3,
                 1.6, 2.0,
                 2.3, 2.5, 2.6]
 }
-
 
 
 """
@@ -363,116 +362,60 @@ class DynamicFollow:
     # TR 계산 (_get_TR) - DistanceModController, SNG, 글로벌 TR, 최소1.8 적용
     # ---------------------------
     def _get_TR(self):
-        # ===== 프로파일 선택 =====
+        """
+        DynamicFollow TR 계산
+          - 프로파일(short/medium/long)별 TR 설정
+          - 출발 직후 최소 보장
+          - 엔진브레이크 보정까지 포함
+        """
         df_profile = self.user_profile
 
-        if df_profile != self.last_effective_profile:
-            self.profile_change_time = sec_since_boot()
-        self.last_effective_profile = df_profile
-
-        # ===== 속도 기반 TR 산출 =====
-        if df_profile == self.df_profiles.traffic:
-            y_dist = Y_DIST_TABLE["traffic"]
-        elif df_profile == self.df_profiles.eco:
-            y_dist = Y_DIST_TABLE["eco"]
-        elif df_profile == self.df_profiles.sport:
-            y_dist = Y_DIST_TABLE["sport"]
+        # ===== 프로파일 선택 =====
+        if df_profile == self.df_profiles.long:
+            y_dist = Y_DIST_TABLE["long"]
+        elif df_profile == self.df_profiles.medium:
+            y_dist = Y_DIST_TABLE["medium"]
+        elif df_profile == self.df_profiles.short:
+            y_dist = Y_DIST_TABLE["short"]
         else:
             raise Exception(f'Unknown profile type: {df_profile}')
 
+        # ===== 속도 기반 TR 산출 =====
         TR_target = interp(self.car_data.v_ego, X_VEL, y_dist)
-        """TR_base = TR_target
 
-        # ===== SNG 모드 처리 =====
-        v_rel = self.lead_data.v_lead - self.car_data.v_ego
-        x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 100.0
-
-        if self.car_data.v_ego > self.sng_speed:
-            self.sng = False
-
-        if self.sng:
-            if x_lead > 1.5 or v_rel > 0.3:
-                TR_base = self.sng_start_TR
-                self.sng = False
-            else:
-                if self.car_data.v_ego < 0.6:
-                    TR_base = self.sng_TR
-                else:
-                    TR_base = self.sng_start_TR
-            TR_base = max(TR_base, self.min_TR)
-        else:
-            if (self.car_data.v_ego >= self.sng_speed or v_rel > 0.2):
-                TR_base = TR_target
-            else:
-                self.sng = True
-                x = [self.sng_speed * 0.7, self.sng_speed]
-                y = [self.sng_TR, TR_target]
-                TR_base = interp(self.car_data.v_ego, x, y)
-                if v_rel > 0.2:
-                    reduction_ratio = interp(min(v_rel, 1.5), [0.2, 1.5], [1.0, 0.7])
-                    TR_base *= reduction_ratio
-                    self.sng = False
-
-        # ===== v_rel, a_lead 보정 =====
-        if self.car_data.v_ego > 1.5:  # 5 km/h 이상일 때만 보정
-            v_rel_factor = self.dmc_v_rel.update(v_rel)
-            a_lead_factor = self.dmc_a_rel.update(self.lead_data.a_lead - self.car_data.a_ego)
-            TR_base *= v_rel_factor
-            TR_base *= a_lead_factor
-
-        # ===== 엔진브레이크 보정 =====
-        TR_base = self.engine_brake_mod(TR_base, TR_target, df_profile)
-
-        # ===== 안전 처리 =====
-        TR_out = self._as_float(TR_base, DEFAULT_TR)
-
-        # 🚨 저속 TR 최소 1.3 보장 (모드 공통, 10 km/h 미만)
-        if self.car_data.v_ego < (10 / 3.6):
-            TR_out = max(TR_out, 1.3)
-
-        # 🛣️ 고속 안전 TR 보장 (100~120~130km/h 구간)
-        if self.car_data.v_ego > (100 / 3.6):
-            # 속도 기반 선형 보간
-            x = [100 / 3.6, 120 / 3.6, 130 / 3.6]
-            y = [2.4, 2.6, 2.6]
-            TR_out = max(TR_out, interp(self.car_data.v_ego, x, y))
-
-        if self.sng:
-            TR_out = float(self.min_TR)
-        else:
-            TR_out = max(TR_out, float(self.min_TR))"""
-
-        # 출발 타이트 TR 적용 (0 ~ 20 km/h 보간 복귀)
+        # ===== 출발 타이트 TR 적용 (0 ~ 20 km/h 보간 복귀) =====
         if self.lead_data.status and self.lead_data.v_lead > 0 and self.car_data.v_ego < 20 / 3.6:
-            if df_profile == self.df_profiles.eco:
+            if df_profile == self.df_profiles.long:
                 TR_min = 1.1
-            elif df_profile == self.df_profiles.traffic:
+            elif df_profile == self.df_profiles.medium:
                 TR_min = 1.0
-            elif df_profile == self.df_profiles.sport:
+            elif df_profile == self.df_profiles.short:
                 TR_min = 0.9
             else:
                 TR_min = 1.0
 
-            # 보간 (sqrt easing → 자연스럽게 복귀, 0~1 보장)
             x = max(0.0, min(self.car_data.v_ego / (20 / 3.6), 1.0))
             easing = math.sqrt(x)
             TR_out = TR_min * (1 - easing) + TR_target * easing
         else:
             TR_out = TR_target
 
-        # 저속 최소 보장
+        # ===== 출발 직후 최소 보장 =====
         if self.car_data.v_ego < 10 / 3.6:
-            TR_out = max(TR_out, 1.3)
+            TR_out = max(TR_out, 1.0)
+
+        # ===== 엔진브레이크 보정 적용 =====
+        TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile)
 
         return TR_out
 
     def engine_brake_mod(self, TR_base, TR_target, df_profile):
         """
-        엔진브레이크 보정 (1.6 디젤 + 콤마페달, 운전자 직접 제동 환경 최적화)
+        엔진브레이크 보정
           - 거리/closing 기반 가중
           - 속도 구간별 차등
-          - 모드별 강도(eco < traffic < sport)
-          - 잠깐 사라지는 앞차에 대한 홀드(0.4s)
+          - 모드별 강도
+          - 앞차 사라짐 대비 홀드
         """
         now = sec_since_boot()
         v_ego = self.car_data.v_ego
@@ -486,29 +429,27 @@ class DynamicFollow:
             self.lead_stable_counter = min(self.lead_stable_counter + 1, 6)
         else:
             self.lead_stable_counter = max(self.lead_stable_counter - 1, -6)
-        lead_confident = self.lead_stable_counter >= -2
+        lead_confident = self.lead_stable_counter >= -4  # 완화
 
         # ===== 엔브 트리거/홀드 관리 =====
         hold_ms = 0.4
         self._eb_hold_until = max(getattr(self, "_eb_hold_until", 0.0), now)
         trigger = False
 
-        if a_ego < -0.5:
+        if a_ego < -0.5:  # 자차 감속 강할 때
             trigger = True
-
-        if lead_confident and v_rel < 0:
-            if x_lead < 35.0:
-                trigger = True
+        if lead_confident and x_lead < 35.0:  # 앞차와 가까움
+            trigger = True
 
         if trigger:
             self._eb_hold_until = now + hold_ms
 
         # ===== reduction_factor 관리 =====
-        if df_profile == self.df_profiles.eco:
+        if df_profile == self.df_profiles.long:
             base_factor = 0.9
-        elif df_profile == self.df_profiles.sport:
+        elif df_profile == self.df_profiles.medium:
             base_factor = 1.5
-        else:
+        else:  # short
             base_factor = 1.0
 
         reduction_factor = 1.0
@@ -520,11 +461,11 @@ class DynamicFollow:
         # 거리/closing에 따른 가산 강화
         if lead_confident and v_rel < 0:
             if x_lead < 15.0:
-                reduction_factor = max(reduction_factor, 1.6 if df_profile == self.df_profiles.sport else 1.3)
+                reduction_factor = max(reduction_factor, 1.6 if df_profile == self.df_profiles.short else 1.3)
             elif x_lead < 25.0:
-                reduction_factor = max(reduction_factor, 1.3 if df_profile == self.df_profiles.sport else 1.15)
+                reduction_factor = max(reduction_factor, 1.3 if df_profile == self.df_profiles.short else 1.15)
             elif x_lead < 40.0:
-                reduction_factor = max(reduction_factor, 1.15 if df_profile == self.df_profiles.sport else 1.05)
+                reduction_factor = max(reduction_factor, 1.15 if df_profile == self.df_profiles.short else 1.05)
 
         # 속도 구간별 보정
         if v_ego < 10 / 3.6:
@@ -537,8 +478,8 @@ class DynamicFollow:
         # 저속 bump
         if 10 / 3.6 <= v_ego < 30 / 3.6 and lead_confident and v_rel < 0:
             if x_lead < 25.0:
-                bump = 1.15 if df_profile == self.df_profiles.sport else (
-                    1.08 if df_profile == self.df_profiles.traffic else 1.05)
+                bump = 1.15 if df_profile == self.df_profiles.short else (
+                    1.08 if df_profile == self.df_profiles.long else 1.05)
                 reduction_factor = max(reduction_factor, bump)
 
         # ===== 최종 TR 계산 =====
@@ -548,9 +489,12 @@ class DynamicFollow:
         if v_ego < 10 / 3.6:
             TR_new = max(TR_new, 1.3)
 
-        # ===== 엔진브레이크 발동 여부 변수 =====
-        eb_active = (reduction_factor > 1.0 or now < self._eb_hold_until)
-        self.engine_brake_active = eb_active
+        # ===== 엔진브레이크 활성 플래그 =====
+        self.engine_brake_active = (trigger or reduction_factor > 1.0 or now < self._eb_hold_until)
+
+        # ===== 디버깅 로그 =====
+        print(f"[EB] v={v_ego:.1f}m/s, x_lead={x_lead:.1f}m, v_rel={v_rel:.1f}m/s, "
+              f"rf={reduction_factor:.2f}, TR={TR_new:.2f}, active={self.engine_brake_active}")
 
         return TR_new
 

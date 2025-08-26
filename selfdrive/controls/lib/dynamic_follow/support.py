@@ -21,21 +21,21 @@ class dfData:
 
 
 class dfProfiles:
-  traffic = 0
-  eco = 1
-  sport = 2
+  long = 0
+  medium = 1
+  short = 2
 
-  to_profile = {0: 'traffic', 1: 'eco', 2: 'sport'}
+  to_profile = {0: 'long', 1: 'medium', 2: 'short'}
   to_idx = {
-    "traffic": traffic,
-    "eco": eco,
-    "sport": sport,  # ← 반드시 포함
+    "long": long,
+    "medium": medium,
+    "short": short,  # ← 반드시 포함
   }
 
   to_name = {
-    traffic: "traffic",
-    eco: "eco",
-    sport: "sport",
+    long: "long",
+    medium: "medium",
+    short: "short",
   }
 
-  default = traffic
+  default = long

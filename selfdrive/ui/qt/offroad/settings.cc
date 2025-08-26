@@ -549,8 +549,8 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
 
   QString dynamicTR_Gap = QString::fromStdString(Params().get("DynamicTRGap"));
   if(dynamicTR_Gap.length() == 0)
-    dynamicTR_Gap = "traffic";
-  QPushButton* dynamicTRGapBtn = new QPushButton("Accel mode : " + dynamicTR_Gap);
+    dynamicTR_Gap = "long";
+  QPushButton* dynamicTRGapBtn = new QPushButton("Following Distince Mode : " + dynamicTR_Gap);
   dynamicTRGapBtn->setObjectName("dynamicTRGapBtn");
 
   connect(dynamicTRGapBtn, &QPushButton::clicked, [=]() { main_layout->setCurrentWidget(dynamicTRGap); });
@@ -559,8 +559,8 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   connect(dynamicTRGap, &DynamicTRGap::selected, [=]() {
      QString dynamicTR_gap = QString::fromStdString(Params().get("DynamicTRGap"));
      if(dynamicTR_gap.length() == 0)
-       dynamicTR_gap = "traffic";
-     dynamicTRGapBtn->setText("Accel mode : " + dynamicTR_gap);
+       dynamicTR_gap = "long";
+     dynamicTRGapBtn->setText("Following Distince Mode : " + dynamicTR_gap);
      main_layout->setCurrentWidget(homeScreen);
   });
   main_layout->addWidget(dynamicTRGap);

@@ -652,7 +652,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   configFont(p, "Open Sans", 38, "Bold");
   drawText(p, x, y1-20, "AccelFactor", 200);
 
-  configFont(p, "Open Sans", 48, "Bold");
+  configFont(p, "Open Sans", 52, "Bold");
   drawTextWithColor(p, x, y1+50, str, textColor);
   p.setOpacity(1.0);
 
@@ -670,7 +670,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   configFont(p, "Open Sans", 38, "Bold");
   drawText(p, x, y1-20, "Friction", 200);
 
-  configFont(p, "Open Sans", 48, "Bold");
+  configFont(p, "Open Sans", 52, "Bold");
   drawTextWithColor(p, x, y1+50, str, textColor);
   p.setOpacity(1.0);
 
