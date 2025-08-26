@@ -431,12 +431,12 @@ class DynamicFollow:
         # 현재 TR
         TR_current = (x_lead / v_ego) if v_ego > 0.5 else 99.0
 
-        # 히스테리시스 임계
+        # 히스테리시스 임계 (PSK)
         TR_low = max(0.6, TR_target - 0.2)
-        TR_high = TR_target + 0.2
+        TR_high = TR_target + 0.5   # 기존보다 0.5초 먼저 EB 인식
 
         # 홀드 관리
-        base_hold_s = 0.4
+        base_hold_s = 0.8  # PSK (EB가 켜졌을 때 최소 유지 시간은 0.4초)
         dynamic_hold = min(2.0, max(0.0, (x_lead / max(v_ego, 0.1)) - 0.5))
         hold_s = base_hold_s + dynamic_hold  # 속도/거리 비례 홀드 확장
 

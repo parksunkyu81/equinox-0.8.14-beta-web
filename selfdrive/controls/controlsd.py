@@ -1122,12 +1122,18 @@ class Controls:
 
         cs_send = messaging.new_message('carState')
 
-        if bool(self.sm['dynamicFollowData'].engineBrake):
+        """if bool(self.sm['dynamicFollowData'].engineBrake):
             if controlsState.applyMaxSpeed >= self.engine_brake_speed:
                 # 콤마 페달 비활성화
                 cs_send.carState.adaptiveCruise = True
             else:
-                cs_send.carState.adaptiveCruise = False
+                cs_send.carState.adaptiveCruise = False"""
+
+        if bool(self.sm['dynamicFollowData'].engineBrake):
+            cs_send.carState.adaptiveCruise = False
+        else:
+            cs_send.carState.adaptiveCruise = True
+
 
         if controlsState.applyMaxSpeed == controlsState.cruiseMaxSpeed:
             controlsState.vCruise = float(controlsState.cruiseMaxSpeed)
@@ -1211,7 +1217,6 @@ class Controls:
 
         # carState
         car_events = self.events.to_msg()
-        #cs_send = messaging.new_message('carState')
         cs_send.valid = CS.canValid
         cs_send.carState = CS
         cs_send.carState.events = car_events
