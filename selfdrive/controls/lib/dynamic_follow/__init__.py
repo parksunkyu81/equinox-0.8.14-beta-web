@@ -411,11 +411,12 @@ class DynamicFollow:
 
     def engine_brake_mod(self, TR_base, TR_target, df_profile):
         """
-        엔진브레이크 보정 (예상 TR 미달 시에만 EB 활성)
+        엔진브레이크 보정 (완화 버전)
+          - 앞차가 인식되면 EB 가능 (lead_confident 완화)
+          - 트리거: TR_current < TR_high (완화됨)
           - 히스테리시스: TR_low / TR_high = TR_target ± 0.2s (TR_low 최소 0.6s)
-          - 트리거: lead_confident 이고 TR_current < TR_low (옵션: v_rel < 0)
-          - 홀드: 0.4s (트리거시에만 연장)
-          - 리덕션 팩터는 EB 활성 상태에서만 적용 (비활성 시 1.0)
+          - 홀드: 0.4s + 거리/속도 비례 확장
+          - 리덕션 팩터는 EB 활성 상태에서만 적용
         """
         now = sec_since_boot()
 
@@ -424,13 +425,8 @@ class DynamicFollow:
         x_lead = float(self.lead_data.x_lead) if self.lead_data.x_lead is not None else 9e9
         v_rel = (self.lead_data.v_lead - v_ego) if self.lead_data.v_lead is not None else 9e9
 
-        # 앞차 신뢰도
-        self.lead_stable_counter = getattr(self, "lead_stable_counter", 0)
-        if self.lead_data.status:
-            self.lead_stable_counter = min(self.lead_stable_counter + 1, 6)
-        else:
-            self.lead_stable_counter = max(self.lead_stable_counter - 1, -6)
-        lead_confident = (self.lead_stable_counter >= -2)
+        # 앞차 신뢰도 (완화) → status만 True면 인정
+        lead_confident = bool(self.lead_data.status)
 
         # 현재 TR
         TR_current = (x_lead / v_ego) if v_ego > 0.5 else 99.0
@@ -440,24 +436,27 @@ class DynamicFollow:
         TR_high = TR_target + 0.2
 
         # 홀드 관리
-        hold_s = 0.4
+        base_hold_s = 0.4
+        dynamic_hold = min(2.0, max(0.0, (x_lead / max(v_ego, 0.1)) - 0.5))
+        hold_s = base_hold_s + dynamic_hold  # 속도/거리 비례 홀드 확장
+
         self._eb_hold_until = getattr(self, "_eb_hold_until", 0.0)
         eb_active = (now < self._eb_hold_until)
 
-        # 트리거: 예상 TR 미달(옵션으로 closing 조건을 함께 쓰려면 `and v_rel < 0` 추가)
-        trigger = bool(lead_confident and (TR_current < TR_low))
+        # 트리거 (완화: TR_high 기준)
+        trigger = bool(lead_confident and (TR_current < TR_high))
         if trigger:
             self._eb_hold_until = now + hold_s
             eb_active = True
         else:
             # 안전 여유 회복 + 홀드 종료면 끔
-            if (TR_current > TR_high) and (now >= self._eb_hold_until):
+            if (TR_current > TR_high * 1.2) and (now >= self._eb_hold_until):
                 eb_active = False
 
-        # 리덕션 팩터: EB 활성일 때만 >1.0로 상승
+        # 리덕션 팩터: EB 활성일 때만
         reduction_factor = 1.0
         if eb_active:
-            # 프로필별 기본 강도 (long<medium<short)
+            # 프로필별 기본 강도
             if df_profile == self.df_profiles.long:
                 reduction_factor = max(reduction_factor, 1.10)
             elif df_profile == self.df_profiles.medium:
@@ -474,11 +473,11 @@ class DynamicFollow:
                 elif x_lead < 40.0:
                     reduction_factor = max(reduction_factor, 1.15 if df_profile == self.df_profiles.short else 1.05)
 
-            # 고속 보정은 활성 상태에서만 약하게
+            # 고속 보정
             if v_ego > 70.0 / 3.6:
                 reduction_factor = max(reduction_factor, 1.20)
 
-            # 저속에서는 과도한 EB 억제
+            # 저속에서는 억제
             if v_ego < 10.0 / 3.6:
                 reduction_factor = min(reduction_factor, 1.0)
 
@@ -489,16 +488,16 @@ class DynamicFollow:
         if v_ego < 10.0 / 3.6:
             TR_new = max(TR_new, 1.3)
 
-        # 활성 플래그: 리덕션 크기와 무관, 홀드/트리거 기반
+        # 활성 플래그
         self.engine_brake_active = eb_active
 
-        # (옵션) controlsd 비교용 임계 속도
+        # 비교용 속도
         self.engine_brake_speed = (x_lead / TR_high) if TR_high > 0.1 else 0.0
 
         # 디버그 로그
         print(f"[EB] v={v_ego:.1f} m/s, x_lead={x_lead:.1f} m, v_rel={v_rel:.1f} m/s, "
               f"TRcur={TR_current:.2f}s, TRtgt={TR_target:.2f}s, rf={reduction_factor:.2f}, "
-              f"active={self.engine_brake_active}")
+              f"hold_s={hold_s:.2f}, active={self.engine_brake_active}")
 
         return TR_new
 
