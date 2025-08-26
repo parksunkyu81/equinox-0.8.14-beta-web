@@ -433,12 +433,12 @@ class DynamicFollow:
 
         # ===== 엔브 트리거/홀드 관리 =====
         hold_ms = 0.4
-        self._eb_hold_until = max(getattr(self, "_eb_hold_until", 0.0), now)
+        self._eb_hold_until = getattr(self, "_eb_hold_until", 0.0)
         trigger = False
 
-        if a_ego < -0.5:  # 자차 감속 강할 때
+        if a_ego < -0.5:
             trigger = True
-        if lead_confident and x_lead < 35.0:  # 앞차와 가까움
+        if lead_confident and x_lead < 35.0:
             trigger = True
 
         if trigger:

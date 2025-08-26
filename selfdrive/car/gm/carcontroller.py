@@ -101,8 +101,8 @@ class CarController():
           self.comma_pedal = 0.0
 
         # carControl.gasCmd.pedal 퍼센트로 계산해서 기록
-        car_control = car.CarControl.new_message()
-        car_control.gasCmd.pedal = (self.comma_pedal / 0.75) * 100.0
+        #car_control = car.CarControl.new_message()
+        #car_control.gasCmd.pedal = (self.comma_pedal / 0.75) * 100.0
 
         if (frame % 4) == 0:
           idx = (frame // 4) % 4
