@@ -100,6 +100,10 @@ class CarController():
         elif not c.active or not CS.adaptive_Cruise or CS.out.vEgo <= V_CRUISE_ENABLE_MIN / CV.MS_TO_KPH:
           self.comma_pedal = 0.0
 
+        # carControl.gasCmd.pedal 퍼센트로 계산해서 기록
+        car_control = car.CarControl.new_message()
+        car_control.gasCmd.pedal = (self.comma_pedal / 0.75) * 100.0
+
         if (frame % 4) == 0:
           idx = (frame // 4) % 4
           can_sends.append(create_gas_interceptor_command(self.packer_pt, self.comma_pedal, idx))

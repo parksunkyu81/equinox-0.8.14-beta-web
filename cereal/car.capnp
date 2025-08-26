@@ -423,6 +423,11 @@ struct CarControl {
     }
   }
 
+  struct GasCmd {
+      pedal @0 :Float32;
+  }
+  gasCmd @14 :GasCmd;
+
   gasDEPRECATED @1 :Float32;
   brakeDEPRECATED @2 :Float32;
   steeringTorqueDEPRECATED @3 :Float32;

@@ -824,29 +824,36 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.setOpacity(1.0);
 
 
-  // 3. Curved brake
+  // 3. Engine brake
   x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
+
   bool engineBrake_bool = controls_state.getEngineBrake();
+  int commaPedalPercent = (int)controls_state.getCommaPedalPercent();
+
   p.setPen(Qt::NoPen);
   p.setBrush(blackColor(200));
   p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
 
-  textColor = QColor(255, 255, 255, 200);
+  // === 엔진브레이크 ON/OFF 표시 ===
+  QString str;
+  QColor textColor;
 
-  if(engineBrake_bool == true) {
+  if (engineBrake_bool) {
     str = "ON";
-    textColor = QColor(120, 255, 120, 200);
-  }
-  else {
+    textColor = QColor(120, 255, 120, 200);   // 초록
+  } else {
     str = "OFF";
-    textColor = QColor(254, 32, 32, 200);
+    textColor = QColor(254, 32, 32, 200);     // 빨강
   }
-
-  configFont(p, "Open Sans", 38, "Bold");
-  drawText(p, x, y2-20, "EngineBrake", 200);
 
   configFont(p, "Open Sans", textSize, "Bold");
-  drawTextWithColor(p, x, y2+50, str, textColor);
+  drawTextWithColor(p, x, y2 - 20, str, textColor);
+
+  // === 콤마 페달 퍼센트 표시 ===
+  QString str2 = QString("%1%").arg(commaPedalPercent);
+  configFont(p, "Open Sans", textSize, "Bold");
+  QColor pedalColor = QColor(155, 255, 155, 200);   // 연두
+  drawTextWithColor(p, x, y2 + 50, str2, pedalColor);
   p.setOpacity(1.0);
 
 

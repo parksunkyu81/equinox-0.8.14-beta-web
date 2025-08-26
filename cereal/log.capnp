@@ -631,6 +631,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   torqueLiveValid @90 :Bool;
   bucketPoints @91 :Text;
   engineBrake @92 :Bool;
+  commaPedalPercent @93 :Float32;  # 0~100% 값 기록
 
   enum OpenpilotState @0xdbe58b96d2d1ac61 {
     disabled @0;
