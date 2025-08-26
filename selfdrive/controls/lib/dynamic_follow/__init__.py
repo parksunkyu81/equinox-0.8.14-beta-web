@@ -433,7 +433,7 @@ class DynamicFollow:
 
         # 히스테리시스 임계 (PSK)
         TR_low = max(0.6, TR_target - 0.2)
-        TR_high = TR_target + 0.5   # 기존보다 0.5초 먼저 EB 인식
+        TR_high = TR_target + 1   # 기존보다 0.5초 먼저 EB 인식
 
         # 홀드 관리
         base_hold_s = 0.8  # PSK (EB가 켜졌을 때 최소 유지 시간은 0.4초)
@@ -443,14 +443,14 @@ class DynamicFollow:
         self._eb_hold_until = getattr(self, "_eb_hold_until", 0.0)
         eb_active = (now < self._eb_hold_until)
 
-        # 트리거 (완화: TR_high 기준)
-        trigger = bool(lead_confident and (TR_current < TR_high))
-        if trigger:
-            self._eb_hold_until = now + hold_s
-            eb_active = True
-        else:
-            # 안전 여유 회복 + 홀드 종료면 끔
-            if (TR_current > TR_high * 1.2) and (now >= self._eb_hold_until):
+        # 트리거 조건 (히스테리시스 적용)
+        if lead_confident:
+            if TR_current < TR_low:
+                # EB 켬 (홀드 연장)
+                self._eb_hold_until = now + hold_s
+                eb_active = True
+            elif (TR_current > TR_high) and (now >= self._eb_hold_until):
+                # EB 끔
                 eb_active = False
 
         # 리덕션 팩터: EB 활성일 때만
