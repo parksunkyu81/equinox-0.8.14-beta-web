@@ -858,7 +858,7 @@ DynamicTRGap::DynamicTRGap(QWidget* parent): QWidget(parent) {
   QScroller::grabGesture(list->viewport(), QScroller::LeftMouseButtonGesture);
   list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 
-  QStringList items = {"traffic", "eco", "sport"};
+  QStringList items = {"long", "medium", "short"};
   list->addItems(items);
   list->setCurrentRow(0);
 
