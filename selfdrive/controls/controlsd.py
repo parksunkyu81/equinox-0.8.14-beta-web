@@ -1173,8 +1173,8 @@ class Controls:
         print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
 
         # comma pedal degree (20250826)
-        controlsState.commaPedalPercent = CC.actuators.gas
-        print("controlsState.comma pedal ========= : ", CC.actuators.gas)
+        controlsState.commaPedalPercent = float(actuators.gas)
+        print(f"comma_pedal={actuators.gas:.2f}")
 
         controlsState.totalCameraOffset = totalCameraOffset
 

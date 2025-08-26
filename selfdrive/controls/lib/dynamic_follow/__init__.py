@@ -411,90 +411,94 @@ class DynamicFollow:
 
     def engine_brake_mod(self, TR_base, TR_target, df_profile):
         """
-        엔진브레이크 보정
-          - 거리/closing 기반 가중
-          - 속도 구간별 차등
-          - 모드별 강도
-          - 앞차 사라짐 대비 홀드
+        엔진브레이크 보정 (예상 TR 미달 시에만 EB 활성)
+          - 히스테리시스: TR_low / TR_high = TR_target ± 0.2s (TR_low 최소 0.6s)
+          - 트리거: lead_confident 이고 TR_current < TR_low (옵션: v_rel < 0)
+          - 홀드: 0.4s (트리거시에만 연장)
+          - 리덕션 팩터는 EB 활성 상태에서만 적용 (비활성 시 1.0)
         """
         now = sec_since_boot()
-        v_ego = self.car_data.v_ego
-        a_ego = self.car_data.a_ego
-        x_lead = self.lead_data.x_lead if self.lead_data.x_lead is not None else 999.0
-        v_rel = (self.lead_data.v_lead - v_ego) if self.lead_data.v_lead is not None else 999.0
 
-        # ===== 앞차 신뢰도 =====
+        # 입력
+        v_ego = float(self.car_data.v_ego)
+        x_lead = float(self.lead_data.x_lead) if self.lead_data.x_lead is not None else 9e9
+        v_rel = (self.lead_data.v_lead - v_ego) if self.lead_data.v_lead is not None else 9e9
+
+        # 앞차 신뢰도
         self.lead_stable_counter = getattr(self, "lead_stable_counter", 0)
         if self.lead_data.status:
             self.lead_stable_counter = min(self.lead_stable_counter + 1, 6)
         else:
             self.lead_stable_counter = max(self.lead_stable_counter - 1, -6)
-        lead_confident = self.lead_stable_counter >= -4  # 완화
+        lead_confident = (self.lead_stable_counter >= -2)
 
-        # ===== 엔브 트리거/홀드 관리 =====
-        hold_ms = 0.4
+        # 현재 TR
+        TR_current = (x_lead / v_ego) if v_ego > 0.5 else 99.0
+
+        # 히스테리시스 임계
+        TR_low = max(0.6, TR_target - 0.2)
+        TR_high = TR_target + 0.2
+
+        # 홀드 관리
+        hold_s = 0.4
         self._eb_hold_until = getattr(self, "_eb_hold_until", 0.0)
-        trigger = False
+        eb_active = (now < self._eb_hold_until)
 
-        if a_ego < -0.5:
-            trigger = True
-        if lead_confident and x_lead < 35.0:
-            trigger = True
-
+        # 트리거: 예상 TR 미달(옵션으로 closing 조건을 함께 쓰려면 `and v_rel < 0` 추가)
+        trigger = bool(lead_confident and (TR_current < TR_low))
         if trigger:
-            self._eb_hold_until = now + hold_ms
+            self._eb_hold_until = now + hold_s
+            eb_active = True
+        else:
+            # 안전 여유 회복 + 홀드 종료면 끔
+            if (TR_current > TR_high) and (now >= self._eb_hold_until):
+                eb_active = False
 
-        # ===== reduction_factor 관리 =====
-        if df_profile == self.df_profiles.long:
-            base_factor = 0.9
-        elif df_profile == self.df_profiles.medium:
-            base_factor = 1.5
-        else:  # short
-            base_factor = 1.0
-
+        # 리덕션 팩터: EB 활성일 때만 >1.0로 상승
         reduction_factor = 1.0
+        if eb_active:
+            # 프로필별 기본 강도 (long<medium<short)
+            if df_profile == self.df_profiles.long:
+                reduction_factor = max(reduction_factor, 1.10)
+            elif df_profile == self.df_profiles.medium:
+                reduction_factor = max(reduction_factor, 1.30)
+            else:  # short
+                reduction_factor = max(reduction_factor, 1.50)
 
-        # 베이스 적용
-        if now < self._eb_hold_until:
-            reduction_factor = max(reduction_factor, base_factor)
+            # 근접 + closing 시 추가 강화
+            if lead_confident and v_rel < 0:
+                if x_lead < 15.0:
+                    reduction_factor = max(reduction_factor, 1.60 if df_profile == self.df_profiles.short else 1.30)
+                elif x_lead < 25.0:
+                    reduction_factor = max(reduction_factor, 1.30 if df_profile == self.df_profiles.short else 1.15)
+                elif x_lead < 40.0:
+                    reduction_factor = max(reduction_factor, 1.15 if df_profile == self.df_profiles.short else 1.05)
 
-        # 거리/closing에 따른 가산 강화
-        if lead_confident and v_rel < 0:
-            if x_lead < 15.0:
-                reduction_factor = max(reduction_factor, 1.6 if df_profile == self.df_profiles.short else 1.3)
-            elif x_lead < 25.0:
-                reduction_factor = max(reduction_factor, 1.3 if df_profile == self.df_profiles.short else 1.15)
-            elif x_lead < 40.0:
-                reduction_factor = max(reduction_factor, 1.15 if df_profile == self.df_profiles.short else 1.05)
+            # 고속 보정은 활성 상태에서만 약하게
+            if v_ego > 70.0 / 3.6:
+                reduction_factor = max(reduction_factor, 1.20)
 
-        # 속도 구간별 보정
-        if v_ego < 10 / 3.6:
-            reduction_factor = min(reduction_factor, 1.0)
-        elif v_ego < 30 / 3.6:
-            reduction_factor = min(reduction_factor, 1.2)
-        elif v_ego > 70 / 3.6:
-            reduction_factor = max(reduction_factor, 1.3)
+            # 저속에서는 과도한 EB 억제
+            if v_ego < 10.0 / 3.6:
+                reduction_factor = min(reduction_factor, 1.0)
 
-        # 저속 bump
-        if 10 / 3.6 <= v_ego < 30 / 3.6 and lead_confident and v_rel < 0:
-            if x_lead < 25.0:
-                bump = 1.15 if df_profile == self.df_profiles.short else (
-                    1.08 if df_profile == self.df_profiles.long else 1.05)
-                reduction_factor = max(reduction_factor, bump)
-
-        # ===== 최종 TR 계산 =====
+        # 최종 TR
         TR_new = TR_base / reduction_factor
         TR_new = max(TR_new, TR_target * 0.5)
         TR_new = max(TR_new, 0.5)
-        if v_ego < 10 / 3.6:
+        if v_ego < 10.0 / 3.6:
             TR_new = max(TR_new, 1.3)
 
-        # ===== 엔진브레이크 활성 플래그 =====
-        self.engine_brake_active = (trigger or reduction_factor > 1.0 or now < self._eb_hold_until)
+        # 활성 플래그: 리덕션 크기와 무관, 홀드/트리거 기반
+        self.engine_brake_active = eb_active
 
-        # ===== 디버깅 로그 =====
-        print(f"[EB] v={v_ego:.1f}m/s, x_lead={x_lead:.1f}m, v_rel={v_rel:.1f}m/s, "
-              f"rf={reduction_factor:.2f}, TR={TR_new:.2f}, active={self.engine_brake_active}")
+        # (옵션) controlsd 비교용 임계 속도
+        self.engine_brake_speed = (x_lead / TR_high) if TR_high > 0.1 else 0.0
+
+        # 디버그 로그
+        print(f"[EB] v={v_ego:.1f} m/s, x_lead={x_lead:.1f} m, v_rel={v_rel:.1f} m/s, "
+              f"TRcur={TR_current:.2f}s, TRtgt={TR_target:.2f}s, rf={reduction_factor:.2f}, "
+              f"active={self.engine_brake_active}")
 
         return TR_new
 
