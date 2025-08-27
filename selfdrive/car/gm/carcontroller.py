@@ -75,7 +75,7 @@ class CarController():
 
       if CS.CP.enableGasInterceptor:
         # 이것이 없으면 저속에서 너무 공격적입니다.
-        if c.active and CS.adaptive_Cruise and CS.out.vEgo > V_CRUISE_ENABLE_MIN / CV.MS_TO_KPH:
+        if c.active and CS.adaptive_Cruise and CS.adaptiveCruise and CS.out.vEgo > V_CRUISE_ENABLE_MIN / CV.MS_TO_KPH:
 
           # 가속 멀티플라이어 설정
           # 속도별 가속 배율 - 전체적으로 절반으로 줄임
@@ -97,7 +97,7 @@ class CarController():
           self.comma_pedal = clip(pedal_command, 0., 0.75)
 
 
-        elif not c.active or not CS.adaptive_Cruise or CS.out.vEgo <= V_CRUISE_ENABLE_MIN / CV.MS_TO_KPH:
+        elif not c.active or not CS.adaptive_Cruise or CS.adaptiveCruise or CS.out.vEgo <= V_CRUISE_ENABLE_MIN / CV.MS_TO_KPH:
           self.comma_pedal = 0.0
 
         # carControl.gasCmd.pedal 퍼센트로 계산해서 기록

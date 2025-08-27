@@ -829,7 +829,7 @@ class Controls:
             t_since_plan = (self.sm.frame - self.sm.rcv_frame['longitudinalPlan']) * DT_CTRL
 
             actuators.accel = self.LoC.update(self.active, CS, long_plan, pid_accel_limits, t_since_plan)
-            self.comma_pedal = actuators.accel
+            self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
             # ======================================================================================= #
 
             # --- 속도별 가속 보정 적용 [PSK] --- #
