@@ -1214,7 +1214,7 @@ class Controls:
 
         if bool(self.sm['dynamicFollowData'].engineBrake):
             cs_send.carState.adaptiveCruise = False
-            actuators.accel = 0.0
+            cs_send.carState.gas = 0.0
         else:
             cs_send.carState.adaptiveCruise = True
 
