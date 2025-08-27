@@ -555,6 +555,9 @@ class DynamicFollow:
         TR_low = max(0.6, TR_target_dyn - 0.2)
         TR_high = TR_target_dyn + 0.3
 
+        # +1.0초 빨리 EB 발동 (저속/근거리에서 더 안전하게)
+        TR_trigger = TR_high + 1.0
+
         # ---- 홀드 관리 ----
         base_hold_s = 0.6
         dynamic_hold = min(2.0, max(0.0, (x_lead / max(v_ego, 0.1)) - 0.5))
@@ -564,7 +567,7 @@ class DynamicFollow:
         eb_active = (now < self._eb_hold_until)
 
         # 트리거
-        trigger = bool(lead_confident and (TR_current < TR_high))
+        trigger = bool(lead_confident and (TR_current < TR_trigger))
         if trigger:
             self._eb_hold_until = now + hold_s
             eb_active = True
