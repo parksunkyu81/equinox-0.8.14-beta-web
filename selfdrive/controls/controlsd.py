@@ -1214,10 +1214,10 @@ class Controls:
 
         if bool(self.sm['dynamicFollowData'].engineBrake):
             cs_send.carState.adaptiveCruise = False
-            CC.active = False
+            cs_send.carState.active = False
         else:
             cs_send.carState.adaptiveCruise = True
-            CC.active = True
+            cs_send.carState.active = True
 
 
         self.pm.send('carState', cs_send)
