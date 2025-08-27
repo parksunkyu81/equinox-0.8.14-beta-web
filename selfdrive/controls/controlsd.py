@@ -216,6 +216,7 @@ class Controls:
         self.steer_limited = False
         self.desired_curvature = 0.0
         self.desired_curvature_rate = 0.0
+        self.comma_pedal = 0.0
 
         # scc smoother
         self.is_cruise_enabled = False
@@ -828,7 +829,7 @@ class Controls:
             t_since_plan = (self.sm.frame - self.sm.rcv_frame['longitudinalPlan']) * DT_CTRL
 
             actuators.accel = self.LoC.update(self.active, CS, long_plan, pid_accel_limits, t_since_plan)
-
+            self.comma_pedal = actuators.accel
             # ======================================================================================= #
 
             # --- 속도별 가속 보정 적용 [PSK] --- #
@@ -1173,7 +1174,7 @@ class Controls:
         #print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
 
         # comma pedal degree (20250826)
-        controlsState.commaPedalPercent = float(self.last_actuators.gas)
+        controlsState.commaPedalPercent = float(self.comma_pedal)
         #print(f"comma_pedal={self.comma_pedal:.2f}")
 
         controlsState.totalCameraOffset = totalCameraOffset
