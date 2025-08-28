@@ -1633,7 +1633,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   QString biasStr1;
   biasStr1.sprintf("\n0.8 (매우 타이트) ~ 2.0 (매우 보수적)");
   QString biasStr2;
-  biasStr2.sprintf("\nbrake_bias : %.2f, accel_bias : %.2f", brake_bias, accel_bias);
+  biasStr2.sprintf("\nbrake_bias : %.1f, accel_bias : %.1f", brake_bias, accel_bias);
 
   // --- min_tr, tr_safety_scale ---
   float min_tr = controls_state.getMinTR();
@@ -1644,7 +1644,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   trStr2.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
 
   // --- 최종 문자열 합치기 ---
-  QString finalStr = bucketStr + biasStr + trStr;
+  QString finalStr = bucketStr + biasStr1 + biasStr2 + trStr1 + trStr2;
 
   // --- drawText ---
   configFont(p, "Open Sans", 35, "Bold");
