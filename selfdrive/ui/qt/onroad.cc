@@ -1646,7 +1646,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
 
   // --- min_tr, tr_safety_scale 값 출력 ---
   float min_tr = controls_state.getMinTR();
-  float tr_safety_scale = controls_state.getGlobalDfMo();
+  float tr_safety_scale = controls_state.getGlobalDfMod();
 
   int tr_y = bias_y + 40;  // brake/accel 밑
   str.sprintf("[min_tr] : %.2f, [tr_safety_scale] : %.2f", min_tr, tr_safety_scale);
