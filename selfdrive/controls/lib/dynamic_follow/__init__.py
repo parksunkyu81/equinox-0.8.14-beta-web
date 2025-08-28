@@ -302,8 +302,10 @@ class DynamicFollow:
             dat.dynamicFollowData.mpcTR = tr_value  # float
             dat.dynamicFollowData.profilePred = int(self.model_profile or 0)  # int
             dat.dynamicFollowData.engineBrake = bool(self.engine_brake_active)  # bool
-            dat.dynamicFollowData.brakeBias = float(self.brake_bias)
-            dat.dynamicFollowData.accelBias = float(self.accel_bias)
+            bb = float(getattr(self, "brake_bias", self.driver_style.get("brake_bias", 1.0)))
+            ab = float(getattr(self, "accel_bias", self.driver_style.get("accel_bias", 1.0)))
+            dat.dynamicFollowData.brakeBias = bb
+            dat.dynamicFollowData.accelBias = ab
             self.pm.send('dynamicFollowData', dat)
 
     # ---------------------------
@@ -392,7 +394,6 @@ class DynamicFollow:
 
             # 1) brake_bias로 short~long 연속 보간
             brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
-            self.brake_bias = float(brake_bias)
 
             y_short = Y_DIST_TABLE["short"]
             y_long  = Y_DIST_TABLE["long"]
@@ -401,7 +402,6 @@ class DynamicFollow:
 
             # 2) accel_bias로 sport~eco 연속 보간
             accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
-            self.accel_bias = float(accel_bias)
 
             # sport/eco 테이블은 medium을 기준으로 동적으로 생성 (길이/축 일치)
             y_medium = Y_DIST_TABLE["medium"]
