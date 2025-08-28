@@ -1618,7 +1618,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   const SubMaster &sm = *(uiState()->sm);
   QString str;
 
-  int y = 120;
+  int y = 100;
   const int text_x = width()/2 + 200;
 
   auto controls_state = sm["controlsState"].getControlsState();
