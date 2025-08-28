@@ -1618,7 +1618,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   const SubMaster &sm = *(uiState()->sm);
   QString str;
 
-  int y = 300;
+  int y = 200;
   const int text_x = width()/2 + 200;
 
   auto controls_state = sm["controlsState"].getControlsState();
@@ -1643,7 +1643,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   QString finalStr = bucketStr + biasStr + trStr;
 
   // --- drawText ---
-  configFont(p, "Open Sans", 27, "Bold");
+  configFont(p, "Open Sans", 30, "Bold");
   p.setPen(QColor(0, 255, 0, 255));
   p.setRenderHint(QPainter::TextAntialiasing);
 
