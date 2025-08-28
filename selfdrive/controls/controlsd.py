@@ -1170,6 +1170,9 @@ class Controls:
         controlsState.dynamicTRValue = float(self.sm['dynamicFollowData'].mpcTR)
         # engine brake is active (20250819)
         controlsState.engineBrake = bool(self.sm['dynamicFollowData'].engineBrake)
+        # drive accel, brake data collection
+        controlsState.brakeBias = float(self.sm['dynamicFollowData'].brakeBias)
+        controlsState.accelBias = float(self.sm['dynamicFollowData'].accelBias)
 
         #print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
 

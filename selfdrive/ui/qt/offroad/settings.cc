@@ -569,10 +569,10 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   layoutBtn_1->addSpacing(10);
 
   // =============================================================================================================== //
-  /*QString min_tr = QString::fromStdString(Params().get("minTR"));
+  QString min_tr = QString::fromStdString(Params().get("minTR"));
   if(min_tr.length() == 0)
     min_tr = "0.9";
-  QPushButton* minTrBtn = new QPushButton("Dynamic Follow Min TR (0.85 to 1.3, DEF:0.9) : " + min_tr);
+  QPushButton* minTrBtn = new QPushButton("Dynamic Follow Min TR (0.85 to 1.5, DEF:0.9) : " + min_tr);
   minTrBtn->setObjectName("minTrBtn");
 
   connect(minTrBtn, &QPushButton::clicked, [=]() { main_layout->setCurrentWidget(minTR); });
@@ -582,18 +582,18 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
      QString min_tr = QString::fromStdString(Params().get("minTR"));
      if(min_tr.length() == 0)
        min_tr = "0.9";
-     minTrBtn->setText("Dynamic Follow Min TR (0.85 to 1.3, DEF:0.9) : " + min_tr);
+     minTrBtn->setText("Dynamic Follow Min TR (0.85 to 1.5, DEF:0.9) : " + min_tr);
      main_layout->setCurrentWidget(homeScreen);
   });
   main_layout->addWidget(minTR);
   QHBoxLayout* layoutBtn_2 = new QHBoxLayout(homeWidget);
   layoutBtn_2->addWidget(minTrBtn);
-  layoutBtn_2->addSpacing(10);*/
+  layoutBtn_2->addSpacing(10);
   // =============================================================================================================== //
-  /*QString global_df_mod = QString::fromStdString(Params().get("globalDfMod"));
+  QString global_df_mod = QString::fromStdString(Params().get("globalDfMod"));
   if(global_df_mod.length() == 0)
     global_df_mod = "1.0";
-  QPushButton* globalDfModBtn = new QPushButton("Dynamic Follow multiplier (0.85 to 2.5) : " + global_df_mod);
+  QPushButton* globalDfModBtn = new QPushButton("Default Tr Safety Scale (1.0 to 2.5) : " + global_df_mod);
   globalDfModBtn->setObjectName("globalDfModBtn");
 
   connect(globalDfModBtn, &QPushButton::clicked, [=]() { main_layout->setCurrentWidget(globalDfMod); });
@@ -603,13 +603,13 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
      QString global_df_mod = QString::fromStdString(Params().get("globalDfMod"));
      if(global_df_mod.length() == 0)
        global_df_mod = "1.0";
-     globalDfModBtn->setText("Dynamic Follow multiplier (0.85 to 2.5) : " + global_df_mod);
+     globalDfModBtn->setText("Default Tr Safety Scale (1.0 to 2.5) : " + global_df_mod);
      main_layout->setCurrentWidget(homeScreen);
   });
   main_layout->addWidget(globalDfMod);
   QHBoxLayout* layoutBtn_4 = new QHBoxLayout(homeWidget);
   layoutBtn_4->addWidget(globalDfModBtn);
-  layoutBtn_4->addSpacing(10);*/
+  layoutBtn_4->addSpacing(10);
   // =============================================================================================================== //
 
   QString lateral_control = QString::fromStdString(Params().get("LateralControl"));

@@ -1582,11 +1582,11 @@ void NvgWindow::drawThermal(QPainter &p) {
   p.restore();
 }
 
-void NvgWindow::drawDebugText(QPainter &p) {
+/*void NvgWindow::drawDebugText(QPainter &p) {
   const SubMaster &sm = *(uiState()->sm);
   QString str;
 
-  int y = 300;
+  int y = 200;
   //const int height = 60;
 
   const int text_x = width()/2 + 200;
@@ -1595,24 +1595,6 @@ void NvgWindow::drawDebugText(QPainter &p) {
   auto controls_state = sm["controlsState"].getControlsState();
   //auto car_control = sm["carControl"].getCarControl();
   //auto car_state = sm["carState"].getCarState();
-
-  //float applyAccel = controls_state.getApplyAccel();
-  //float aReqValue = controls_state.getAReqValue();
-  //float aReqValueMin = controls_state.getAReqValueMin();
-  //float aReqValueMax = controls_state.getAReqValueMax();
-
-  //int sccStockCamAct = (int)controls_state.getSccStockCamAct();
-  //int sccStockCamStatus = (int)controls_state.getSccStockCamStatus();
-
-  //float vEgo = car_state.getVEgo();
-  //float vEgoRaw = car_state.getVEgoRaw();
-  //int longControlState = (int)controls_state.getLongControlState();
-  //float vPid = controls_state.getVPid();
-  //float upAccelCmd = controls_state.getUpAccelCmd();
-  //float uiAccelCmd = controls_state.getUiAccelCmd();
-  //float ufAccelCmd = controls_state.getUfAccelCmd();
-  //float accel = car_control.getActuators().getAccel();
-  //const char* long_state[] = {"off", "pid", "stopping", "starting"};
 
   const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
 
@@ -1630,49 +1612,44 @@ void NvgWindow::drawDebugText(QPainter &p) {
 
   // Qt::TextWordWrap 옵션으로 \n 단락 반영
   p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
+}*/
 
-  /*str.sprintf("State: %s\n", long_state[longControlState]);
-  p.drawText(text_x, y, str);
+void NvgWindow::drawDebugText(QPainter &p) {
+  const SubMaster &sm = *(uiState()->sm);
+  QString str;
 
-  y += height;
-  str.sprintf("vEgo: %.2f/%.2f\n", vEgo*3.6f, vEgoRaw*3.6f);
-  p.drawText(text_x, y, str);
+  int y = 300;
+  const int text_x = width()/2 + 200;
 
-  y += height;
-  str.sprintf("vPid: %.2f/%.2f\n", vPid, vPid*3.6f);
-  p.drawText(text_x, y, str);
+  auto controls_state = sm["controlsState"].getControlsState();
 
-  y += height;
-  str.sprintf("P: %.3f\n", upAccelCmd);
-  p.drawText(text_x, y, str);
+  const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
+  QString bucketStr(bucketPointsStr);
 
-  y += height;
-  str.sprintf("I: %.3f\n", uiAccelCmd);
-  p.drawText(text_x, y, str);
+  configFont(p, "Open Sans", 27, "Bold");
+  p.setPen(QColor(0, 255, 0, 255));
+  p.setRenderHint(QPainter::TextAntialiasing);
 
-  y += height;
-  str.sprintf("F: %.3f\n", ufAccelCmd);
-  p.drawText(text_x, y, str);
+  // --- 기존 bucket points 출력 ---
+  int textWidth = 900;
+  int textHeight = 1000;
+  QRect textRect(text_x, y, textWidth, textHeight);
+  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
 
-  y += height;
-  str.sprintf("Accel: %.3f\n", accel);
-  p.drawText(text_x, y, str);*/
+  // --- brake_bias, accel_bias 값 출력 ---
+  float brake_bias = controls_state.getBrakeBias();   // cereal proto 정의 필요
+  float accel_bias = controls_state.getAccelBias();   // cereal proto 정의 필요
 
-  //y += height;
-  //str.sprintf("Apply: %.3f, Stock: %.3f\n", applyAccel, aReqValue);
-  //p.drawText(text_x, y, str);
+  int bias_y = y + textHeight + 40;  // bucket points 밑
+  str.sprintf("[brake_bias] : %.6f, [accel_bias] : %.6f", brake_bias, accel_bias);
+  p.drawText(text_x, bias_y, str);
 
-  //y += height;
-  //str.sprintf("%.3f (%.3f/%.3f)\n", aReqValue, aReqValueMin, aReqValueMax);
-  //p.drawText(text_x, y, str);
+  // --- min_tr, tr_safety_scale 값 출력 ---
+  float min_tr = controls_state.getMinTR();
+  float tr_safety_scale = controls_state.getGlobalDfMo();
 
-  //auto lead_radar = sm["radarState"].getRadarState().getLeadOne();
-  //auto lead_one = sm["modelV2"].getModelV2().getLeadsV3()[0];
-
-  //float radar_dist = lead_radar.getStatus() && lead_radar.getRadar() ? lead_radar.getDRel() : 0;
-  //float vision_dist = lead_one.getProb() > .5 ? (lead_one.getX()[0] - 1.5) : 0;
-
-  //y += height;
-  //str.sprintf("Lead: %.1f/%.1f/%.1f\n", radar_dist, vision_dist, (radar_dist - vision_dist));
-  //p.drawText(text_x, y, str);
+  int tr_y = bias_y + 40;  // brake/accel 밑
+  str.sprintf("[min_tr] : %.2f, [tr_safety_scale] : %.2f", min_tr, tr_safety_scale);
+  p.drawText(text_x, tr_y, str);
 }
+

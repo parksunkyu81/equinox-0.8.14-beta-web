@@ -22,6 +22,8 @@ travis = False
 DEFAULT_TR = 1.45   # 기본 TR
 STYLE_FILE = "/data/df_driver_style.json"  # 운전자 성향 저장 파일
 
+DEFAULT_TR_SAFETY_SCALE = 1.5  # 안전 버퍼 보간 (“최종 TR”에 항상 ×1.5)
+
 """
 요약 적용 포인트
 
@@ -91,6 +93,11 @@ class DistanceModController:
         self._mods = mods
         self.i = 0
         self.last_error = 0
+        # 운전자 스타일 저장 (PSK)
+        self.brake_bias = 0.0
+        self.accel_bias = 0.0
+
+
 
     def update(self, error):
         if (d := self._k_d * (error - self.last_error)) < 0:
@@ -298,6 +305,8 @@ class DynamicFollow:
             dat.dynamicFollowData.mpcTR = tr_value  # float
             dat.dynamicFollowData.profilePred = int(self.model_profile or 0)  # int
             dat.dynamicFollowData.engineBrake = bool(self.engine_brake_active)  # bool
+            dat.dynamicFollowData.brakeBias = float(self.brake_bias)
+            dat.dynamicFollowData.accelBias = float(self.accel_bias)
             self.pm.send('dynamicFollowData', dat)
 
     # ---------------------------
@@ -367,27 +376,6 @@ class DynamicFollow:
                  0.06325 * 1.035, 0.0, -0.09, -0.09375, -0.125, -0.3, -0.35]
         return interp(a_lead - a_ego, rel_x, mod_y)
 
-    # ---------------------------
-    # 글로벌 거리 보정
-    # ---------------------------
-    def global_profile_mod(self, x_vel, y_tr):
-        if self.global_df_mod == 1.:
-            return y_tr
-
-        global_df_mod = 1 - self.global_df_mod
-        speeds = [0.0, 10 / CV.MS_TO_KPH, 30 / CV.MS_TO_KPH, 80 / CV.MS_TO_KPH, max(x_vel[-1], 80 / CV.MS_TO_KPH)]
-        mods = [0.0, 0.1, 0.3, 0.6, 1.0]
-
-        adjusted = []
-        for v, tr in zip(x_vel, y_tr):
-            v_pos = max(0.0, v)
-            reduce_ratio = global_df_mod * interp(v_pos, speeds, mods)
-            if v_pos < 15 / CV.MS_TO_KPH and reduce_ratio > 0.2:
-                reduce_ratio = 0.1
-            new_tr = tr * (1.0 - reduce_ratio)
-            adjusted.append(new_tr)
-
-        return adjusted
 
     # ---------------------------
     # 연속 보간 + 2D 스타일 맵핑 + 70:30 블렌딩 포함 TR 계산
@@ -407,6 +395,8 @@ class DynamicFollow:
 
             # 1) brake_bias로 short~long 연속 보간
             brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
+            self.brake_bias = float(brake_bias)
+
             y_short = Y_DIST_TABLE["short"]
             y_long  = Y_DIST_TABLE["long"]
             w_brake = clip((brake_bias - 0.8) / (2.0 - 0.8), 0.0, 1.0)
@@ -414,6 +404,8 @@ class DynamicFollow:
 
             # 2) accel_bias로 sport~eco 연속 보간
             accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
+            self.accel_bias = float(accel_bias)
+
             # sport/eco 테이블은 medium을 기준으로 동적으로 생성 (길이/축 일치)
             y_medium = Y_DIST_TABLE["medium"]
             y_sport = [m*0.6 + s*0.4 for m, s in zip(y_medium, y_short)]  # 타이트 쪽
@@ -435,9 +427,11 @@ class DynamicFollow:
 
             # 6) 엔진브레이크 보정 (Auto용 y_dist를 그대로 활용)
             TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+            TR_out = max(self.min_TR, TR_out)
 
             # 7) 시스템 최소 TR 보장
-            return max(self.min_TR, TR_out)
+            return TR_out * self.tr_safety_scale
+
 
         # ===== 일반 모드 =====
         df_profile = self.user_profile
@@ -458,7 +452,12 @@ class DynamicFollow:
             TR_out = max(TR_out, 1.0)
 
         TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile)
-        return TR_out
+        TR_out = max(self.min_TR, TR_out)
+
+        # 7) 시스템 최소 TR 보장
+        return TR_out * self.tr_safety_scale     # 일반 모드에서도 동일 적용 한다.
+
+
 
     # ---------------------------
     # 단순 보간 (bisect 기반)
@@ -602,19 +601,19 @@ class DynamicFollow:
     # 라이브 파라미터
     # ---------------------------
     def _get_live_params(self):
-        g = Params().get("globalDfMod", encoding="utf8")
+        s = Params().get("globalDfMod", encoding="utf8")
         try:
-            self.global_df_mod = float(g) if g is not None else 1.0
+            self.tr_safety_scale = float(s) if s is not None else DEFAULT_TR_SAFETY_SCALE
         except (ValueError, TypeError):
-            self.global_df_mod = 1.0
-        self.global_df_mod = clip(self.global_df_mod, 0.85, 2.5)
+            self.tr_safety_scale = DEFAULT_TR_SAFETY_SCALE
+        self.tr_safety_scale = clip(self.tr_safety_scale, 1.0, 2.5)
 
         m = Params().get("minTR", encoding="utf8")
         try:
             self.min_TR = float(m) if m is not None else DEFAULT_TR
         except (ValueError, TypeError):
             self.min_TR = DEFAULT_TR
-        self.min_TR = clip(self.min_TR, 0.85, 2.7)
+        self.min_TR = clip(self.min_TR, 0.85, 1.5)
 
     # ---------------------------
     # 운전자 성향 업데이트 (브레이크 가중 강화)

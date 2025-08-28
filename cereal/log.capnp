@@ -632,6 +632,8 @@ struct ControlsState @0x97ff69c53601abf1 {
   bucketPoints @91 :Text;
   engineBrake @92 :Bool;
   commaPedalPercent @93 :Float32;  # 0~100% 값 기록
+  brakeBias @94 :Float32;
+  accelBias @95 :Float32;
 
   enum OpenpilotState @0xdbe58b96d2d1ac61 {
     disabled @0;
@@ -1865,6 +1867,8 @@ struct DynamicFollowData {
     mpcTR @0 :Float32;
     profilePred @1 :Int16;
     engineBrake @2 :Bool;
+    brakeBias @3 :Float32;
+    accelBias @4 :Float32;
 }
 
 struct LaneSpeed {
