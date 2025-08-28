@@ -144,56 +144,74 @@ class LongControl:
       v_target_future = 0.0
       a_target = 0.0
 
+    # TODO: This check is not complete and needs to be enforced by MPC
     a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
 
     self.pid.neg_limit = accel_limits[0]
     self.pid.pos_limit = accel_limits[1]
 
     # =========================================================
-    # 🔵 [추가] Engine Brake 모듈 통합 + 로그
+    # 🔵 [추가/수정] Engine Brake 모듈 통합 (가속만 차단)
     # =========================================================
-    TR_base = 1.8       # EB 기본 TR
-    TR_target = 1.0     # EB 최소 TR
-    df_profile = getattr(self.df_profiles, "medium", 1)  # 기본 medium
+    TR_base = 1.8  # EB 기본 TR
+    TR_target = 1.0  # EB 최소 TR
 
-    TR_new = self.df.engine_brake_mod(TR_base, TR_target, df_profile)
+    # 🟦 df_profile 참조 수정: self.df_profiles → self.df.user_profile (fallback: self.df.df_profiles.medium)
+    df_profile = 1
+    if hasattr(self, "df"):  # DynamicFollow 인스턴스 존재 시
+      if hasattr(self.df, "user_profile"):
+        df_profile = self.df.user_profile  # 🟦
+      elif hasattr(self.df, "df_profiles") and hasattr(self.df.df_profiles, "medium"):
+        df_profile = self.df.df_profiles.medium  # 🟦
 
-    # 🟢 Debug log 출력
-    #cloudlog.info(f"[EngineBrake] TR_base={TR_base:.2f}, TR_new={TR_new:.2f}, v_target={v_target:.2f}")
+    TR_new = self.df.engine_brake_mod(TR_base, TR_target, df_profile)  # (EB 내부에서 force_accel_zero 세팅)
 
+    # 🟣 [안전 로그] cloudlog 미존재 환경에서도 에러 없게
+    #try:
+    #  cloudlog.info(
+    #    f"[EngineBrake] TR_base={TR_base:.2f}, TR_new={TR_new:.2f}, v_tgt={v_target:.2f}, v_tgt_f={v_target_future:.2f}")
+    #except Exception:
+    #  pass  # 🟣
+
+    # EB 상황이면 목표 속도/가속을 보수적으로 (가속만 차단 위주)
     if v_target > 0.0 and TR_new < TR_base:
       scale = TR_new / TR_base
       v_target *= scale
       v_target_future *= scale
-      a_target = min(a_target, 0.0)  # EB 상황 → 가속 차단 위주
+      a_target = min(a_target, 0.0)  # 🟦 EB 중 양(+)의 가속은 차단
     # =========================================================
 
+    # Update state machine
     output_accel = self.last_output_accel
-    self.long_control_state = long_control_state_trans(
-      self.CP, active, self.long_control_state, CS.vEgo,
-      v_target, v_target_future, CS.brakePressed,
-      CS.cruiseState.standstill
-    )
+    self.long_control_state = long_control_state_trans(self.CP, active, self.long_control_state, CS.vEgo,
+                                                       v_target, v_target_future, CS.brakePressed,
+                                                       CS.cruiseState.standstill)
 
     if self.long_control_state == LongCtrlState.off or CS.gasPressed or CS.brakePressed:
       self.reset(CS.vEgo)
       output_accel = 0.
 
+    # tracking objects and driving
     elif self.long_control_state == LongCtrlState.pid:
       self.v_pid = v_target
 
+      # Toyota starts braking more when it thinks you want to stop
+      # Freeze the integrator so we don't accelerate to compensate, and don't allow positive acceleration
       prevent_overshoot = not self.CP.stoppingControl and CS.vEgo < 1.5 and v_target_future < 0.7 and v_target_future < self.v_pid
       deadzone = interp(CS.vEgo, self.CP.longitudinalTuning.deadzoneBP, self.CP.longitudinalTuning.deadzoneV)
       freeze_integrator = prevent_overshoot
 
       error = self.v_pid - CS.vEgo
       error_deadzone = apply_deadzone(error, deadzone)
-      output_accel = self.pid.update(error_deadzone, speed=CS.vEgo, feedforward=a_target, freeze_integrator=freeze_integrator)
+      output_accel = self.pid.update(error_deadzone, speed=CS.vEgo, feedforward=a_target,
+                                     freeze_integrator=freeze_integrator)
 
       if prevent_overshoot:
         output_accel = min(output_accel, 0.0)
 
+    # Intention is to stop, switch to a different brake control until we stop
     elif self.long_control_state == LongCtrlState.stopping:
+      # Keep applying brakes until the car is stopped
       if not CS.standstill or output_accel > self.CP.stopAccel:
         output_accel -= self.CP.stoppingDecelRate * DT_CTRL
       output_accel = clip(output_accel, accel_limits[0], accel_limits[1])
@@ -203,11 +221,12 @@ class LongControl:
     final_accel = clip(output_accel, accel_limits[0], accel_limits[1])
 
     # =========================================================
-    # 🔴 [추가] EB 안전거리 시 accel > 0 차단
+    # 🔴 [추가] EB 안전거리 이내면 최종 가속 양(+) 값 차단 (가속만 0 또는 음수 허용)
     # =========================================================
-    if self.df.force_accel_zero:
-      final_accel = min(final_accel, 0.0)
+    if hasattr(self, "df") and getattr(self.df, "force_accel_zero", False):
+      final_accel = min(final_accel, 0.0)  # 🟥
     # =========================================================
 
     return final_accel
+
 
