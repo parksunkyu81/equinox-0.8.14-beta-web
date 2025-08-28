@@ -1623,38 +1623,34 @@ void NvgWindow::drawDebugText(QPainter &p) {
 
   auto controls_state = sm["controlsState"].getControlsState();
 
+  // --- bucket points ---
   const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
   QString bucketStr(bucketPointsStr);
 
+  // --- brake_bias, accel_bias ---
+  float brake_bias = controls_state.getBrakeBias();
+  float accel_bias = controls_state.getAccelBias();
+  QString biasStr;
+  biasStr.sprintf("\nbrake_bias : %.6f, accel_bias : %.6f", brake_bias, accel_bias);
+
+  // --- min_tr, tr_safety_scale ---
+  float min_tr = controls_state.getMinTR();
+  float tr_safety_scale = controls_state.getGlobalDfMod();
+  QString trStr;
+  trStr.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
+
+  // --- 최종 문자열 합치기 ---
+  QString finalStr = bucketStr + biasStr + trStr;
+
+  // --- drawText ---
   configFont(p, "Open Sans", 27, "Bold");
   p.setPen(QColor(0, 255, 0, 255));
   p.setRenderHint(QPainter::TextAntialiasing);
 
-  // --- bucket points 출력 ---
   int textWidth = 900;
-  int textHeight = 1000;
+  int textHeight = 1200;
   QRect textRect(text_x, y, textWidth, textHeight);
-  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
-
-  // --- brake_bias, accel_bias 출력 ---
-  float brake_bias = controls_state.getBrakeBias();
-  float accel_bias = controls_state.getAccelBias();
-
-  QString biasStr;
-  biasStr.sprintf("brake_bias : %.6f, accel_bias : %.6f", brake_bias, accel_bias);
-
-  QRect biasRect(text_x, y + textHeight + 40, textWidth, 100);  // bucket 밑 40px
-  p.drawText(biasRect, Qt::AlignLeft | Qt::TextWordWrap, biasStr);
-
-  // --- min_tr, tr_safety_scale 출력 ---
-  float min_tr = controls_state.getMinTR();
-  float tr_safety_scale = controls_state.getTrSafetyScale();
-
-  QString trStr;
-  trStr.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
-
-  QRect trRect(text_x, y + textHeight + 80, textWidth, 100);  // bias 밑 40px
-  p.drawText(trRect, Qt::AlignLeft | Qt::TextWordWrap, trStr);
+  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, finalStr);
 }
 
 
