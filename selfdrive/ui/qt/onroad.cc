@@ -1632,7 +1632,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
 
   // --- 기존 bucket points 출력 ---
   int textWidth = 1000;
-  int textHeight = 1200;
+  int textHeight = 1400;
   QRect textRect(text_x, y, textWidth, textHeight);
   p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
 
