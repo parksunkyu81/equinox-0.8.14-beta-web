@@ -375,9 +375,9 @@ class DynamicFollow:
                  0.06325 * 1.035, 0.0, -0.09, -0.09375, -0.125, -0.3, -0.35]
         return interp(a_lead - a_ego, rel_x, mod_y)
 
-
     # ---------------------------
     # 연속 보간 + 2D 스타일 맵핑 + 70:30 블렌딩 포함 TR 계산
+    # + SNG/출발 보정
     # ---------------------------
     def _get_TR(self):
         """
@@ -387,28 +387,34 @@ class DynamicFollow:
                        두 곡선을 70%(brake):30%(accel)로 블렌딩하여 최종 y_dist 구성
           - 일반 모드: 기존 테이블 사용
           - 엔진브레이크 보정은 최종 TR에 적용
+          - Stop&Go: 정지 시 최소 TR 고정, 출발 직후 빠른 반응 보장
         """
+        v_ego = self.car_data.v_ego
+
+        # ===== 🚦 Stop&Go 전용 로직 =====
+        if v_ego < 0.1 and self.lead_data.status:
+            # 완전 정지 상태 → TR 강제 고정 (앞차 출발 대기)
+            return self.sng_TR * self.tr_safety_scale
+
+        if 0.1 <= v_ego <= self.sng_speed and self.lead_data.status:
+            # 출발 직후 (저속 구간) → TR 최소화하여 빠르게 반응
+            return self.sng_start_TR * self.tr_safety_scale
+
         # ===== Auto 모드 =====
         if self.is_auto_profile:
-            v_ego = self.car_data.v_ego
-
             # 1) brake_bias로 short~long 연속 보간
             brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
-
             y_short = Y_DIST_TABLE["short"]
-            y_long  = Y_DIST_TABLE["long"]
+            y_long = Y_DIST_TABLE["long"]
             w_brake = clip((brake_bias - 0.8) / (2.0 - 0.8), 0.0, 1.0)
             y_brake = [s + (l - s) * w_brake for s, l in zip(y_short, y_long)]
 
             # 2) accel_bias로 sport~eco 연속 보간
             accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
-
-            # sport/eco 테이블은 medium을 기준으로 동적으로 생성 (길이/축 일치)
             y_medium = Y_DIST_TABLE["medium"]
-            y_sport = [m*0.6 + s*0.4 for m, s in zip(y_medium, y_short)]  # 타이트 쪽
-            y_eco   = [m*0.6 + l*0.4 for m, l in zip(y_medium, y_long)]   # 여유 쪽
+            y_sport = [m * 0.6 + s * 0.4 for m, s in zip(y_medium, y_short)]  # 타이트 쪽
+            y_eco = [m * 0.6 + l * 0.4 for m, l in zip(y_medium, y_long)]  # 여유 쪽
             w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
-            # 낮은 accel_bias → sport(공격적), 높은 → eco(여유)
             y_accel = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
 
             # 3) 두 곡선을 70%(brake):30%(accel)로 블렌딩
@@ -416,19 +422,14 @@ class DynamicFollow:
 
             # 4) 속도 기반 TR 산출
             TR_target = interp(v_ego, X_VEL, y_dist)
-
-            # 5) 출발 직후 최소 보장 (저속 안전 버퍼)
             TR_out = TR_target
-            if v_ego < 10 / 3.6:
-                TR_out = max(TR_out, 1.0)
 
-            # 6) 엔진브레이크 보정 (Auto용 y_dist를 그대로 활용)
-            TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+            # 5) 엔진브레이크 보정 (Auto용 y_dist를 그대로 활용)
+            if v_ego > 20 / 3.6:  # 저속 출발구간은 EB 제외
+                TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+
             TR_out = max(self.min_TR, TR_out)
-
-            # 7) 시스템 최소 TR 보장
             return TR_out * self.tr_safety_scale
-
 
         # ===== 일반 모드 =====
         df_profile = self.user_profile
@@ -439,22 +440,17 @@ class DynamicFollow:
         elif df_profile == self.df_profiles.short:
             y_dist = Y_DIST_TABLE["short"]
         else:
-            # 알 수 없는 프로파일은 medium으로 폴백
             y_dist = Y_DIST_TABLE["medium"]
 
-        TR_target = interp(self.car_data.v_ego, X_VEL, y_dist)
+        TR_target = interp(v_ego, X_VEL, y_dist)
         TR_out = TR_target
 
-        if self.car_data.v_ego < 10 / 3.6:
-            TR_out = max(TR_out, 1.0)
+        # 저속 출발 보정은 이미 위에서 처리했으므로 여기서는 EB만 적용
+        if v_ego > 20 / 3.6:
+            TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile)
 
-        TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile)
         TR_out = max(self.min_TR, TR_out)
-
-        # 7) 시스템 최소 TR 보장
-        return TR_out * self.tr_safety_scale     # 일반 모드에서도 동일 적용 한다.
-
-
+        return TR_out * self.tr_safety_scale
 
     # ---------------------------
     # 단순 보간 (bisect 기반)

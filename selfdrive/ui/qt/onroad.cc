@@ -1630,14 +1630,18 @@ void NvgWindow::drawDebugText(QPainter &p) {
   // --- brake_bias, accel_bias ---
   float brake_bias = controls_state.getBrakeBias();
   float accel_bias = controls_state.getAccelBias();
-  QString biasStr;
-  biasStr.sprintf("\nbrake_bias : %.6f, accel_bias : %.6f", brake_bias, accel_bias);
+  QString biasStr1;
+  biasStr1.sprintf("\n0.8 (매우 타이트) ~ 2.0 (매우 보수적)");
+  QString biasStr2;
+  biasStr2.sprintf("\nbrake_bias : %.2f, accel_bias : %.2f", brake_bias, accel_bias);
 
   // --- min_tr, tr_safety_scale ---
   float min_tr = controls_state.getMinTR();
   float tr_safety_scale = controls_state.getGlobalDfMod();
-  QString trStr;
-  trStr.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
+  QString trStr1;
+  trStr1.sprintf("\n0.7 (sport 성향) ~ 1.2 (eco 성향)");
+  QString trStr2;
+  trStr2.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
 
   // --- 최종 문자열 합치기 ---
   QString finalStr = bucketStr + biasStr + trStr;
