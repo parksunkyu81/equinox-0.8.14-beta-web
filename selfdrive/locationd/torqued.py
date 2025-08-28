@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-더 안전한 실시간 토크 추정기(Equinox 2020 Diesel 튜닝)
+더 안전한 실시간 토크 추정기(Anchor Defaults 적용)
 - MIN_VEL 중복 문제 해결 + 단위 명확화
 - 더 안전한 PointBuckets.is_valid 로직
 - latAccelOffset에 대한 온전성 경계 추가
@@ -15,7 +15,7 @@
 - (수정) 데시메이션된 min_bucket_points가 int(min 1)임
 - (수정) enough_points가 self.min_points_total을 일관되게 사용함
 - (안전) 초기 타임라인 오류를 방지하기 위한 interp 가드
-- (Equinox) 기본 latAccelFactor=18.0, friction=0.15
+- (Anchor) 기본 latAccelFactor=2.4, friction=0.175  ← 변경
 - (Weighted) 코너 데이터 가중치 상향, 직선 데이터 가중치 하향
 
 [통합 개선]
@@ -46,6 +46,12 @@ from selfdrive.swaglog import cloudlog
 from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 
 # -----------------------------
+# 이쿼녹스 토크 디폴트값 (요청값)
+# -----------------------------
+LAT_ACCEL_FACTOR_ANCHOR = 2.4
+FRICTION_ANCHOR = 0.175
+
+# -----------------------------
 # Tunables
 # -----------------------------
 HISTORY = 5  # secs
@@ -56,7 +62,7 @@ FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
 
 # Velocity thresholds (m/s). 10 km/h ≈ 2.78 m/s
-MIN_VEL_MS = 2.78
+MIN_VEL_MS = 8.33         # 30키로 부터 라이브 튜닝 반영(PSK)
 PARK_VEL_MS = 0.30        # 정지/파킹 판정
 FREEZE_AFTER_STOP_S = 2.0 # 정지 후 추가 홀드
 
@@ -97,7 +103,7 @@ MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # secs
 
-VERSION = 5  # bump: 파킹동결/NaN클램프/디시메이션
+VERSION = 6  # bump: 30km/h 이상에서만 수집/업데이트 + 기본값 변경
 
 def slope2rot(slope):
   sin = np.sqrt(slope**2 / (slope**2 + 1))
@@ -196,21 +202,28 @@ class TorqueEstimator:
       self.min_bucket_points_straight = MIN_BUCKET_POINTS_STRAIGHT
       self.min_points_total_straight = max(int(MIN_POINTS_TOTAL * 0.3), 200)
 
-      # Equinox 2020 Diesel defaults
-      self.offline_latAccelFactor = 18.0
-      self.offline_friction = 0.15
+      # Anchor defaults (고정)
+      self.offline_latAccelFactor = LAT_ACCEL_FACTOR_ANCHOR
+      self.offline_friction = FRICTION_ANCHOR
       self.resets = 0  # 카운터는 float 대신 int
 
       # 기타 내부 상태
       self.points = []
       self.is_valid = False
 
+    # CP의 torque 값 채택: 버그 방지를 위한 sanity gate
     if CP.lateralTuning.which() == 'torque':
       try:
-        self.offline_friction = float(CP.lateralTuning.torque.friction)
-        self.offline_latAccelFactor = float(CP.lateralTuning.torque.latAccelFactor)
+        fric_cp = float(CP.lateralTuning.torque.friction)
+        fact_cp = float(CP.lateralTuning.torque.latAccelFactor)
+        # 너무 작은 기본값(예: 0.05 / 2.0)이면 무시하고 앵커 유지
+        if np.isfinite(fric_cp) and np.isfinite(fact_cp) and (fact_cp > 0.5) and (fric_cp > 0.08):
+          self.offline_friction = fric_cp
+          self.offline_latAccelFactor = fact_cp
+        else:
+          cloudlog.warning(f"torque estimator: CP torque values out of sanity (latAccelFactor={fact_cp}, friction={fric_cp}); using anchors")
       except Exception:
-        cloudlog.warning("torque estimator: failed to read CP torque tuning; using Equinox defaults")
+        cloudlog.warning("torque estimator: failed to read CP torque tuning; using anchors")
 
     # state for blending/warm-up
     self.start_time = None
@@ -230,7 +243,7 @@ class TorqueEstimator:
     initial_points = []
     self.decay = MIN_FILTER_DECAY
 
-    # sanity bands (base)
+    # sanity bands (base) — anchors 기준
     self.min_lataccel_factor = (1.0 - FACTOR_SANITY) * self.offline_latAccelFactor
     self.max_lataccel_factor = (1.0 + FACTOR_SANITY) * self.offline_latAccelFactor
     self.min_friction = (1.0 - FRICTION_SANITY) * self.offline_friction
@@ -289,11 +302,9 @@ class TorqueEstimator:
     return float(max(0.0, min(0.6, w)))
 
   def get_restore_key(self, CP, version):
-    a, b = None, None
-    if CP.lateralTuning.which() == 'torque':
-      a = CP.lateralTuning.torque.friction
-      b = CP.lateralTuning.torque.latAccelFactor
-    return (CP.carFingerprint, CP.lateralTuning.which(), a, b, version)
+    # 캐시 키는 차량/튜닝종류/버전 위주로 구성 (CP 내부 수치 변동에 덜 민감)
+    which = CP.lateralTuning.which()
+    return (CP.carFingerprint, which, version)
 
   def reset(self):
     self.resets += 1.0
@@ -387,6 +398,14 @@ class TorqueEstimator:
     self.last_is_frozen = (t < self.stop_freeze_until)
     return self.last_is_frozen
 
+  def is_sane(self, latF, latO, fric):
+    minF, maxF, minR, maxR = self._dynamic_bands()
+    return (
+      _finite(latF) and _finite(latO) and _finite(fric) and
+      (minF <= latF <= maxF) and (-self.max_offset_abs <= latO <= self.max_offset_abs) and
+      (minR <= fric <= maxR)
+    )
+
   def handle_log(self, t, which, msg):
     if self.start_time is None:
       self.start_time = t
@@ -452,8 +471,9 @@ class TorqueEstimator:
               times = 1
             self.corner_points.add_point(float(steer), float(lateral_acc), times=times)
 
-        # === 직선 전용 버킷 수집 ===
-        if (abs(steer) <= min_steer) and (vego > MIN_VEL_MS) and (abs(lateral_acc) < STRAIGHT_LATACC_MAX) and (not any(steer_override)) and (not is_frozen):
+        # === 직선 전용 버킷 수집 (30km/h 이상에서만) ===
+        if (abs(steer) <= min_steer) and (vego > MIN_VEL_MS) and (abs(lateral_acc) < STRAIGHT_LATACC_MAX) and (
+        not any(steer_override)) and (not is_frozen):
           w = self.straight_weight(vego, yaw_rate, t)
           if w > 0.0 and (np.random.random() < STRAIGHT_KEEP_PROB):
             times = max(1, min(2, int(round(w * 10.0 / 4.0))))  # 0~0.6 → 1~2
@@ -475,7 +495,8 @@ class TorqueEstimator:
     liveTorqueParameters.latAccelOffsetRaw = float(curO)
     liveTorqueParameters.frictionCoefficientRaw = float(curR)
 
-    freeze_update = self.last_is_frozen
+    # 30km/h 미만에서는 필터 업데이트(라이브 튜닝)도 동결
+    freeze_update = self.last_is_frozen or (self.last_vego is not None and self.last_vego < MIN_VEL_MS)
 
     if self.corner_points.is_valid():
       # 1차 추정(코너)
