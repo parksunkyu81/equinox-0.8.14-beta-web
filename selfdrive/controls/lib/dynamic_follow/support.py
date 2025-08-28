@@ -24,18 +24,21 @@ class dfProfiles:
   long = 0
   medium = 1
   short = 2
+  auto = 3
 
-  to_profile = {0: 'long', 1: 'medium', 2: 'short'}
+  to_profile = {0: 'long', 1: 'medium', 2: 'short', 3: 'auto'}
   to_idx = {
     "long": long,
     "medium": medium,
     "short": short,  # ← 반드시 포함
+    "auto": auto,
   }
 
   to_name = {
     long: "long",
     medium: "medium",
     short: "short",
+    auto: "auto",
   }
 
-  default = long
+  default = auto

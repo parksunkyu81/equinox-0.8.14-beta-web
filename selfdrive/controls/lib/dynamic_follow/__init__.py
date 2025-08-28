@@ -1,8 +1,10 @@
 # 기존 import 및 클래스들은 그대로 유지
+import os
+import json
+import time
 import math
 import numpy as np
 import cereal.messaging as messaging
-import math
 
 from common.realtime import sec_since_boot, DT_MDL
 from common.numpy_fast import interp, clip, mean
@@ -18,6 +20,7 @@ from bisect import bisect
 
 travis = False
 DEFAULT_TR = 1.45   # 기본 TR
+STYLE_FILE = "/data/df_driver_style.json"  # 운전자 성향 저장 파일
 
 # ==========================
 # 속도-TR 매핑 테이블
@@ -52,21 +55,18 @@ Y_DIST_TABLE = {
                2.5, 2.7, 2.8]
 }
 
-
-
-
 """
 | 장점                  | 설명                                              |
 | ------------------- | ----------------------------------------------- |
-| **Auto 모드 최적화**     | 예측 모델 기반 TR 선택으로 불필요한 TR 변동 최소화                 |
-| **주행 안정성 강화**       | v\_rel, a\_lead 기반 TR 미세 조정 + 엔진브레이크 반영         |
+| **Auto 모드 최적화**     | 예측/학습 + 연속 보간 기반 TR 곡선으로 불필요한 튐 제거            |
+| **주행 안정성 강화**       | v_rel, a_lead 기반 TR 미세 조정 + 엔진브레이크 반영         |
 | **유연한 프로파일 관리**     | traffic, stock, auto, roadtrip 등 다양한 상황별 TR 설정  |
 | **데이터 수집 가능**       | 학습, 분석, 디버깅용 데이터 기록                             |
-| **SNG/Stop\&Go 대응** | 정지/출발 반복 구간에서도 안전거리 확보                          |
+| **SNG/Stop&Go 대응**  | 정지/출발 반복 구간에서도 안전거리 확보                          |
 | **글로벌 TR 보정**       | 속도에 따른 TR 자동 보정 → 도심, 고속도로 모두 대응                |
 | **확장성**             | DistanceModController/I-D 제어 기반으로 향후 알고리즘 개선 용이 |
-
 """
+
 # ---------------------------
 # DistanceModController
 # ---------------------------
@@ -129,26 +129,52 @@ class DynamicFollow:
         # --- SNG 설정(정지/출발) ---
         self.sng_TR = 0.9  # 완전 정지 시 TR
         self.sng_start_TR = 1.0  # 바퀴만 굴러도(출발 직후) TR
-        # 이미 있다면 유지, 없으면 기본값 세팅
         self.sng_speed = getattr(self, "sng_speed", 20 / CV.MS_TO_KPH)  # SNG 해제 속도(≈20km/h)
-        # 센서 노이즈 때문에 0 근처 튐 방지용(선택)
         self.sng_noise_v_threshold = 0.12  # m/s (≈0.4 km/h)
+
+        # ==== 운전자 성향(연속 보간용) ====
+        # brake_bias: 0.8(매우 타이트) ~ 2.0(매우 보수적)
+        # accel_bias: 0.7(매우 공격적/sport) ~ 1.2(매우 여유/eco)
+        self.driver_style = {"brake_bias": 1.0, "accel_bias": 1.0}
+        self.last_style_update = sec_since_boot()
+        self.style_update_interval = 300.0  # 5분마다 저장
+        self.brake_intensity = 0.0
+        self._ensure_style_dir()
+        self._load_driver_style()
 
         self._setup_collector()
         self._setup_changing_variables()
 
-    def safe_capnp_value(self, val, dtype):
-        """
-        capnp 필드 타입에 맞춰 안전 변환
-        """
-        if dtype == "float":
-            return float(val) if val is not None else 0.0
-        elif dtype == "int":
-            return int(val) if val is not None else 0
-        elif dtype == "bool":
-            return bool(val)
-        else:
-            return val
+    # ---------------------------
+    # 파일 시스템 준비 및 성향 저장/로드
+    # ---------------------------
+    def _ensure_style_dir(self):
+        try:
+            d = os.path.dirname(STYLE_FILE)
+            if d and not os.path.exists(d):
+                os.makedirs(d, exist_ok=True)
+        except Exception as e:
+            print(f"[DriverStyle] ensure dir failed: {e}")
+
+    def _save_driver_style(self):
+        try:
+            with open(STYLE_FILE, "w") as f:
+                json.dump(self.driver_style, f)
+        except Exception as e:
+            print(f"[DriverStyle] Save failed: {e}")
+
+    def _load_driver_style(self):
+        if os.path.exists(STYLE_FILE):
+            try:
+                with open(STYLE_FILE, "r") as f:
+                    data = json.load(f)
+                    # 방어적 로드
+                    bb = float(data.get("brake_bias", 1.0))
+                    ab = float(data.get("accel_bias", 1.0))
+                    self.driver_style["brake_bias"] = clip(bb, 0.8, 2.0)
+                    self.driver_style["accel_bias"] = clip(ab, 0.7, 1.2)
+            except Exception as e:
+                print(f"[DriverStyle] Load failed: {e}")
 
     # ---------------------------
     # Collector 설정
@@ -184,6 +210,7 @@ class DynamicFollow:
         self.last_cost = 0.0
         self.last_predict_time = 0.0
         self.auto_df_model_data = []
+        self.is_auto_profile = False  # ← dfManager로부터 받은 auto 여부 저장
         self._get_live_params()
 
     # ---------------------------
@@ -193,6 +220,9 @@ class DynamicFollow:
         self._get_live_params()
         self._update_car(CS)
         self._get_profiles()
+
+        # 운전자 성향 학습/적용 (브레이크 중요)
+        self._update_driver_style(CS)
 
         if self.log_auto_df:
             self._gather_data()
@@ -214,7 +244,8 @@ class DynamicFollow:
     def _get_profiles(self):
         df_out = self.df_manager.update()
         self.user_profile = df_out.user_profile
-        if df_out.is_auto:
+        self.is_auto_profile = bool(getattr(df_out, "is_auto", False))
+        if self.is_auto_profile:
             self._get_pred()
 
     # 클래스 내부에 추가
@@ -247,15 +278,6 @@ class DynamicFollow:
     # ---------------------------
     # 상태 전송
     # ---------------------------
-    """def _send_cur_state(self):
-        if self.pm is not None:
-            dat = messaging.new_message('dynamicFollowData')
-            dat.dynamicFollowData.mpcTR = self.TR
-            dat.dynamicFollowData.profilePred = self.model_profile
-            # engine brake 사용 여부
-            dat.dynamicFollowData.engineBrake = self.engine_brake_active
-            self.pm.send('dynamicFollowData', dat)"""
-
     def _send_cur_state(self):
         if self.pm is not None:
             dat = messaging.new_message('dynamicFollowData')
@@ -290,14 +312,6 @@ class DynamicFollow:
     # ---------------------------
     # 예측
     # ---------------------------
-    """def _get_pred(self):
-        cur_time = sec_since_boot()
-        if self.lead_data.status and cur_time - self.last_predict_time > self.predict_rate:
-            if len(self.auto_df_model_data) == self.model_input_len:
-                pred = predict(np.array(self.auto_df_model_data[::self.skip_every], dtype=np.float32).flatten())
-                self.last_predict_time = cur_time
-                self.model_profile = int(np.argmax(pred))"""
-
     def _get_pred(self):
         cur_time = sec_since_boot()
         if self.lead_data.status and cur_time - self.last_predict_time > self.predict_rate:
@@ -344,7 +358,6 @@ class DynamicFollow:
     # 글로벌 거리 보정
     # ---------------------------
     def global_profile_mod(self, x_vel, y_tr):
-        # y_tr는 'TR(초)' 값 목록이다. 단위 섞지 말고 비율만 조정한다.
         if self.global_df_mod == 1.:
             return y_tr
 
@@ -356,7 +369,6 @@ class DynamicFollow:
         for v, tr in zip(x_vel, y_tr):
             v_pos = max(0.0, v)
             reduce_ratio = global_df_mod * interp(v_pos, speeds, mods)
-            # 저속에서 과도 축소 방지
             if v_pos < 15 / CV.MS_TO_KPH and reduce_ratio > 0.2:
                 reduce_ratio = 0.1
             new_tr = tr * (1.0 - reduce_ratio)
@@ -365,18 +377,57 @@ class DynamicFollow:
         return adjusted
 
     # ---------------------------
-    # TR 계산 (_get_TR) - DistanceModController, SNG, 글로벌 TR, 최소1.8 적용
+    # 연속 보간 + 2D 스타일 맵핑 + 70:30 블렌딩 포함 TR 계산
     # ---------------------------
     def _get_TR(self):
         """
         DynamicFollow TR 계산
-          - 프로파일(short/medium/long)별 TR 설정
-          - 출발 직후 최소 보장
-          - 엔진브레이크 보정까지 포함
+          - Auto 모드: brake_bias(0.8~2.0)로 short↔long 연속 보간,
+                       accel_bias(0.7~1.2)로 sport↔eco 연속 보간,
+                       두 곡선을 70%(brake):30%(accel)로 블렌딩하여 최종 y_dist 구성
+          - 일반 모드: 기존 테이블 사용
+          - 엔진브레이크 보정은 최종 TR에 적용
         """
-        df_profile = self.user_profile
+        # ===== Auto 모드 =====
+        if self.is_auto_profile:
+            v_ego = self.car_data.v_ego
 
-        # ===== 프로파일 선택 =====
+            # 1) brake_bias로 short~long 연속 보간
+            brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
+            y_short = Y_DIST_TABLE["short"]
+            y_long  = Y_DIST_TABLE["long"]
+            w_brake = clip((brake_bias - 0.8) / (2.0 - 0.8), 0.0, 1.0)
+            y_brake = [s + (l - s) * w_brake for s, l in zip(y_short, y_long)]
+
+            # 2) accel_bias로 sport~eco 연속 보간
+            accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
+            # sport/eco 테이블은 medium을 기준으로 동적으로 생성 (길이/축 일치)
+            y_medium = Y_DIST_TABLE["medium"]
+            y_sport = [m*0.6 + s*0.4 for m, s in zip(y_medium, y_short)]  # 타이트 쪽
+            y_eco   = [m*0.6 + l*0.4 for m, l in zip(y_medium, y_long)]   # 여유 쪽
+            w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
+            # 낮은 accel_bias → sport(공격적), 높은 → eco(여유)
+            y_accel = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
+
+            # 3) 두 곡선을 70%(brake):30%(accel)로 블렌딩
+            y_dist = [b * 0.7 + a * 0.3 for b, a in zip(y_brake, y_accel)]
+
+            # 4) 속도 기반 TR 산출
+            TR_target = interp(v_ego, X_VEL, y_dist)
+
+            # 5) 출발 직후 최소 보장 (저속 안전 버퍼)
+            TR_out = TR_target
+            if v_ego < 10 / 3.6:
+                TR_out = max(TR_out, 1.0)
+
+            # 6) 엔진브레이크 보정 (Auto용 y_dist를 그대로 활용)
+            TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+
+            # 7) 시스템 최소 TR 보장
+            return max(self.min_TR, TR_out)
+
+        # ===== 일반 모드 =====
+        df_profile = self.user_profile
         if df_profile == self.df_profiles.long:
             y_dist = Y_DIST_TABLE["long"]
         elif df_profile == self.df_profiles.medium:
@@ -384,134 +435,21 @@ class DynamicFollow:
         elif df_profile == self.df_profiles.short:
             y_dist = Y_DIST_TABLE["short"]
         else:
-            raise Exception(f'Unknown profile type: {df_profile}')
+            # 알 수 없는 프로파일은 medium으로 폴백
+            y_dist = Y_DIST_TABLE["medium"]
 
-        # ===== 속도 기반 TR 산출 =====
         TR_target = interp(self.car_data.v_ego, X_VEL, y_dist)
+        TR_out = TR_target
 
-        # ===== 출발 타이트 TR 적용 (0 ~ 20 km/h 보간 복귀) =====
-        if self.lead_data.status and self.lead_data.v_lead > 0 and self.car_data.v_ego < 20 / 3.6:
-            if df_profile == self.df_profiles.long:
-                TR_min = 1.1
-            elif df_profile == self.df_profiles.medium:
-                TR_min = 1.0
-            elif df_profile == self.df_profiles.short:
-                TR_min = 0.9
-            else:
-                TR_min = 1.0
-
-            x = max(0.0, min(self.car_data.v_ego / (20 / 3.6), 1.0))
-            easing = math.sqrt(x)
-            TR_out = TR_min * (1 - easing) + TR_target * easing
-        else:
-            TR_out = TR_target
-
-        # ===== 출발 직후 최소 보장 =====
         if self.car_data.v_ego < 10 / 3.6:
             TR_out = max(TR_out, 1.0)
 
-        # ===== 엔진브레이크 보정 적용 =====
         TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile)
-
         return TR_out
 
-    """def engine_brake_mod(self, TR_base, TR_target, df_profile):
-
-        now = sec_since_boot()
-
-        # 입력
-        v_ego = float(self.car_data.v_ego)
-        x_lead = float(self.lead_data.x_lead) if self.lead_data.x_lead is not None else 9e9
-        v_rel = (self.lead_data.v_lead - v_ego) if self.lead_data.v_lead is not None else 9e9
-        lead_confident = bool(self.lead_data.status)
-
-        # 현재 TR
-        TR_current = (x_lead / v_ego) if v_ego > 0.5 else 99.0
-
-        # ---- 속도 기반 목표 TR 보정 ----
-        if v_ego < 30 / 3.6:  # 저속
-            TR_adj = 1.0
-        elif v_ego < 60 / 3.6:  # 중저속
-            TR_adj = 1.2 + 0.01 * (v_ego * 3.6 - 30)  # 1.2 ~ 1.5
-        elif v_ego < 90 / 3.6:  # 중속
-            TR_adj = 1.5 + 0.02 * (v_ego * 3.6 - 60)  # 1.5 ~ 2.1
-        else:  # 고속
-            TR_adj = min(2.6, 2.1 + 0.01 * (v_ego * 3.6 - 90))
-
-        # 프로파일 보정 (short/medium/long)
-        if df_profile == self.df_profiles.long:
-            TR_adj *= 1.1
-        elif df_profile == self.df_profiles.short:
-            TR_adj *= 0.9
-
-        TR_target_dyn = max(TR_target, TR_adj)
-
-        # ---- EB 히스테리시스 ----
-        TR_low = max(0.6, TR_target_dyn - 0.2)
-        TR_high = TR_target_dyn + 0.3  # 살짝 여유 (기존보다 부드럽게 EB 발생)
-
-        # ---- 홀드 관리 ----
-        base_hold_s = 0.6
-        dynamic_hold = min(2.0, max(0.0, (x_lead / max(v_ego, 0.1)) - 0.5))
-        hold_s = base_hold_s + dynamic_hold
-
-        self._eb_hold_until = getattr(self, "_eb_hold_until", 0.0)
-        eb_active = (now < self._eb_hold_until)
-
-        # 트리거
-        trigger = bool(lead_confident and (TR_current < TR_high))
-        if trigger:
-            self._eb_hold_until = now + hold_s
-            eb_active = True
-        else:
-            if (TR_current > TR_high * 1.2) and (now >= self._eb_hold_until):
-                eb_active = False
-
-        # ---- 리덕션 팩터 ----
-        reduction_factor = 1.0
-        if eb_active:
-            if df_profile == self.df_profiles.long:
-                reduction_factor = max(reduction_factor, 1.10)
-            elif df_profile == self.df_profiles.medium:
-                reduction_factor = max(reduction_factor, 1.25)
-            else:  # short
-                reduction_factor = max(reduction_factor, 1.40)
-
-            # 근접 + closing 시 추가 강화
-            if lead_confident and v_rel < 0:
-                if x_lead < 15.0:
-                    reduction_factor = max(reduction_factor, 1.60)
-                elif x_lead < 25.0:
-                    reduction_factor = max(reduction_factor, 1.30)
-                elif x_lead < 40.0:
-                    reduction_factor = max(reduction_factor, 1.15)
-
-            # 고속 안정화
-            if v_ego > 70.0 / 3.6:
-                reduction_factor = max(reduction_factor, 1.20)
-
-            # 저속 억제
-            if v_ego < 10.0 / 3.6:
-                reduction_factor = min(reduction_factor, 1.0)
-
-        # ---- 최종 TR 계산 ----
-        TR_new = TR_base / reduction_factor
-        TR_new = max(TR_new, TR_target_dyn * 0.5)
-        TR_new = max(TR_new, 0.5)
-        if v_ego < 10.0 / 3.6:
-            TR_new = max(TR_new, 1.3)
-
-        # 상태 저장
-        self.engine_brake_active = eb_active
-        self.engine_brake_speed = (x_lead / TR_high) if TR_high > 0.1 else 0.0
-
-        # 로그
-        print(f"[EB] v={v_ego:.1f} m/s, x_lead={x_lead:.1f} m, v_rel={v_rel:.1f} m/s, "
-              f"TRcur={TR_current:.2f}s, TRdyn={TR_target_dyn:.2f}s, rf={reduction_factor:.2f}, "
-              f"hold_s={hold_s:.2f}, active={self.engine_brake_active}")
-
-        return TR_new"""
-
+    # ---------------------------
+    # 단순 보간 (bisect 기반)
+    # ---------------------------
     def interp(x, xp, fp):
         """단순 보간 함수"""
         if x <= xp[0]:
@@ -524,11 +462,13 @@ class DynamicFollow:
             y0, y1 = fp[i], fp[i + 1]
             return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 
-    def engine_brake_mod(self, TR_base, TR_target, df_profile):
+    # ---------------------------
+    # 엔진브레이크 보정 (Auto용 테이블 오버라이드 지원)
+    # ---------------------------
+    def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         """
         엔진브레이크 보정 (속도 기반 TR 보정 반영)
-          - Y_DIST_TABLE 기반으로 TR_target을 동적으로 확장
-          - EB 트리거 및 유지 조건은 기존과 동일
+          - 테이블 오버라이드가 주어지면 그 곡선을 사용 (Auto 모드 연속 보간 대응)
         """
         now = sec_since_boot()
 
@@ -541,13 +481,16 @@ class DynamicFollow:
         # 현재 TR
         TR_current = (x_lead / v_ego) if v_ego > 0.5 else 99.0
 
-        # ---- 속도 기반 목표 TR 보정 (테이블 기반) ----
-        if df_profile == self.df_profiles.long:
-            table = Y_DIST_TABLE["long"]
-        elif df_profile == self.df_profiles.medium:
-            table = Y_DIST_TABLE["medium"]
+        # ---- 속도 기반 목표 TR 보정 ----
+        if y_table_override is not None:
+            table = y_table_override
         else:
-            table = Y_DIST_TABLE["short"]
+            if df_profile == getattr(self.df_profiles, "long", None):
+                table = Y_DIST_TABLE["long"]
+            elif df_profile == getattr(self.df_profiles, "medium", None):
+                table = Y_DIST_TABLE["medium"]
+            else:
+                table = Y_DIST_TABLE["short"]
 
         TR_adj = interp(v_ego, X_VEL, table)
         TR_target_dyn = max(TR_target, TR_adj)
@@ -579,12 +522,8 @@ class DynamicFollow:
         # ---- 리덕션 팩터 ----
         reduction_factor = 1.0
         if eb_active:
-            if df_profile == self.df_profiles.long:
-                reduction_factor = max(reduction_factor, 1.10)
-            elif df_profile == self.df_profiles.medium:
-                reduction_factor = max(reduction_factor, 1.20)  # 완화
-            else:  # short
-                reduction_factor = max(reduction_factor, 1.30)  # 완화
+            # 프로파일별 강도 (약간 완화)
+            reduction_factor = max(reduction_factor, 1.20 if y_table_override is not None else 1.15)
 
             if lead_confident and v_rel < 0:
                 if x_lead < 15.0:
@@ -607,7 +546,7 @@ class DynamicFollow:
         if v_ego < 10.0 / 3.6:
             TR_new = max(TR_new, 1.3)
 
-        # 상태 저장
+        # 상태 저장 (디버그)
         self.engine_brake_active = eb_active
         self.engine_brake_speed = (x_lead / TR_high) if TR_high > 0.1 else 0.0
 
@@ -646,16 +585,9 @@ class DynamicFollow:
                          self._norm(self.lead_data.a_lead, 'a_lead'),
                          self._norm(self.lead_data.x_lead, 'x_lead')])
 
-
-    def _get_live_params(self):
-        g = Params().get("globalDfMod", encoding="utf8")
-        self.global_df_mod = float(g) if g is not None else 1.0
-        self.global_df_mod = clip(self.global_df_mod, 0.85, 2.5)
-
-        m = Params().get("minTR", encoding="utf8")
-        self.min_TR = float(m) if m is not None else DEFAULT_TR
-        self.min_TR = clip(self.min_TR, 0.85, 2.7)
-
+    # ---------------------------
+    # 라이브 파라미터
+    # ---------------------------
     def _get_live_params(self):
         g = Params().get("globalDfMod", encoding="utf8")
         try:
@@ -671,3 +603,42 @@ class DynamicFollow:
             self.min_TR = DEFAULT_TR
         self.min_TR = clip(self.min_TR, 0.85, 2.7)
 
+    # ---------------------------
+    # 운전자 성향 업데이트 (브레이크 가중 강화)
+    # ---------------------------
+    def _update_driver_style(self, CS):
+        now = sec_since_boot()
+        accel = float(getattr(CS, "aEgo", 0.0))
+
+        # Brake pressed 플래그만 제공되는 환경
+        if bool(getattr(CS, "brakePressed", False)):
+            # 자주/연속 입력이면 intensity가 빠르게 쌓임
+            self.brake_intensity = min(1.0, self.brake_intensity + 0.05)
+        else:
+            # 비활성 시 서서히 감소
+            self.brake_intensity = max(0.0, self.brake_intensity - 0.01)
+
+        # ---- brake_bias: 보수적 성향 (TR 크게)
+        brake_bias = float(self.driver_style["brake_bias"])
+        if self.brake_intensity > 0.2:
+            brake_bias += 0.01        # 자주/오래 밟으면 빨리 증가
+        else:
+            brake_bias -= 0.002       # 거의 안 밟으면 천천히 감소
+        brake_bias = clip(brake_bias, 0.8, 2.0)
+
+        # ---- accel_bias: 가속 성향 (sport↔eco 연속)
+        accel_bias = float(self.driver_style["accel_bias"])
+        if accel > 0.5:               # 급가속 → 공격적(sport) 방향
+            accel_bias -= 0.01
+        elif accel < 0.1:             # 부드러움 → eco 방향
+            accel_bias += 0.002
+        accel_bias = clip(accel_bias, 0.7, 1.2)
+
+        self.driver_style["brake_bias"] = brake_bias
+        self.driver_style["accel_bias"] = accel_bias
+
+        # 5분마다 파일 저장
+        if now - self.last_style_update > self.style_update_interval:
+            self._save_driver_style()
+            self.last_style_update = now
+            print(f"[DriverStyle] Updated → {self.driver_style}")

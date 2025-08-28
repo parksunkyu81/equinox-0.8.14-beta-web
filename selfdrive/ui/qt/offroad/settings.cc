@@ -549,7 +549,7 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
 
   QString dynamicTR_Gap = QString::fromStdString(Params().get("DynamicTRGap"));
   if(dynamicTR_Gap.length() == 0)
-    dynamicTR_Gap = "long";
+    dynamicTR_Gap = "auto";
   QPushButton* dynamicTRGapBtn = new QPushButton("Following Distince Mode : " + dynamicTR_Gap);
   dynamicTRGapBtn->setObjectName("dynamicTRGapBtn");
 
@@ -559,7 +559,7 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   connect(dynamicTRGap, &DynamicTRGap::selected, [=]() {
      QString dynamicTR_gap = QString::fromStdString(Params().get("DynamicTRGap"));
      if(dynamicTR_gap.length() == 0)
-       dynamicTR_gap = "long";
+       dynamicTR_gap = "auto";
      dynamicTRGapBtn->setText("Following Distince Mode : " + dynamicTR_gap);
      main_layout->setCurrentWidget(homeScreen);
   });
@@ -858,7 +858,7 @@ DynamicTRGap::DynamicTRGap(QWidget* parent): QWidget(parent) {
   QScroller::grabGesture(list->viewport(), QScroller::LeftMouseButtonGesture);
   list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 
-  QStringList items = {"long", "medium", "short"};
+  QStringList items = {"long", "medium", "short", "auto"};
   list->addItems(items);
   list->setCurrentRow(0);
 
