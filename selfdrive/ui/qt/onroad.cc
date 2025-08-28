@@ -1631,8 +1631,8 @@ void NvgWindow::drawDebugText(QPainter &p) {
   p.setRenderHint(QPainter::TextAntialiasing);
 
   // --- 기존 bucket points 출력 ---
-  int textWidth = 900;
-  int textHeight = 1000;
+  int textWidth = 1000;
+  int textHeight = 1200;
   QRect textRect(text_x, y, textWidth, textHeight);
   p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
 
