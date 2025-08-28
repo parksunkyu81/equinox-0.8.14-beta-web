@@ -640,11 +640,11 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   vlayout->addSpacing(10);
   vlayout->addLayout(layoutBtn_3, 0);
   vlayout->addSpacing(10);
-  vlayout->addLayout(layoutBtn_1, 1);
+  vlayout->addLayout(layoutBtn_1, 1); // 이게 없으면 안보인다.
   vlayout->addSpacing(10);
-  //vlayout->addLayout(layoutBtn_2, 1);
+  vlayout->addLayout(layoutBtn_2, 1); // 이것도
   vlayout->addSpacing(10);
-  //vlayout->addLayout(layoutBtn_4, 1);
+  vlayout->addLayout(layoutBtn_4, 1);
   vlayout->addSpacing(10);
   vlayout->addWidget(scroller, 1);
 

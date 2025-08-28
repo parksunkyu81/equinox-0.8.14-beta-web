@@ -1630,26 +1630,31 @@ void NvgWindow::drawDebugText(QPainter &p) {
   p.setPen(QColor(0, 255, 0, 255));
   p.setRenderHint(QPainter::TextAntialiasing);
 
-  // --- 기존 bucket points 출력 ---
-  int textWidth = 1000;
-  int textHeight = 1400;
+  // --- bucket points 출력 ---
+  int textWidth = 900;
+  int textHeight = 1000;
   QRect textRect(text_x, y, textWidth, textHeight);
   p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
 
-  // --- brake_bias, accel_bias 값 출력 ---
-  float brake_bias = controls_state.getBrakeBias();   // cereal proto 정의 필요
-  float accel_bias = controls_state.getAccelBias();   // cereal proto 정의 필요
+  // --- brake_bias, accel_bias 출력 ---
+  float brake_bias = controls_state.getBrakeBias();
+  float accel_bias = controls_state.getAccelBias();
 
-  int bias_y = y + textHeight + 40;  // bucket points 밑
-  str.sprintf("[brake_bias] : %.6f, [accel_bias] : %.6f", brake_bias, accel_bias);
-  p.drawText(text_x, bias_y, str);
+  QString biasStr;
+  biasStr.sprintf("brake_bias : %.6f, accel_bias : %.6f", brake_bias, accel_bias);
 
-  // --- min_tr, tr_safety_scale 값 출력 ---
+  QRect biasRect(text_x, y + textHeight + 40, textWidth, 100);  // bucket 밑 40px
+  p.drawText(biasRect, Qt::AlignLeft | Qt::TextWordWrap, biasStr);
+
+  // --- min_tr, tr_safety_scale 출력 ---
   float min_tr = controls_state.getMinTR();
-  float tr_safety_scale = controls_state.getGlobalDfMod();
+  float tr_safety_scale = controls_state.getTrSafetyScale();
 
-  int tr_y = bias_y + 40;  // brake/accel 밑
-  str.sprintf("[min_tr] : %.2f, [tr_safety_scale] : %.2f", min_tr, tr_safety_scale);
-  p.drawText(text_x, tr_y, str);
+  QString trStr;
+  trStr.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
+
+  QRect trRect(text_x, y + textHeight + 80, textWidth, 100);  // bias 밑 40px
+  p.drawText(trRect, Qt::AlignLeft | Qt::TextWordWrap, trStr);
 }
+
 
