@@ -93,9 +93,6 @@ class DistanceModController:
         self._mods = mods
         self.i = 0
         self.last_error = 0
-        # 운전자 스타일 저장 (PSK)
-        self.brake_bias = 0.0
-        self.accel_bias = 0.0
 
 
 
@@ -561,6 +558,10 @@ class DynamicFollow:
         # 상태 저장 (디버그)
         self.engine_brake_active = eb_active
         self.engine_brake_speed = (x_lead / TR_high) if TR_high > 0.1 else 0.0
+
+        # 운전자 스타일 저장 (PSK)
+        self.brake_bias = 0.0
+        self.accel_bias = 0.0
 
         print(f"[EB] v={v_ego:.1f} m/s, x_lead={x_lead:.1f} m, v_rel={v_rel:.1f} m/s, "
               f"TRcur={TR_current:.2f}s, TRdyn={TR_target_dyn:.2f}s, rf={reduction_factor:.2f}, "
