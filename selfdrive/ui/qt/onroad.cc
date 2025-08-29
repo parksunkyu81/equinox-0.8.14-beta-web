@@ -1619,7 +1619,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   QString str;
 
   int y = 100;
-  const int text_x = width()/2 + 200;
+  const int text_x = width()/2 + 120;
 
   auto controls_state = sm["controlsState"].getControlsState();
 
@@ -1631,20 +1631,18 @@ void NvgWindow::drawDebugText(QPainter &p) {
   float brake_bias = controls_state.getBrakeBias();
   float accel_bias = controls_state.getAccelBias();
   QString biasStr1;
-  biasStr1.sprintf("\n0.8 (매우 타이트) ~ 2.0 (매우 보수적)");
+  biasStr1.sprintf("\n[brake_bias] 0.8(매우 타이트) ~ %.1f ~ 2.0(매우 보수적)", brake_bias);
   QString biasStr2;
-  biasStr2.sprintf("\nbrake_bias : %.1f, accel_bias : %.1f", brake_bias, accel_bias);
+  trStr2.sprintf("\n[accel_bias] 0.7(sport 성향) ~ %.1f ~ 1.2(eco 성향)", accel_bias);
 
   // --- min_tr, tr_safety_scale ---
   float min_tr = controls_state.getMinTR();
   float tr_safety_scale = controls_state.getGlobalDfMod();
-  QString trStr1;
-  trStr1.sprintf("\n0.7 (sport 성향) ~ 1.2 (eco 성향)");
-  QString trStr2;
-  trStr2.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
+  QString trStr;
+  trStr.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
 
   // --- 최종 문자열 합치기 ---
-  QString finalStr = bucketStr + biasStr1 + biasStr2 + trStr1 + trStr2;
+  QString finalStr = bucketStr + biasStr1 + biasStr2 + trStr;
 
   // --- drawText ---
   configFont(p, "Open Sans", 35, "Bold");

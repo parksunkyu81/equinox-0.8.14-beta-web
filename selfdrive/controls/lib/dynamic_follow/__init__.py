@@ -397,12 +397,17 @@ class DynamicFollow:
 
         # ===== 🚦 Stop&Go 전용 로직 =====
         if v_ego < 0.1 and self.lead_data.status:
-            # 완전 정지 상태 → TR 강제 고정 (앞차 출발 대기)
-            return self.sng_TR * self.tr_safety_scale
+            # 앞차 정지 상태일 때는 TR 강제 최소치 유지
+            if self.lead_data.v_lead is not None and self.lead_data.v_lead > self.sng_noise_v_threshold:
+                # 앞차 출발 감지 → 바로 출발 TR 적용
+                return self.sng_start_TR
+            else:
+                # 앞차도 정지 중 → 대기
+                return self.sng_TR
 
         if 0.1 <= v_ego <= self.sng_speed and self.lead_data.status:
             # 출발 직후 (저속 구간) → TR 최소화하여 빠르게 반응
-            return self.sng_start_TR * self.tr_safety_scale
+            return self.sng_start_TR
 
         # ===== Auto 모드 =====
         if self.is_auto_profile:
