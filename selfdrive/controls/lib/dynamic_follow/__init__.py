@@ -93,6 +93,8 @@ class DistanceModController:
         self._mods = mods
         self.i = 0
         self.last_error = 0
+        self.sng_boost_active = False
+        self.sng_boost_until = 0.0
 
 
 
@@ -400,6 +402,10 @@ class DynamicFollow:
             # 앞차 정지 상태일 때는 TR 강제 최소치 유지
             if self.lead_data.v_lead is not None and self.lead_data.v_lead > self.sng_noise_v_threshold:
                 # 앞차 출발 감지 → 바로 출발 TR 적용
+                # [GREEN] 가속 부스트 활성화(타이머는 여기서 설정, 실제 가속은 LongControl에서 적용)
+                if not getattr(self, "sng_boost_active", False):  # [GREEN]
+                    self.sng_boost_active = True  # [GREEN]
+                    self.sng_boost_until = sec_since_boot() + 2.0  # [GREEN]
                 return self.sng_start_TR
             else:
                 # 앞차도 정지 중 → 대기
