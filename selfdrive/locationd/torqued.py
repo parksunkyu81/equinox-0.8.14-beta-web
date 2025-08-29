@@ -29,6 +29,15 @@
 - Raw/Filtered 필드는 항상 **숫자**로 채움(null 방지)
 - 포인트 **디시메이션**으로 버킷 급증 억제
 - 수동조향/비활성/정지 시 포인트 수집 차단 강화
+
+[응답성 패치]
+- 코너 전용 속도 임계 하향(30→20km/h)
+- 곡선에서 이득(latAccelFactor) **빠르게↑**, 직선 복원 시 **느리게↓** (비대칭 적응)
+- 코너 포인트 채택 확률 소폭 상향(12%→18%)
+- 워밍업 중 직선 블렌딩 상한 완화(0.6→0.45)
+
+코너에서 너무 공격적으로 느껴지면 CURVE_UP_FAST_MULT를 0.35 → 0.45로 올리면 상승 속도가 완만해져.
+LAT_ACCEL_FACTOR_ANCHOR를 2.4 → 2.6~2.8로 소폭 올려 시작점을 앞당겨봐. (상한 클램프가 있으니 폭주는 없음)
 """
 
 import os
@@ -48,7 +57,7 @@ from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 # -----------------------------
 # 이쿼녹스 토크 디폴트값 (요청값)
 # -----------------------------
-LAT_ACCEL_FACTOR_ANCHOR = 2.4
+LAT_ACCEL_FACTOR_ANCHOR = 2.6
 FRICTION_ANCHOR = 0.175
 
 # -----------------------------
@@ -62,12 +71,14 @@ FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
 
 # Velocity thresholds (m/s). 10 km/h ≈ 2.78 m/s
-MIN_VEL_MS = 8.33         # 30키로 부터 라이브 튜닝 반영(PSK)
-PARK_VEL_MS = 0.30        # 정지/파킹 판정
-FREEZE_AFTER_STOP_S = 2.0 # 정지 후 추가 홀드
+MIN_VEL_MS = 8.33           # 30 km/h (직선/기본 임계 유지)
+MIN_VEL_CURVE_MS = 5.56     # ✅ 20 km/h (코너 전용 임계)
+FREEZE_UPDATE_MS = 5.56     # ✅ 20 km/h (이하에서는 필터 업데이트 동결)
+PARK_VEL_MS = 0.30          # 정지/파킹 판정
+FREEZE_AFTER_STOP_S = 2.0   # 정지 후 추가 홀드
 
 # Sample decimation (버킷 폭증 억제)
-CORNER_KEEP_PROB = 0.12     # 코너 포인트 채택 확률(12%)
+CORNER_KEEP_PROB = 0.18     # ✅ 코너 포인트 채택 확률(12% → 18%)
 STRAIGHT_KEEP_PROB = 0.02   # 직선 포인트 채택 확률(2%)
 
 FRICTION_FACTOR = 1.5   # ~85% of data coverage
@@ -98,6 +109,12 @@ STRAIGHT_LATACC_MAX = 0.3     # m/s^2
 # warm-up
 WARMUP_SECS = 30.0  # 시동 후 30초
 EMA_ALPHA = 0.1     # 세션 간 누적 비율
+
+# ✅ 비대칭 적응(곡선 즉응성 향상)
+CURVE_YAWRATE_MIN = 0.05      # 곡률 감지 최소 요레이트(rad/s)
+CURVE_UP_FAST_MULT = 0.35     # 상승 시 감쇠 배수(작을수록 빠름) ≈ 3배 빠르게
+CURVE_DOWN_SLOW_MULT = 1.5    # 하강 시 감쇠 배수(클수록 느림)
+STRAIGHT_WARMUP_MAX_W = 0.45  # 워밍업 중 직선 블렌딩 상한(기존 0.6)
 
 MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
@@ -299,7 +316,8 @@ class TorqueEstimator:
     if (self.start_time is not None) and (t - self.start_time < WARMUP_SECS):
       w *= 2.0
 
-    return float(max(0.0, min(0.6, w)))
+    # ✅ 워밍업 중 직선 가중 상한 완화
+    return float(max(0.0, min(STRAIGHT_WARMUP_MAX_W, w)))
 
   def get_restore_key(self, CP, version):
     # 캐시 키는 차량/튜닝종류/버전 위주로 구성 (CP 내부 수치 변동에 덜 민감)
@@ -358,11 +376,32 @@ class TorqueEstimator:
       self.decay = min(self.decay + DT_MDL, MAX_FILTER_DECAY)
 
   def update_params(self, params):
+    """✅ 곡선에서 이득↑ 빠르게 / ↓ 느리게 적용하는 비대칭 적응"""
     self._update_decay()
+    base_decay = self.decay
+
+    # 현재 주행 상황(곡률) 읽기
+    yaw = abs(self.last_yaw_rate) if self.last_yaw_rate is not None else 0.0
+    v   = self.last_vego if self.last_vego is not None else 0.0
+    curve_active = (v > MIN_VEL_CURVE_MS) and (yaw > CURVE_YAWRATE_MIN)
+
     for param, value in params.items():
-      if _finite(value):  # NaN 보호
-        self.filtered_params[param].update(value)
-        self.filtered_params[param].update_alpha(self.decay)
+      if not _finite(value):
+        continue
+
+      cur = self.filtered_params[param].x
+      decay_use = base_decay
+
+      # ✅ 곡선에서 latAccelFactor는 빠르게↑, 느리게↓
+      if param == 'latAccelFactor' and curve_active:
+        if value > cur:  # 상승: 반응 빠르게
+          decay_use = max(MIN_FILTER_DECAY * CURVE_UP_FAST_MULT, base_decay * CURVE_UP_FAST_MULT)
+        elif value < cur:  # 하강: 천천히
+          decay_use = min(MAX_FILTER_DECAY, base_decay * CURVE_DOWN_SLOW_MULT)
+
+      # 업데이트 순서: 알파(감쇠) 먼저 설정 후 값 반영
+      self.filtered_params[param].update_alpha(decay_use)
+      self.filtered_params[param].update(value)
 
   def _dynamic_bands(self):
     if len(self.corner_points) > 1.5 * self.min_points_total:
@@ -457,8 +496,8 @@ class TorqueEstimator:
         min_steer = 0.005
         max_latacc = LAT_ACC_THRESHOLD + 1.0
 
-        # === 코너 데이터 수집 ===
-        if (not any(steer_override)) and (vego > MIN_VEL_MS) and (abs(steer) > min_steer) and (abs(lateral_acc) <= max_latacc) and (not is_frozen):
+        # === 코너 데이터 수집 (✅ 20 km/h부터) ===
+        if (not any(steer_override)) and (vego > MIN_VEL_CURVE_MS) and (abs(steer) > min_steer) and (abs(lateral_acc) <= max_latacc) and (not is_frozen):
           # 디시메이션: 확률적으로 채택
           if np.random.random() < CORNER_KEEP_PROB:
             if abs(lateral_acc) < 0.3:
@@ -471,9 +510,8 @@ class TorqueEstimator:
               times = 1
             self.corner_points.add_point(float(steer), float(lateral_acc), times=times)
 
-        # === 직선 전용 버킷 수집 (30km/h 이상에서만) ===
-        if (abs(steer) <= min_steer) and (vego > MIN_VEL_MS) and (abs(lateral_acc) < STRAIGHT_LATACC_MAX) and (
-        not any(steer_override)) and (not is_frozen):
+        # === 직선 전용 버킷 수집 (직선은 종전 30km/h 유지) ===
+        if (abs(steer) <= min_steer) and (vego > MIN_VEL_MS) and (abs(lateral_acc) < STRAIGHT_LATACC_MAX) and (not any(steer_override)) and (not is_frozen):
           w = self.straight_weight(vego, yaw_rate, t)
           if w > 0.0 and (np.random.random() < STRAIGHT_KEEP_PROB):
             times = max(1, min(2, int(round(w * 10.0 / 4.0))))  # 0~0.6 → 1~2
@@ -495,8 +533,8 @@ class TorqueEstimator:
     liveTorqueParameters.latAccelOffsetRaw = float(curO)
     liveTorqueParameters.frictionCoefficientRaw = float(curR)
 
-    # 30km/h 미만에서는 필터 업데이트(라이브 튜닝)도 동결
-    freeze_update = self.last_is_frozen or (self.last_vego is not None and self.last_vego < MIN_VEL_MS)
+    # ✅ 20km/h 미만에서는 필터 업데이트(라이브 튜닝) 동결
+    freeze_update = self.last_is_frozen or (self.last_vego is not None and self.last_vego < FREEZE_UPDATE_MS)
 
     if self.corner_points.is_valid():
       # 1차 추정(코너)
