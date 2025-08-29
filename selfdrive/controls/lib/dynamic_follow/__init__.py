@@ -33,7 +33,7 @@ DEFAULT_TR_SAFETY_SCALE = 1.5  # 안전 버퍼 보간 (“최종 TR”에 항상
 
 -엔진브레이크 보정도 Auto용 연속 테이블을 그대로 사용하도록 확장
 
--5분마다 /data/df_driver_style.json 저장 (디렉터리 자동 생성)
+-5분마다 /data/df_driver_style.json 저장 (디렉터리 자동 생성).
 
 -필요하면 블렌딩 비율(70:30), 편향 범위(brake 0.8~2.0, accel 0.7~1.2)만 조정하면 돼.
 """
