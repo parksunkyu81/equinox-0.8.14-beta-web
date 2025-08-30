@@ -44,7 +44,7 @@ class dfProfiles:
   default = auto
 
 
-class accelProfiles:
+class accelControl:
   eco = 0
   normal = 1
   sport = 2

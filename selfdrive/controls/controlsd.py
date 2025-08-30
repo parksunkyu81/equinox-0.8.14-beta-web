@@ -1173,6 +1173,8 @@ class Controls:
         # drive accel, brake data collection
         controlsState.brakeBias = float(self.sm['dynamicFollowData'].brakeBias)
         controlsState.accelBias = float(self.sm['dynamicFollowData'].accelBias)
+        # accel profile (20250830)
+        controlsState.accelProfile = Params().get("AccelControl", encoding="utf8")
 
         #print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
 

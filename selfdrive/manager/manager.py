@@ -75,7 +75,7 @@ def manager_init() -> None:
     ("DynamicTRGap", "long"),
     ("minTR", "0.9"),
     ("globalDfMod", "1.0"),
-    ("AccelControl", "eco")
+    ("AccelControl", "eco"),
 
     # Temp
     ("CruiseGap1", "11"),
