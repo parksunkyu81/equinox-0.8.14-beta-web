@@ -621,9 +621,6 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   // 내 차 속도 (m/s)
   float v_ego = sm["carState"].getCarState().getVEgo();
 
-  // 초 단위 시간 간격 계산
-  float vision_tgap = (v_ego > 0.1) ? (vision_dist / v_ego) : 0.0f;
-
   // Orange Color if less than 15ｍ / Red Color if less than 5ｍ
   if (lead_vision.getProb()) {
     if (vision_dist < 15) {
