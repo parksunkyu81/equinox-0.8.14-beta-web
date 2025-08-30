@@ -59,72 +59,6 @@ class LongControl:
     self.pid.reset()
     self.v_pid = v_pid
 
-  """def update(self, active, CS, long_plan, accel_limits, t_since_plan):
-    # Interp control trajectory
-    speeds = long_plan.speeds
-    if len(speeds) == CONTROL_N:
-      v_target = interp(t_since_plan, T_IDXS[:CONTROL_N], speeds)
-      a_target = interp(t_since_plan, T_IDXS[:CONTROL_N], long_plan.accels)
-
-      v_target_lower = interp(self.CP.longitudinalActuatorDelayLowerBound + t_since_plan, T_IDXS[:CONTROL_N], speeds)
-      a_target_lower = 2 * (v_target_lower - v_target) / self.CP.longitudinalActuatorDelayLowerBound - a_target
-
-      v_target_upper = interp(self.CP.longitudinalActuatorDelayUpperBound + t_since_plan, T_IDXS[:CONTROL_N], speeds)
-      a_target_upper = 2 * (v_target_upper - v_target) / self.CP.longitudinalActuatorDelayUpperBound - a_target
-      a_target = min(a_target_lower, a_target_upper)
-
-      v_target_future = speeds[-1]
-    else:
-      v_target = 0.0
-      v_target_future = 0.0
-      a_target = 0.0
-
-    # TODO: This check is not complete and needs to be enforced by MPC
-    a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
-
-    self.pid.neg_limit = accel_limits[0]
-    self.pid.pos_limit = accel_limits[1]
-
-    # Update state machine
-    output_accel = self.last_output_accel
-    self.long_control_state = long_control_state_trans(self.CP, active, self.long_control_state, CS.vEgo,
-                                                       v_target, v_target_future, CS.brakePressed,
-                                                       CS.cruiseState.standstill)
-
-    if self.long_control_state == LongCtrlState.off or CS.gasPressed or CS.brakePressed:
-      self.reset(CS.vEgo)
-      output_accel = 0.
-
-    # tracking objects and driving
-    elif self.long_control_state == LongCtrlState.pid:
-      self.v_pid = v_target
-
-      # Toyota starts braking more when it thinks you want to stop
-      # Freeze the integrator so we don't accelerate to compensate, and don't allow positive acceleration
-      prevent_overshoot = not self.CP.stoppingControl and CS.vEgo < 1.5 and v_target_future < 0.7 and v_target_future < self.v_pid
-      deadzone = interp(CS.vEgo, self.CP.longitudinalTuning.deadzoneBP, self.CP.longitudinalTuning.deadzoneV)
-      freeze_integrator = prevent_overshoot
-
-      error = self.v_pid - CS.vEgo
-      error_deadzone = apply_deadzone(error, deadzone)
-      output_accel = self.pid.update(error_deadzone, speed=CS.vEgo, feedforward=a_target, freeze_integrator=freeze_integrator)
-
-      if prevent_overshoot:
-        output_accel = min(output_accel, 0.0)
-
-    # Intention is to stop, switch to a different brake control until we stop
-    elif self.long_control_state == LongCtrlState.stopping:
-      # Keep applying brakes until the car is stopped
-      if not CS.standstill or output_accel > self.CP.stopAccel:
-        output_accel -= self.CP.stoppingDecelRate * DT_CTRL
-      output_accel = clip(output_accel, accel_limits[0], accel_limits[1])
-      self.reset(CS.vEgo)
-
-    self.last_output_accel = output_accel
-    final_accel = clip(output_accel, accel_limits[0], accel_limits[1])
-
-    return final_accel"""
-
   """
   포인트
 
@@ -166,9 +100,23 @@ class LongControl:
     # MPC 한계 보정
     a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
 
-    # PID 한계
-    self.pid.neg_limit = accel_limits[0]
-    self.pid.pos_limit = accel_limits[1]
+    # =====================================
+    # PID 한계 설정 (accel_max는 그대로, neg_limit만 조건 적용)
+    # =====================================
+    accel_min, accel_max = accel_limits
+    if getattr(long_plan, "hasLead", False):  # 앞차 있는 경우
+      self.pid.neg_limit = -3.8
+    else:  # 앞차 없는 경우: 속도 20~80 km/h 구간에서 보간
+      v = CS.vEgo * 3.6  # m/s → km/h
+      if v <= 20:
+        neg_limit = -3.8
+      elif v >= 80:
+        neg_limit = -3.5
+      else:
+        neg_limit = interp(v, [20, 80], [-3.8, -3.5])
+      self.pid.neg_limit = neg_limit
+
+    self.pid.pos_limit = accel_max
 
     # ======================
     # 2) 상태기계 전이
@@ -212,13 +160,11 @@ class LongControl:
     elif self.long_control_state == LongCtrlState.stopping:
       if not CS.standstill or output_accel > self.CP.stopAccel:
         output_accel -= self.CP.stoppingDecelRate * DT_CTRL
-      output_accel = clip(output_accel, accel_limits[0], accel_limits[1])
+      output_accel = clip(output_accel, accel_min, accel_max)
       self.reset(CS.vEgo)
 
     # =====================================
-    # 3) SNG 가속 곡선 부스트 (0.5초 이내 반응)
-    #    - 출발 시 0~2초 동안 부드럽게 증가
-    #    - 10 km/h 초과 또는 2초 경과 시 자동 해제
+    # 3) SNG 가속 곡선 부스트
     # =====================================
     now = sec_since_boot()
     if not CS.standstill and CS.vEgo < (10.0 / 3.6):
@@ -231,9 +177,8 @@ class LongControl:
       if self.sng_boost_active:
         t = now - self.sng_boost_start
         if t < self.sng_boost_duration:
-          # 곡선 가속: 0 → 0.6 (sine 곡선 형태)
           boost_gain = 0.6 * np.sin((t / self.sng_boost_duration) * (np.pi / 2))
-          output_accel = min(output_accel + boost_gain, accel_limits[1])
+          output_accel = min(output_accel + boost_gain, accel_max)
         else:
           self.sng_boost_active = False
     else:
@@ -243,10 +188,6 @@ class LongControl:
     # 4) 최종 가속 안전 보정 및 반환
     # =====================================
     self.last_output_accel = output_accel
-    final_accel = clip(output_accel, accel_limits[0], accel_limits[1])
+    final_accel = clip(output_accel, self.pid.neg_limit, accel_max)
 
     return final_accel
-
-
-
-

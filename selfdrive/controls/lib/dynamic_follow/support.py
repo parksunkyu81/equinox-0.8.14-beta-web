@@ -28,10 +28,10 @@ class dfProfiles:
 
   to_profile = {0: 'long', 1: 'medium', 2: 'short', 3: 'auto'}
   to_idx = {
-    "long": long,
-    "medium": medium,
-    "short": short,  # ← 반드시 포함
-    "auto": auto,
+    "LONG": long,
+    "MEDIUM": medium,
+    "SHORT": short,  # ← 반드시 포함
+    "AUTO": auto,
   }
 
   to_name = {
@@ -51,9 +51,9 @@ class accelControl:
 
   to_profile = {0: 'eco', 1: 'normal', 2: 'sport'}
   to_idx = {
-    "eco": eco,
-    "normal": normal,
-    "sport": sport,
+    "ECO": eco,
+    "NORMAL": normal,
+    "SPORT": sport,
   }
 
   to_name = {
