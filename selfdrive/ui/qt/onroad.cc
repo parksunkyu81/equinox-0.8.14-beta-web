@@ -1638,19 +1638,14 @@ void NvgWindow::drawDebugText(QPainter &p) {
   QString bucketStr(bucketPointsStr);
 
   // --- brake_bias, accel_bias ---
-  float brake_bias = controls_state.getBrakeBias();
-  float accel_bias = controls_state.getAccelBias();
   QString biasStr1;
-  biasStr1.sprintf("\n[brake_bias] 0.8(매우 타이트) ~ [%.1f] ~ 2.0(매우 보수적)", brake_bias);
+  biasStr1.sprintf("\n[brake_bias] 0.8(매우 타이트) ~ [%.1f] ~ 2.0(매우 보수적)", controls_state.getBrakeBias());
   QString biasStr2;
-  biasStr2.sprintf("\n[accel_bias] 0.7(sport 성향) ~ [%.1f] ~ 1.2(eco 성향)", accel_bias);
+  biasStr2.sprintf("\n[accel_bias] 0.7(sport 성향) ~ [%.1f] ~ 1.2(eco 성향)", controls_state.getAccelBias());
 
   // --- min_tr, tr_safety_scale ---
-  float min_tr = controls_state.getMinTR();
-  float tr_safety_scale = controls_state.getGlobalDfMod();
-
   QString trStr1;
-  trStr1.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
+  trStr1.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", controls_state.getMinTR(), controls_state.getGlobalDfMod());
   QString trStr2;
   trStr2.sprintf("\nAccel profile  : %s", controls_state.getAccelProfile());
 
