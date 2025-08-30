@@ -642,7 +642,7 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
 
     QPushButton* accelControlBtn = new QPushButton("Accel mode : " + accel_control);
     accelControlBtn->setObjectName("accelControlBtn");
-    connect(accelControlBtn, &QPushButton::clicked, [=]() { main_layout->setCurrentWidget(accel_control); });
+    connect(accelControlBtn, &QPushButton::clicked, [=]() { main_layout->setCurrentWidget(accelControl); });
 
     accelControl = new AccelControl(this);
     connect(accelControl, &AccelControl::backPress, [=]() { main_layout->setCurrentWidget(homeScreen); });
