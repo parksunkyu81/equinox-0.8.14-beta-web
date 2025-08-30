@@ -1649,11 +1649,11 @@ void NvgWindow::drawDebugText(QPainter &p) {
   float min_tr = controls_state.getMinTR();
   float tr_safety_scale = controls_state.getGlobalDfMod();
   std::string accel_profile = accel_profile = controls_state.getAccelProfile();
+  QString accel_profile = QString::fromStdString(controls_state.getAccelProfile());
 
   QString trStr1;
   trStr1.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
-  QString trStr2;
-  trStr2.sprintf("\nAccel profile  : %s", accel_profile.c_str());
+  QString trStr2 = QString("\nAccel profile  : %1").arg(accel_profile);
 
   // --- 최종 문자열 합치기 ---
   QString finalStr = bucketStr + biasStr1 + biasStr2 + trStr1 + trStr2;
