@@ -616,7 +616,13 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   float vision_dist = lead_vision.getProb() > .5 ? (lead_vision.getX()[0] - 1.5) : 0;
   //float vision_second = vision_dist / cur_speed;    // [거리 / 속력]
 
-  textSize = 48.f;
+  textSize = 35.f;
+
+  // 내 차 속도 (m/s)
+  float v_ego = sm["carState"].getCarState().getVEgo();
+
+  // 초 단위 시간 간격 계산
+  float vision_tgap = (v_ego > 0.1) ? (vision_dist / v_ego) : 0.0f;
 
   // Orange Color if less than 15ｍ / Red Color if less than 5ｍ
   if (lead_vision.getProb()) {
@@ -627,7 +633,14 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     } else {
       textColor = QColor(120, 255, 120, 200);
     }
-    str.sprintf("%.1f", vision_dist);
+
+    if (v_ego > 0.1) {
+      float vision_tgap = vision_dist / v_ego;  // 시간(s)
+      str.sprintf("%.1fm(%.1fs)", vision_dist, vision_tgap);
+    } else {
+      str.sprintf("%.1f m", vision_dist);
+    }
+
   } else {
     str = "SO FAR";
   }
