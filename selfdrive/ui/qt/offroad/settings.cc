@@ -572,7 +572,7 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   QString min_tr = QString::fromStdString(Params().get("minTR"));
   if(min_tr.length() == 0)
     min_tr = "0.9";
-  QPushButton* minTrBtn = new QPushButton("Dynamic Follow Min TR (0.85 to 1.5, DEF:0.9) : " + min_tr);
+  QPushButton* minTrBtn = new QPushButton("Dynamic Follow Min TR (0.6 to 1.5, DEF:0.9) : " + min_tr);
   minTrBtn->setObjectName("minTrBtn");
 
   connect(minTrBtn, &QPushButton::clicked, [=]() { main_layout->setCurrentWidget(minTR); });
@@ -582,7 +582,7 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
      QString min_tr = QString::fromStdString(Params().get("minTR"));
      if(min_tr.length() == 0)
        min_tr = "0.9";
-     minTrBtn->setText("Dynamic Follow Min TR (0.85 to 1.5, DEF:0.9) : " + min_tr);
+     minTrBtn->setText("Dynamic Follow Min TR (0.6 to 1.5, DEF:0.9) : " + min_tr);
      main_layout->setCurrentWidget(homeScreen);
   });
   main_layout->addWidget(minTR);
@@ -616,7 +616,7 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   if(lateral_control.length() == 0)
     lateral_control = "TORQUE";
 
-  QPushButton* lateralControlBtn = new QPushButton(lateral_control);
+  QPushButton* lateralControlBtn = new QPushButton("Lateral : " + lateral_control);
   lateralControlBtn->setObjectName("lateralControlBtn");
   connect(lateralControlBtn, &QPushButton::clicked, [=]() { main_layout->setCurrentWidget(lateralControl); });
 
@@ -627,7 +627,7 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
      QString lateral_control = QString::fromStdString(Params().get("LateralControl"));
      if(lateral_control.length() == 0)
        lateral_control = "TORQUE";
-     lateralControlBtn->setText(lateral_control);
+     lateralControlBtn->setText("Lateral : " + lateral_control);
      main_layout->setCurrentWidget(homeScreen);
   });
   main_layout->addWidget(lateralControl);
@@ -636,15 +636,41 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   layoutBtn_3->addSpacing(10);
   // =============================================================================================================== //
 
+  QString accel_control = QString::fromStdString(Params().get("AccelControl"));
+  if(accel_control.length() == 0)
+    accel_control = "ECO";
+
+    QPushButton* accelControlBtn = new QPushButton(accel_control);
+    accelControlBtn->setObjectName("Accel mode : " + "accelControlBtn");
+    connect(accelControlBtn, &QPushButton::clicked, [=]() { main_layout->setCurrentWidget(accel_control); });
+
+    accelControl = new AccelControl(this);
+    connect(accelControl, &AccelControl::backPress, [=]() { main_layout->setCurrentWidget(homeScreen); });
+    connect(accelControl, &AccelControl::selected, [=]() {
+
+    QString accel_control = QString::fromStdString(Params().get("AccelControl"));
+    if(accel_control.length() == 0)
+      accel_control = "ECO";
+    accelControlBtn->setText("Accel mode : " + accel_control);
+   main_layout->setCurrentWidget(homeScreen);
+  });
+  main_layout->addWidget(accelControl);
+  QHBoxLayout* layoutBtn_5 = new QHBoxLayout(homeWidget);
+  layoutBtn_5->addWidget(accelControlBtn);
+  layoutBtn_5->addSpacing(10);
+  // =============================================================================================================== //
+
 
   vlayout->addSpacing(10);
-  vlayout->addLayout(layoutBtn_3, 0);
+  vlayout->addLayout(layoutBtn_3, 0); // 토크 조향
   vlayout->addSpacing(10);
-  vlayout->addLayout(layoutBtn_1, 1); // 이게 없으면 안보인다.
+  vlayout->addLayout(layoutBtn_5, 0); // ACCEL mode
   vlayout->addSpacing(10);
-  vlayout->addLayout(layoutBtn_2, 1); // 이것도
+  vlayout->addLayout(layoutBtn_1, 1); // Following mode
   vlayout->addSpacing(10);
-  vlayout->addLayout(layoutBtn_4, 1);
+  vlayout->addLayout(layoutBtn_2, 1); // Dynamic minTR
+  vlayout->addSpacing(10);
+  vlayout->addLayout(layoutBtn_4, 1); // Tr Safety Scale
   vlayout->addSpacing(10);
   vlayout->addWidget(scroller, 1);
 
@@ -858,7 +884,7 @@ DynamicTRGap::DynamicTRGap(QWidget* parent): QWidget(parent) {
   QScroller::grabGesture(list->viewport(), QScroller::LeftMouseButtonGesture);
   list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 
-  QStringList items = {"long", "medium", "short", "auto"};
+  QStringList items = {"LONG", "MEDIUM", "SHORT", "AUTO"};
   list->addItems(items);
   list->setCurrentRow(0);
 
@@ -889,6 +915,57 @@ DynamicTRGap::DynamicTRGap(QWidget* parent): QWidget(parent) {
   main_layout->addWidget(list);
 }
 
+
+AccelControl::AccelControl(QWidget* parent): QWidget(parent) {
+
+  QVBoxLayout* main_layout = new QVBoxLayout(this);
+  main_layout->setMargin(20);
+  main_layout->setSpacing(20);
+
+  // Back button
+  QPushButton* back = new QPushButton("Back");
+  back->setObjectName("back_btn");
+  back->setFixedSize(500, 100);
+  connect(back, &QPushButton::clicked, [=]() { emit backPress(); });
+  main_layout->addWidget(back, 0, Qt::AlignLeft);
+
+  QListWidget* list = new QListWidget(this);
+  list->setStyleSheet("QListView {padding: 40px; background-color: #393939; border-radius: 15px; height: 140px;} QListView::item{height: 100px}");
+  QScroller::grabGesture(list->viewport(), QScroller::LeftMouseButtonGesture);
+  list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+
+  QStringList items = {"ECO", "NORMAL", "SPORT"};
+  list->addItems(items);
+  list->setCurrentRow(0);
+
+  QString selectedControl = QString::fromStdString(Params().get("AccelControl"));
+
+  int index = 0;
+  for(QString item : items) {
+    if(selectedControl == item) {
+        list->setCurrentRow(index);
+        break;
+    }
+    index++;
+  }
+
+  QObject::connect(list, QOverload<QListWidgetItem*>::of(&QListWidget::itemClicked),
+    [=](QListWidgetItem* item){
+
+    //Params().put("LateralControl", list->currentItem()->text().toStdString());
+    Params().put("AccelControl", list->currentItem()->text().toStdString());
+    emit selected();
+
+    QTimer::singleShot(1000, []() {
+        Params().putBool("SoftRestartTriggered", false);
+      });
+
+    });
+
+  main_layout->addWidget(list);
+}
+
+
 MinTR::MinTR(QWidget* parent): QWidget(parent) {
 
   QVBoxLayout* main_layout = new QVBoxLayout(this);
@@ -907,7 +984,7 @@ MinTR::MinTR(QWidget* parent): QWidget(parent) {
   QScroller::grabGesture(list->viewport(), QScroller::LeftMouseButtonGesture);
   list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 
-  QStringList items = {"0.8", "0.9", "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "2.0", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7"};
+  QStringList items = {"0.6", "0.7", "0.8", "0.9", "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "2.0", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7"};
   list->addItems(items);
   list->setCurrentRow(0);
 

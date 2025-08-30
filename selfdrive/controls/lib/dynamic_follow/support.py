@@ -42,3 +42,24 @@ class dfProfiles:
   }
 
   default = auto
+
+
+class accelProfiles:
+  eco = 0
+  normal = 1
+  sport = 2
+
+  to_profile = {0: 'eco', 1: 'normal', 2: 'sport'}
+  to_idx = {
+    "eco": eco,
+    "normal": normal,
+    "sport": sport,
+  }
+
+  to_name = {
+    eco: "eco",
+    normal: "normal",
+    sport: "sport",
+  }
+
+  default = eco
