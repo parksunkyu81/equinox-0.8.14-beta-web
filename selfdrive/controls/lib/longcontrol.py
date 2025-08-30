@@ -6,6 +6,7 @@ from selfdrive.controls.lib.pid import PIDController
 from selfdrive.modeld.constants import T_IDXS
 from selfdrive.controls.lib.dynamic_follow import DynamicFollow
 from common.realtime import sec_since_boot
+import numpy as np
 
 LongCtrlState = car.CarControl.Actuators.LongControlState
 
@@ -135,6 +136,7 @@ class LongControl:
 
    리셋/해제 조건을 한 곳에서 처리해 중복 리셋 부작용 방지했습니다.
   """
+
   def update(self, active, CS, long_plan, accel_limits, t_since_plan):
     """Update longitudinal control. This updates the state machine and runs a PID loop"""
 
@@ -168,29 +170,8 @@ class LongControl:
     self.pid.neg_limit = accel_limits[0]
     self.pid.pos_limit = accel_limits[1]
 
-    # =======================================
-    # 2) Engine Brake(가속만 차단) 사전 스케일링
-    # =======================================
-    # 기본 스케일 기준 (필요 시 조정 가능)
-    TR_base, TR_target = 1.8, 1.0
-    if hasattr(self, "df") and hasattr(self.df, "engine_brake_mod"):
-      # df_profile 안전 획득
-      df_profile = getattr(self.df, "user_profile",
-                           getattr(getattr(self.df, "df_profiles", None), "medium", 1))
-      try:
-        TR_new = self.df.engine_brake_mod(TR_base, TR_target, df_profile)
-      except Exception:
-        TR_new = None
-
-      if TR_new is not None and TR_new < TR_base:
-        scale = max(0.25, TR_new / TR_base)  # 과도 축소 방지
-        v_target *= scale
-        v_target_future *= scale
-        # EB 중 +가속 금지(가속만 차단)
-        a_target = min(a_target, 0.0)
-
     # ======================
-    # 3) 상태기계 전이
+    # 2) 상태기계 전이
     # ======================
     output_accel = self.last_output_accel
     self.long_control_state = long_control_state_trans(
@@ -202,9 +183,7 @@ class LongControl:
     if self.long_control_state == LongCtrlState.off or CS.gasPressed or CS.brakePressed:
       self.reset(CS.vEgo)
       output_accel = 0.0
-      if hasattr(self, "df"):
-        # SNG 부스트 즉시 해제
-        setattr(self.df, "sng_boost_active", False)
+      self.sng_boost_active = False
 
     # 일반 추종(PID)
     elif self.long_control_state == LongCtrlState.pid:
@@ -237,33 +216,37 @@ class LongControl:
       self.reset(CS.vEgo)
 
     # =====================================
-    # 4) SNG 가속 부스트 (+0.6 m/s², 안전 가드)
-    #    10 km/h 초과 또는 2초 경과 시 자동 해제
+    # 3) SNG 가속 곡선 부스트 (0.5초 이내 반응)
+    #    - 출발 시 0~2초 동안 부드럽게 증가
+    #    - 10 km/h 초과 또는 2초 경과 시 자동 해제
     # =====================================
-    if hasattr(self, "df") and getattr(self.df, "sng_boost_active", False):
-      boost_gain = float(getattr(self.df, "sng_boost_gain", 0.6))  # 기본 0.6
-      try:
-        output_accel = min(output_accel + boost_gain, accel_limits[1])
-      except Exception:
-        # 타입 보호: 산술 실패 시 부스트 무시
-        pass
+    now = sec_since_boot()
+    if not CS.standstill and CS.vEgo < (10.0 / 3.6):
+      if not hasattr(self, "sng_boost_active") or not self.sng_boost_active:
+        # 부스트 초기화
+        self.sng_boost_active = True
+        self.sng_boost_start = now
+        self.sng_boost_duration = 2.0  # 최대 2초
 
-      # 해제 조건
-      boost_deadline = float(getattr(self.df, "sng_boost_until", 0.0))
-      if (CS.vEgo > (10.0 / 3.6)) or (sec_since_boot() >= boost_deadline):
-        self.df.sng_boost_active = False
+      if self.sng_boost_active:
+        t = now - self.sng_boost_start
+        if t < self.sng_boost_duration:
+          # 곡선 가속: 0 → 0.6 (sine 곡선 형태)
+          boost_gain = 0.6 * np.sin((t / self.sng_boost_duration) * (np.pi / 2))
+          output_accel = min(output_accel + boost_gain, accel_limits[1])
+        else:
+          self.sng_boost_active = False
+    else:
+      self.sng_boost_active = False
 
     # =====================================
-    # 5) 최종 가속 안전 보정 및 반환
+    # 4) 최종 가속 안전 보정 및 반환
     # =====================================
     self.last_output_accel = output_accel
     final_accel = clip(output_accel, accel_limits[0], accel_limits[1])
 
-    # EB 안전거리 이내면 +가속 차단 (가속만 0 또는 음수 허용)
-    if hasattr(self, "df") and getattr(self.df, "force_accel_zero", False):
-      final_accel = min(final_accel, 0.0)
-
     return final_accel
+
 
 
 

@@ -673,8 +673,10 @@ class DynamicFollow:
 
         return TR_new"""
 
+    import math
+
     # ---------------------------
-    # 엔진브레이크 보정
+    # 엔진브레이크 보정 + 출발 부스트 플래그 전달
     # ---------------------------
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         now = sec_since_boot()
@@ -682,8 +684,17 @@ class DynamicFollow:
         # 입력
         v_ego = float(self.car_data.v_ego)
         x_lead = float(self.lead_data.x_lead) if self.lead_data.x_lead is not None else 9e9
-        v_rel = (self.lead_data.v_lead - v_ego) if self.lead_data.v_lead is not None else 9e9
+        v_lead = float(self.lead_data.v_lead) if self.lead_data.v_lead is not None else 9e9
+        v_rel = v_lead - v_ego if self.lead_data.v_lead is not None else 9e9
         lead_confident = bool(self.lead_data.status)
+
+        # 내부 상태 초기화
+        if not hasattr(self, "_eb_hold_until"):
+            self._eb_hold_until = 0.0
+        if not hasattr(self, "_prev_x_lead"):
+            self._prev_x_lead = x_lead
+        if not hasattr(self, "_sng_boost_until"):
+            self._sng_boost_until = 0.0
 
         # 현재 TR
         TR_current = (x_lead / v_ego) if v_ego > 0.5 else 99.0
@@ -719,11 +730,22 @@ class DynamicFollow:
             if (TR_current > TR_high * 1.2) and (now >= self._eb_hold_until):
                 eb_active = False
 
+        # ---- SNG(정지 출발) 판정 ----
+        sng = v_ego < (1.0 / 3.6)  # 1km/h 미만
+        lead_moving = lead_confident and (
+                (v_rel > 0.3) or (v_lead > 0.3) or
+                ((x_lead - getattr(self, "_prev_x_lead", x_lead)) > 0.25)
+        )
+
+        if sng and lead_moving:
+            eb_active = False
+            self._eb_hold_until = now  # 즉시 해제
+            self._sng_boost_until = now + 0.8  # 출발 부스트 타이머
+
         # 리덕션 팩터
         reduction_factor = 1.0
         if eb_active:
             reduction_factor = max(reduction_factor, 1.15)
-
             if lead_confident and v_rel < 0:
                 if x_lead < 15.0:
                     reduction_factor = max(reduction_factor, 1.50)
@@ -731,7 +753,6 @@ class DynamicFollow:
                     reduction_factor = max(reduction_factor, 1.25)
                 elif x_lead < 40.0:
                     reduction_factor = max(reduction_factor, 1.10)
-
             if v_ego > 70.0 / 3.6:
                 reduction_factor = max(reduction_factor, 1.15)
 
@@ -740,23 +761,31 @@ class DynamicFollow:
         TR_new = max(TR_new, TR_target_dyn * 0.5)
         TR_new = max(TR_new, 0.6)
         if v_ego < 10.0 / 3.6:
-            TR_new = max(TR_new, 1.3)
+            TR_new = max(TR_new, 1.1)  # 기존 1.3s → 완화
 
         # 상태 저장
         self.engine_brake_active = eb_active
         self.engine_brake_speed = (x_lead / TR_high) if TR_high > 0.1 else 0.0
 
-        # ---- EB 보정: 안전거리 이내 accel=0.0 강제 ----
+        # EB 보정: 안전거리 이내 accel=0.0 강제
         self.force_accel_zero = False
-        if eb_active and lead_confident:
+        if eb_active and lead_confident and not (sng and lead_moving):
             safe_dist = v_ego * TR_target_dyn
             if x_lead < safe_dist:
                 self.force_accel_zero = True
-                #cloudlog.info(f"[EB-AccelCut] EB active & x_lead={x_lead:.1f}m < safe={safe_dist:.1f}m "
-                #              f"(TRdyn={TR_target_dyn:.2f}s) → accel=0.0 강제")
+
+        # ---- 출발 부스트 보너스 (롱컨트롤에서 사용) ----
+        self.sng_boost_accel = 0.0
+        if now < getattr(self, "_sng_boost_until", 0.0):
+            t_remain = self._sng_boost_until - now
+            t_total = 0.8
+            t_elapsed = t_total - t_remain
+            boost_factor = 0.5 * (1 - math.cos(math.pi * min(1.0, t_elapsed / t_total)))
+            self.sng_boost_accel = boost_factor * 0.25  # 최대 +0.25 m/s²
+
+        self._prev_x_lead = x_lead
 
         return TR_new
-
 
     # ---------------------------
     # Lead 업데이트
