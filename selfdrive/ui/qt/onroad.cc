@@ -1648,7 +1648,6 @@ void NvgWindow::drawDebugText(QPainter &p) {
   // --- min_tr, tr_safety_scale ---
   float min_tr = controls_state.getMinTR();
   float tr_safety_scale = controls_state.getGlobalDfMod();
-  std::string accel_profile = accel_profile = controls_state.getAccelProfile();
   QString accel_profile = QString::fromStdString(controls_state.getAccelProfile());
 
   QString trStr1;
