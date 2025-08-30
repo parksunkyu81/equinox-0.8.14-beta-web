@@ -640,8 +640,8 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   if(accel_control.length() == 0)
     accel_control = "ECO";
 
-    QPushButton* accelControlBtn = new QPushButton(accel_control);
-    accelControlBtn->setObjectName("Accel mode : " + "accelControlBtn");
+    QPushButton* accelControlBtn = new QPushButton("Accel mode : " + accel_control);
+    accelControlBtn->setObjectName("accelControlBtn");
     connect(accelControlBtn, &QPushButton::clicked, [=]() { main_layout->setCurrentWidget(accel_control); });
 
     accelControl = new AccelControl(this);
