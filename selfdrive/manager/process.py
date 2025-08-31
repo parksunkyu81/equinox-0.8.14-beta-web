@@ -15,14 +15,11 @@ import selfdrive.sentry as sentry
 from common.basedir import BASEDIR
 from common.params import Params
 from common.realtime import sec_since_boot
-from selfdrive.manager.process_config import managed_processes
 from selfdrive.swaglog import cloudlog
 from selfdrive.hardware import HARDWARE
 from cereal import log
-
-# 기존 import 아래
-from selfdrive.webui import openpilot_control_web
-
+# 기존 import 아래에 추가
+from selfdrive.webui.openpilot_control_web import main as web_main  # optional, launcher가 main() 호출
 
 
 WATCHDOG_FN = "/dev/shm/wd_"
@@ -309,14 +306,3 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, driverview:
       p.stop(block=False)
 
     p.check_watchdog(started)
-
-# managed_processes 리스트에 추가
-managed_processes.append(PythonProcess(
-    name="openpilot_control_web",
-    module="selfdrive.webui.openpilot_control_web",
-    enabled=True,       # Manager 시작 시 자동 실행
-    persistent=True,    # Manager 재시작 시에도 유지
-    driverview=False,
-    unkillable=False,
-    sigkill=False
-))
