@@ -188,9 +188,16 @@ def manager_thread() -> None:
 
   ensure_running(managed_processes.values(), started=False, not_run=ignore)
 
+  # controlweb도 프로세스로 추가, ensure_running 방식으로 관리
+  if "controlweb" in managed_processes:
+      managed_processes["controlweb"].start()
+
+  ensure_running(managed_processes.values(), started=False, not_run=ignore)
+
   started_prev = False
   sm = messaging.SubMaster(['deviceState'])
   pm = messaging.PubMaster(['managerState'])
+
 
   while True:
     sm.update()
