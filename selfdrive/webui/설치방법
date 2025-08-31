@@ -1,0 +1,8 @@
+1.오픈파일럿 장치에 Flask 설치 : pip3 install flask
+
+2. 서비스 등록 & 실행
+
+/data/openpilot/launch_openpilot.sh
+# Flask WebUI 자동 실행
+nohup /usr/bin/python3 /data/openpilot/selfdrive/webui/server.py > /data/openpilot/selfdrive/webui/server.log 2>&1 &
+

@@ -7,7 +7,6 @@ from common.conversions import Conversions as CV
 from common.filter_simple import FirstOrderFilter
 from common.realtime import DT_MDL, DT_CTRL, sec_since_boot
 from selfdrive.modeld.constants import T_IDXS
-from selfdrive.controls.lib.longcontrol import LongCtrlState
 from selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc
 from selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from selfdrive.controls.lib.drive_helpers import V_CRUISE_MAX, CONTROL_N, apply_deadzone
@@ -16,6 +15,8 @@ from common.params import Params
 from cereal import car
 from selfdrive.controls.lib.pid import PIDController
 from selfdrive.controls.lib.dynamic_follow import DynamicFollow
+
+LongCtrlState = car.CarControl.Actuators.LongControlState
 
 # =============================================================================
 # 상수
