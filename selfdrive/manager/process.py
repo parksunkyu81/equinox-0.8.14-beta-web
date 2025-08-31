@@ -310,9 +310,13 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, driverview:
 
     p.check_watchdog(started)
 
-managed_processes.append(DaemonProcess(
+# managed_processes 리스트에 추가
+managed_processes.append(PythonProcess(
     name="openpilot_control_web",
     module="selfdrive.webui.openpilot_control_web",
-    param_name="openpilot_control_web_pid",
-    enabled=True
+    enabled=True,       # Manager 시작 시 자동 실행
+    persistent=True,    # Manager 재시작 시에도 유지
+    driverview=False,
+    unkillable=False,
+    sigkill=False
 ))
