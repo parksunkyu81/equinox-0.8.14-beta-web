@@ -18,9 +18,6 @@ from common.realtime import sec_since_boot
 from selfdrive.swaglog import cloudlog
 from selfdrive.hardware import HARDWARE
 from cereal import log
-# 기존 import 아래에 추가
-from selfdrive.webui.openpilot_control_web import main as web_main  # optional, launcher가 main() 호출
-
 
 WATCHDOG_FN = "/dev/shm/wd_"
 ENABLE_WATCHDOG = os.getenv("NO_WATCHDOG") is None
@@ -307,28 +304,3 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, driverview:
 
     p.check_watchdog(started)
 
-
-# -------------------------------
-# Managed processes 등록 예시
-# -------------------------------
-# 기존 OpenPilot 프로세스 예시
-managed_processes = []
-
-# OpenPilot Web Control Panel 추가
-managed_processes.append(PythonProcess(
-    name="openpilot_control_web",
-    module="selfdrive.webui.openpilot_control_web",
-    enabled=True,       # Manager 부팅 시 자동 실행
-    persistent=True,    # Manager 재시작 시에도 유지
-    driverview=False,
-    unkillable=False,
-    sigkill=False
-))
-
-
-# 기존 managed_processes 리스트가 있다면 append
-try:
-    managed_processes.append(openpilot_web_process)
-except NameError:
-    # managed_processes가 없으면 새로 생성
-    managed_processes = [openpilot_web_process]
