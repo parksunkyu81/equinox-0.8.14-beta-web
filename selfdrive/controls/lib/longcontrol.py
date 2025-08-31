@@ -14,6 +14,11 @@ LongCtrlState = car.CarControl.Actuators.LongControlState
 ACCEL_MIN_ISO = -3.5  # m/s^2
 ACCEL_MAX_ISO = 2.0  # m/s^2
 
+# 출발 부스트 로직 (최대 3초 + 30km/h까지 유지)
+BOOST_SPEED_LIMIT = 30.0 / 3.6  # 30 km/h
+BOOST_MAX_DURATION = 3.0        # 최대 3초
+STRONG_BOOST = 0.6              # 초기 강한 부스트 세기
+WEAK_BOOST = 0.2                # 유지용 약한 부스트 세기
 
 def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
                              v_target_future, brake_pressed, cruise_standstill):
@@ -186,6 +191,7 @@ class LongControl:
 
     now = sec_since_boot()
 
+    """
     # 정지 상태에서 출발 후, 20km/h 까지 부스트 적용
     if not CS.standstill and CS.vEgo < (20.0 / 3.6):  # 20 km/h 미만
       if not hasattr(self, "sng_boost_active") or not self.sng_boost_active:
@@ -205,6 +211,26 @@ class LongControl:
 
         output_accel = min(output_accel + boost_gain, accel_max)
     else:
+      self.sng_boost_active = False"""
+
+    if not CS.standstill and CS.vEgo < BOOST_SPEED_LIMIT:  # 출발 후 30km/h 미만
+      if not hasattr(self, "sng_boost_active") or not self.sng_boost_active:
+        # 부스트 초기화
+        self.sng_boost_active = True
+        self.sng_boost_start = now
+
+      if self.sng_boost_active:
+        t = now - self.sng_boost_start
+        if t < BOOST_MAX_DURATION:
+          # 초기에는 점진적으로 강한 부스트
+          boost_gain = STRONG_BOOST * np.sin((t / BOOST_MAX_DURATION) * (np.pi / 2))
+        else:
+          # 3초가 지난 뒤에도 30km/h 미만이면 약한 부스트 유지
+          boost_gain = WEAK_BOOST
+
+        output_accel = min(output_accel + boost_gain, accel_max)
+    else:
+      # 30km/h 이상 도달 or 다시 정지 → 부스트 해제
       self.sng_boost_active = False
 
     # =====================================
