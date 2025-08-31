@@ -79,6 +79,12 @@ class Controls:
     def __init__(self, sm=None, pm=None, can_sock=None, CI=None):
         config_realtime_process(4 if TICI else 3, Priority.CTRL_HIGH)
 
+        self.params = Params()
+        self.accelProfile = self.params.get("AccelControl", encoding="utf8") or "NORMAL"
+        self.distanceProfile = self.params.get("DynamicTRGap", encoding="utf8") or "AUTO"
+        self.minTR = float(self.params.get("minTR", encoding="utf8") or "1.0")
+        self.globalDfMod = float(self.params.get("globalDfMod", encoding="utf8") or "1.2")
+
         # Setup sockets
         self.pm = pm
         if self.pm is None:
@@ -270,6 +276,18 @@ class Controls:
         # controlsd is driven by can recv, expected at 100Hz
         self.rk = Ratekeeper(100, print_delay_threshold=None)
         self.prof = Profiler(False)  # off by default
+
+    def update_live_params(self):
+        # 웹서버에서 값이 바뀌면 즉시 갱신
+        new_accel = self.params.get("AccelControl", encoding="utf8")
+        new_dist = self.params.get("DynamicTRGap", encoding="utf8")
+        new_minTR = self.params.get("minTR", encoding="utf8")
+        new_globalDf = self.params.get("globalDfMod", encoding="utf8")
+
+        if new_accel: self.accelProfile = new_accel
+        if new_dist: self.distanceProfile = new_dist
+        if new_minTR: self.minTR = float(new_minTR)
+        if new_globalDf: self.globalDfMod = float(new_globalDf)
 
     def reset(self):
         self.max_speed_clu = 0.
@@ -1253,6 +1271,16 @@ class Controls:
     def step(self):
         start_time = sec_since_boot()
         self.prof.checkpoint("Ratekeeper", ignore=True)
+
+        # 주기적으로 호출되는 메인 루프
+        self.update_live_params()
+        # onroad HUD / 로직 반영
+        controlsState = {}
+        controlsState["accelProfile"] = self.accelProfile
+        controlsState["DynamicTRGap"] = self.distanceProfile
+        controlsState["minTR"] = self.minTR
+        controlsState["globalDfMod"] = self.globalDfMod
+
 
         # Sample data from sockets and get a carState
         CS = self.data_sample()

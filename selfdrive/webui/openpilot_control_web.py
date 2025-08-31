@@ -1,46 +1,47 @@
+#!/usr/bin/env python3
+import os
 from flask import Flask, render_template, request, jsonify
 from common.params import Params
 
 app = Flask(__name__)
+params = Params()
 
-ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC"]
-DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
-MIN_TR_OPTIONS = [str(round(0.6 + i*0.1, 1)) for i in range(22)]  # 0.6~2.7
-GLOBAL_DF_OPTIONS = [str(round(1.0 + i*0.1, 1)) for i in range(16)]  # 1.0~2.5
+# 옵션 정의
+accel_options = ["ECO", "NORMAL", "SPORT", "TRAFFIC"]
+dist_options = ["LONG", "MEDIUM", "SHORT", "AUTO"]
+minTR_options = [str(round(x * 0.1, 1)) for x in range(6, 28)]  # 0.6 ~ 2.7
+globalDfMod_options = [str(round(x * 0.1, 1)) for x in range(10, 26)]  # 1.0 ~ 2.5
 
 @app.route("/")
 def index():
     config = {
-        "accelProfile": Params().get("AccelControl", encoding="utf8") or "NORMAL",
-        "distanceProfile": Params().get("DynamicTRGap", encoding="utf8") or "MEDIUM",
-        "minTR": Params().get("minTR", encoding="utf8") or "1.0",
-        "globalDfMod": Params().get("globalDfMod", encoding="utf8") or "1.0"
+        "accelProfile": params.get("AccelControl", encoding="utf8") or "NORMAL",
+        "distanceProfile": params.get("DynamicTRGap", encoding="utf8") or "AUTO",
+        "minTR": params.get("minTR", encoding="utf8") or "1.2",
+        "globalDfMod": params.get("globalDfMod", encoding="utf8") or "1.0",
     }
-    return render_template(
-        "index.html",
-        config=config,
-        accel_options=ACCEL_OPTIONS,
-        dist_options=DIST_OPTIONS,
-        minTR_options=MIN_TR_OPTIONS,
-        globalDfMod_options=GLOBAL_DF_OPTIONS
-    )
+    return render_template("index.html",
+                           accel_options=accel_options,
+                           dist_options=dist_options,
+                           minTR_options=minTR_options,
+                           globalDfMod_options=globalDfMod_options,
+                           config=config)
 
 @app.route("/update", methods=["POST"])
 def update():
     data = request.json
-    if "accelProfile" in data and data["accelProfile"] in ACCEL_OPTIONS:
-        Params().put("AccelControl", data["accelProfile"])
-    if "distanceProfile" in data and data["distanceProfile"] in DIST_OPTIONS:
-        Params().put("DynamicTRGap", data["distanceProfile"])
-    if "minTR" in data and data["minTR"] in MIN_TR_OPTIONS:
-        Params().put("minTR", data["minTR"])
-    if "globalDfMod" in data and data["globalDfMod"] in GLOBAL_DF_OPTIONS:
-        Params().put("globalDfMod", data["globalDfMod"])
+    if "accelProfile" in data:
+        params.put("AccelControl", data["accelProfile"])
+    if "distanceProfile" in data:
+        params.put("DynamicTRGap", data["distanceProfile"])
+    if "minTR" in data:
+        params.put("minTR", data["minTR"])
+    if "globalDfMod" in data:
+        params.put("globalDfMod", data["globalDfMod"])
     return jsonify({"status": "ok"})
 
-# 🚀 manager.py → process.py → launcher() 에서 실행할 엔트리포인트
 def main():
-    app.run(host="0.0.0.0", port=8080, debug=False, threaded=True)
+    app.run(host="0.0.0.0", port=8080, debug=False)
 
 if __name__ == "__main__":
     main()
