@@ -23,6 +23,8 @@ class Planner:
     # MPC cruise_min_a 기본값
     if not hasattr(self.mpc, "cruise_min_a"):
       self.mpc.cruise_min_a = self.accel_min_default
+    if not hasattr(self.mpc, "cruise_max_a"):
+      self.mpc.cruise_max_a = self.accel_max_default
 
     self.v_desired = 0.0
     self.a_desired = 0.0
