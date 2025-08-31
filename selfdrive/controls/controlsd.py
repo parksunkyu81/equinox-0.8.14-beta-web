@@ -278,16 +278,20 @@ class Controls:
         self.prof = Profiler(False)  # off by default
 
     def update_live_params(self):
-        # 웹서버에서 값이 바뀌면 즉시 갱신
-        new_accel = self.params.get("AccelControl", encoding="utf8")
-        new_dist = self.params.get("DynamicTRGap", encoding="utf8")
-        new_minTR = self.params.get("minTR", encoding="utf8")
-        new_globalDf = self.params.get("globalDfMod", encoding="utf8")
+        # 웹/외부에서 변경된 값을 주기적으로 읽어서 즉시 반영
+        accel = self.params.get("AccelControl", encoding="utf8")
+        dist = self.params.get("DynamicTRGap", encoding="utf8")
+        minTR = self.params.get("minTR", encoding="utf8")
+        globalDf = self.params.get("globalDfMod", encoding="utf8")
 
-        if new_accel: self.accelProfile = new_accel
-        if new_dist: self.distanceProfile = new_dist
-        if new_minTR: self.minTR = float(new_minTR)
-        if new_globalDf: self.globalDfMod = float(new_globalDf)
+        if accel is not None:
+            self.accelProfile = accel
+        if dist is not None:
+            self.distanceProfile = dist
+        if minTR is not None:
+            self.minTR = minTR
+        if globalDf is not None:
+            self.globalDfMod = globalDf
 
     def reset(self):
         self.max_speed_clu = 0.
@@ -1274,6 +1278,7 @@ class Controls:
 
         # 주기적으로 호출되는 메인 루프
         self.update_live_params()
+
         # onroad HUD / 로직 반영
         controlsState = {}
         controlsState["accelProfile"] = self.accelProfile
@@ -1299,7 +1304,7 @@ class Controls:
         self.prof.checkpoint("State Control")
 
         # Publish data
-        self.publish_logs(CS, start_time, actuators, lac_log)
+        self.publish_logs(CS, start_time, actuators, lac_log, controlsState)
         self.prof.checkpoint("Sent")
 
         self.update_button_timers(CS.buttonEvents)
