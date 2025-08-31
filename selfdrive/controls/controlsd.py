@@ -1186,10 +1186,10 @@ class Controls:
 
         # Dynamic TR
         # controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
-        controlsState.minTR = float(Params().get("minTR", encoding="utf8"))
+        controlsState.minTR = float(self.minTR)
         # controlsState.dynamicTRMode = int(self.sm['longitudinalPlan'].dynamicTRMode)
-        controlsState.dynamicTRMode = Params().get("DynamicTRGap", encoding="utf8")
-        controlsState.globalDfMod = float(Params().get("globalDfMod", encoding="utf8"))
+        controlsState.dynamicTRMode = self.distanceProfile
+        controlsState.globalDfMod = float(self.globalDfMod)
         # self.sm['liveTorqueParameters']
         controlsState.dynamicTRValue = float(self.sm['dynamicFollowData'].mpcTR)
         # engine brake is active (20250819)
@@ -1198,7 +1198,7 @@ class Controls:
         controlsState.brakeBias = float(self.sm['dynamicFollowData'].brakeBias)
         controlsState.accelBias = float(self.sm['dynamicFollowData'].accelBias)
         # accel profile (20250830)
-        controlsState.accelProfile = Params().get("AccelControl", encoding="utf8")
+        controlsState.accelProfile = self.accelProfile
 
         #print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
 
@@ -1304,7 +1304,7 @@ class Controls:
         self.prof.checkpoint("State Control")
 
         # Publish data
-        self.publish_logs(CS, start_time, actuators, lac_log, controlsState)
+        self.publish_logs(CS, start_time, actuators, lac_log)
         self.prof.checkpoint("Sent")
 
         self.update_button_timers(CS.buttonEvents)
