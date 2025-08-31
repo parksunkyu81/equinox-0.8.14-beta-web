@@ -47,7 +47,7 @@ procs = [
   # Experimental
   PythonProcess("rawgpsd", "selfdrive.sensord.rawgps.rawgpsd", enabled=os.path.isfile("/persist/comma/use-quectel-rawgps")),
   # Web control
-  PythonProcess("control_web", "selfdrive.openpilot_control_web"),
+  PythonProcess("control_web", "selfdrive.webui.openpilot_control_web"),
 ]
 
 managed_processes = {p.name: p for p in procs}
