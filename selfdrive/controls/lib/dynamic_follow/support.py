@@ -32,6 +32,10 @@ class dfProfiles:
     "MEDIUM": medium,
     "SHORT": short,  # ← 반드시 포함
     "AUTO": auto,
+    "long": long,
+    "medium": medium,
+    "short": short,  # ← 반드시 포함
+    "auto": auto,
   }
 
   to_name = {
