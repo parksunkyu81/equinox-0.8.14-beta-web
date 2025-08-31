@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-OpenPilot Web Control Panel
-Manager에서 자동 실행 가능하도록 waitress WSGI 서버 사용
+OpenPilot Web Control Panel (0.8.14)
+Manager 재부팅 후에도 자동 실행 가능
 """
 
 import os
