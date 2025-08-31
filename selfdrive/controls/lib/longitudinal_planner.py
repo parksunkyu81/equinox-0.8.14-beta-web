@@ -73,12 +73,9 @@ class Planner:
     has_lead = sm['radarState'].leadOne.status
     lead_v = sm['radarState'].leadOne.vLead
 
-    # ==========================
-    # accel 제한 계산 (없으면 기본값 사용)
-    # ==========================
-    accel_min = getattr(self.CP.longitudinalTuning, "accelMin", -3.5)
-    accel_max = getattr(self.CP.longitudinalTuning, "accelMax", 2.0)
-    accel_limits_turns = [accel_min, accel_max]
+    # accel 제한 계산
+    accel_limits_turns = [self.CP.longitudinalTuning.accelMin,
+                          self.CP.longitudinalTuning.accelMax]
 
     accel_limits = self.limit_accel(v_ego, accel_limits_turns, self.a_desired, has_lead, lead_v)
 
