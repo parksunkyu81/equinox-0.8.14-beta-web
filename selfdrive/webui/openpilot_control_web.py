@@ -111,8 +111,5 @@ load();
 def index():
     return render_template_string(HTML)
 
-def main():
-    app.run(host="0.0.0.0", port=8080, threaded=True)
-
 if __name__ == "__main__":
-    main()
+    app.run(host="0.0.0.0", port=8080)
