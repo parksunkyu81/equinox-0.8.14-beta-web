@@ -20,6 +20,9 @@ from selfdrive.swaglog import cloudlog
 from selfdrive.hardware import HARDWARE
 from cereal import log
 
+# 기존 import 아래
+from selfdrive.webui import openpilot_control_web
+
 
 
 WATCHDOG_FN = "/dev/shm/wd_"
@@ -306,3 +309,10 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, driverview:
       p.stop(block=False)
 
     p.check_watchdog(started)
+
+managed_processes.append(DaemonProcess(
+    name="openpilot_control_web",
+    module="selfdrive.webui.openpilot_control_web",
+    param_name="openpilot_control_web_pid",
+    enabled=True
+))
