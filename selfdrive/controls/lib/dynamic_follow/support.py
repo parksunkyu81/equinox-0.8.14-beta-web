@@ -52,18 +52,21 @@ class accelControl:
   eco = 0
   normal = 1
   sport = 2
+  traffic = 3
 
-  to_profile = {0: 'eco', 1: 'normal', 2: 'sport'}
+  to_profile = {0: 'eco', 1: 'normal', 2: 'sport', 3: "traffic"}
   to_idx = {
     "ECO": eco,
     "NORMAL": normal,
     "SPORT": sport,
+    "TRAFFIC": traffic,
   }
 
   to_name = {
     eco: "eco",
     normal: "normal",
     sport: "sport",
+    traffic: "traffic",
   }
 
   default = eco

@@ -934,7 +934,7 @@ AccelControl::AccelControl(QWidget* parent): QWidget(parent) {
   QScroller::grabGesture(list->viewport(), QScroller::LeftMouseButtonGesture);
   list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 
-  QStringList items = {"ECO", "NORMAL", "SPORT"};
+  QStringList items = {"ECO", "NORMAL", "SPORT", "TRAFFIC"};
   list->addItems(items);
   list->setCurrentRow(0);
 
