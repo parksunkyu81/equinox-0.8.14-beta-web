@@ -166,7 +166,7 @@ class LongControl:
     # =====================================
     # 3) SNG 가속 곡선 부스트
     # =====================================
-    now = sec_since_boot()
+    """now = sec_since_boot()
     if not CS.standstill and CS.vEgo < (10.0 / 3.6):
       if not hasattr(self, "sng_boost_active") or not self.sng_boost_active:
         # 부스트 초기화
@@ -181,6 +181,29 @@ class LongControl:
           output_accel = min(output_accel + boost_gain, accel_max)
         else:
           self.sng_boost_active = False
+    else:
+      self.sng_boost_active = False"""
+
+    now = sec_since_boot()
+
+    # 정지 상태에서 출발 후, 20km/h 까지 부스트 적용
+    if not CS.standstill and CS.vEgo < (20.0 / 3.6):  # 20 km/h 미만
+      if not hasattr(self, "sng_boost_active") or not self.sng_boost_active:
+        # 부스트 초기화
+        self.sng_boost_active = True
+        self.sng_boost_start = now
+        self.sng_boost_duration = 2.0  # 최대 2초 (초기 강한 부스트용)
+
+      if self.sng_boost_active:
+        t = now - self.sng_boost_start
+        if t < self.sng_boost_duration:
+          # 초기에는 점진적으로 강하게, 이후에는 속도 유지 보정
+          boost_gain = 0.6 * np.sin((t / self.sng_boost_duration) * (np.pi / 2))
+        else:
+          # 타이머가 끝난 후에도 20km/h 미만이면 유지 보정 (완만)
+          boost_gain = 0.2
+
+        output_accel = min(output_accel + boost_gain, accel_max)
     else:
       self.sng_boost_active = False
 
