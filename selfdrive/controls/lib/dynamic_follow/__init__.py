@@ -678,7 +678,7 @@ class DynamicFollow:
     # ---------------------------
     # 엔진브레이크 보정 + 출발 부스트 플래그 전달
     # ---------------------------
-    def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
+    """def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         now = sec_since_boot()
 
         # 입력
@@ -782,6 +782,123 @@ class DynamicFollow:
             t_elapsed = t_total - t_remain
             boost_factor = 0.5 * (1 - math.cos(math.pi * min(1.0, t_elapsed / t_total)))
             self.sng_boost_accel = boost_factor * 0.25  # 최대 +0.25 m/s²
+
+        self._prev_x_lead = x_lead
+
+        return TR_new """
+
+    """
+    멀리 있는 차량(x_lead > 70m)에서는 EB 트리거와 force_accel_zero 적용 안 함
+
+    - TR_current 계산 시 v_ego 0.1m/s 이상 안정화
+
+    - force_accel_zero 적용 거리 제한(min(safe_dist, 50.0))
+
+    - 기존 기능(히스테리시스, SNG 부스트, 리덕션 factor) 통합 유지
+
+    - 이제 멀리 있는 차량 감지 시 차량 속도가 목표 속도로 정상 상승합니다.
+    """
+    def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
+        now = sec_since_boot()
+
+        # 입력
+        v_ego = float(self.car_data.v_ego)
+        x_lead = float(self.lead_data.x_lead) if self.lead_data.x_lead is not None else 9e9
+        v_lead = float(self.lead_data.v_lead) if self.lead_data.v_lead is not None else 9e9
+        v_rel = v_lead - v_ego if self.lead_data.v_lead is not None else 9e9
+
+        # ---- 리드 차량 신뢰성 보정 ----
+        LEAD_MAX_DIST = 70.0  # 멀리 있는 차량 무시
+        lead_confident = bool(self.lead_data.status and x_lead < LEAD_MAX_DIST)
+
+        # 내부 상태 초기화
+        if not hasattr(self, "_eb_hold_until"): self._eb_hold_until = 0.0
+        if not hasattr(self, "_prev_x_lead"): self._prev_x_lead = x_lead
+        if not hasattr(self, "_sng_boost_until"): self._sng_boost_until = 0.0
+
+        # 현재 TR 계산
+        TR_current = (x_lead / max(v_ego, 0.5)) if v_ego > 0.1 else 99.0
+
+        # ---- 속도 기반 목표 TR 보정 ----
+        if y_table_override is not None:
+            table = y_table_override
+        else:
+            if df_profile == getattr(self.df_profiles, "long", None):
+                table = Y_DIST_TABLE["long"]
+            elif df_profile == getattr(self.df_profiles, "medium", None):
+                table = Y_DIST_TABLE["medium"]
+            else:
+                table = Y_DIST_TABLE["short"]
+
+        TR_adj = interp(v_ego, X_VEL, table)
+        TR_target_dyn = max(TR_target, TR_adj)
+
+        # EB 히스테리시스
+        TR_high = TR_target_dyn + 0.3
+        TR_trigger = TR_high + 1.0
+
+        base_hold_s = 0.6
+        dynamic_hold = min(2.0, max(0.0, (x_lead / max(v_ego, 0.1)) - 0.5))
+        hold_s = base_hold_s + dynamic_hold
+
+        eb_active = (now < self._eb_hold_until)
+        trigger = bool(lead_confident and (TR_current < TR_trigger))
+        if trigger:
+            self._eb_hold_until = now + hold_s
+            eb_active = True
+        else:
+            if (TR_current > TR_high * 1.2) and (now >= self._eb_hold_until):
+                eb_active = False
+
+        # ---- SNG(정지 출발) 판정 ----
+        sng = v_ego < (1.0 / 3.6)  # 1km/h 미만
+        lead_moving = lead_confident and (
+                (v_rel > 0.3) or (v_lead > 0.3) or ((x_lead - getattr(self, "_prev_x_lead", x_lead)) > 0.25)
+        )
+
+        if sng and lead_moving:
+            eb_active = False
+            self._eb_hold_until = now
+            self._sng_boost_until = now + 0.8
+
+        # 리덕션 팩터
+        reduction_factor = 1.0
+        if eb_active:
+            reduction_factor = max(reduction_factor, 1.15)
+            if lead_confident and v_rel < 0:
+                if x_lead < 15.0:
+                    reduction_factor = max(reduction_factor, 1.50)
+                elif x_lead < 25.0:
+                    reduction_factor = max(reduction_factor, 1.25)
+                elif x_lead < 40.0:
+                    reduction_factor = max(reduction_factor, 1.10)
+            if v_ego > 70.0 / 3.6: reduction_factor = max(reduction_factor, 1.15)
+
+        # 최종 TR
+        TR_new = TR_base / reduction_factor
+        TR_new = max(TR_new, TR_target_dyn * 0.5)
+        TR_new = max(TR_new, 0.6)
+        if v_ego < 10.0 / 3.6: TR_new = max(TR_new, 1.1)
+
+        # 상태 저장
+        self.engine_brake_active = eb_active
+        self.engine_brake_speed = (x_lead / TR_high) if TR_high > 0.1 else 0.0
+
+        # EB 보정: 안전거리 내 accel=0 강제, 단 멀리 차량 제외
+        self.force_accel_zero = False
+        if eb_active and lead_confident and not (sng and lead_moving):
+            safe_dist = v_ego * TR_target_dyn
+            if x_lead < min(safe_dist, 50.0):
+                self.force_accel_zero = True
+
+        # 출발 부스트
+        self.sng_boost_accel = 0.0
+        if now < getattr(self, "_sng_boost_until", 0.0):
+            t_remain = self._sng_boost_until - now
+            t_total = 0.8
+            t_elapsed = t_total - t_remain
+            boost_factor = 0.5 * (1 - math.cos(math.pi * min(1.0, t_elapsed / t_total)))
+            self.sng_boost_accel = boost_factor * 0.25
 
         self._prev_x_lead = x_lead
 
