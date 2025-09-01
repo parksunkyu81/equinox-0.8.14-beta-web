@@ -952,9 +952,13 @@ AccelControl::AccelControl(QWidget* parent): QWidget(parent) {
   QObject::connect(list, QOverload<QListWidgetItem*>::of(&QListWidget::itemClicked),
     [=](QListWidgetItem* item){
 
-    //Params().put("LateralControl", list->currentItem()->text().toStdString());
-    Params().put("AccelControl", list->currentItem()->text().toStdString());
+    QString selected = list->currentItem()->text();
+    Params().put("AccelControl", selected.toStdString());
     emit selected();
+
+    //Params().put("LateralControl", list->currentItem()->text().toStdString());
+    //Params().put("AccelControl", list->currentItem()->text().toStdString());
+    //emit selected();
 
     QTimer::singleShot(1000, []() {
         Params().putBool("SoftRestartTriggered", false);
