@@ -616,37 +616,36 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   float vision_dist = lead_vision.getProb() > .5 ? (lead_vision.getX()[0] - 1.5) : 0;
   //float vision_second = vision_dist / cur_speed;    // [거리 / 속력]
 
-  textSize = 35.f;
+  QString str5;
+  QColor distColor;
 
-  // 내 차 속도 (m/s)
+   // 내 차 속도 (m/s)
   float v_ego = sm["carState"].getCarState().getVEgo();
 
   // Orange Color if less than 15ｍ / Red Color if less than 5ｍ
   if (lead_vision.getProb()) {
     if (vision_dist < 15) {
-      textColor = QColor(255, 127, 0, 200);
+      distColor = QColor(255, 127, 0, 200);
     } else if (vision_dist < 5) {
-      textColor = QColor(255, 0, 0, 200);
+      distColor = QColor(255, 0, 0, 200);
     } else {
-      textColor = QColor(120, 255, 120, 200);
+      distColor = QColor(120, 255, 120, 200);
     }
-
-    if (v_ego > 0.1) {
-      float vision_tgap = vision_dist / v_ego;  // 시간(s)
-      str.sprintf("%.1fm(%.1fs)", vision_dist, vision_tgap);
-    } else {
-      str.sprintf("%.1f m", vision_dist);
-    }
-
-  } else {
-    str = "SO FAR";
   }
 
-  configFont(p, "Open Sans", 38, "Bold");
-  drawText(p, x, y1-20, "DIST", 200);
+  float vision_tgap = vision_dist / v_ego;  // 시간(s)
+  str5.sprintf("%.1f sec", vision_tgap);
 
-  configFont(p, "Open Sans", textSize, "Bold");
-  drawTextWithColor(p, x, y1+50, str, textColor);
+  configFont(p, "Open Sans", 48.f, "Bold");
+  drawTextWithColor(p, x, y1 - 20, str5, distColor);
+
+  -------------------------------------------------------------
+
+  QString str6;
+  str6.sprintf("%.1f m", vision_dist);
+
+  configFont(p, "Open Sans", 48.f, "Bold");
+  drawTextWithColor(p, x, y1 + 50, str6, distColor);
   p.setOpacity(1.0);
 
   // 3. torque accel factor
@@ -848,15 +847,17 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   QString str3;
   QColor engineBrakeColor;
 
+  float textSize1 = 40.f;
+
   if (engineBrake_bool) {
-    str3 = QString("ON");
+    str3 = QString("EB:ON");
     engineBrakeColor = QColor(120, 255, 120, 200);   // 초록
   } else {
-    str3 = QString("OFF");
+    str3 = QString("EB:OFF");
     engineBrakeColor = QColor(254, 32, 32, 200);     // 빨강
   }
 
-  configFont(p, "Open Sans", textSize, "Bold");
+  configFont(p, "Open Sans", textSize1, "Bold");
   drawTextWithColor(p, x, y2 - 20, str3, engineBrakeColor);
 
   // === 콤마 페달 퍼센트 표시 ===
@@ -1638,6 +1639,14 @@ void NvgWindow::drawDebugText(QPainter &p) {
   QString bucketStr(bucketPointsStr);
 
   // --- brake_bias, accel_bias ---
+  //float brake_bias = controls_state.getBrakeBias();
+  //float accel_bias = controls_state.getAccelBias();
+  //QString biasStr1;
+  //biasStr1.sprintf("\n[brake_bias] 0.8(매우 타이트) ~ [%.1f] ~ 2.0(매우 보수적)", brake_bias);
+  //QString biasStr2;
+  //biasStr2.sprintf("\n[accel_bias] 0.7(sport 성향) ~ [%.1f] ~ 1.2(eco 성향)", accel_bias);
+
+  // --- brake_bias, accel_bias ---
   float brake_bias = controls_state.getBrakeBias();
   float accel_bias = controls_state.getAccelBias();
   QString biasStr1;
@@ -1649,13 +1658,15 @@ void NvgWindow::drawDebugText(QPainter &p) {
   float min_tr = controls_state.getMinTR();
   float tr_safety_scale = controls_state.getGlobalDfMod();
   QString accel_profile = QString::fromStdString(controls_state.getAccelProfile());
+  QString distance_profile = QString::fromStdString(controls_state.getDynamicTRMode());
 
   QString trStr1;
   trStr1.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
   QString trStr2 = QString("\nAccel profile  : %1").arg(accel_profile);
+  QString trStr3 = QString("\nDistance profile  : %1").arg(distance_profile);
 
   // --- 최종 문자열 합치기 ---
-  QString finalStr = bucketStr + biasStr1 + biasStr2 + trStr1 + trStr2;
+  QString finalStr = bucketStr + trStr2 + trStr3 +trStr1;
 
   // --- drawText ---
   configFont(p, "Open Sans", 35, "Bold");
