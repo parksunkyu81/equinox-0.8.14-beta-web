@@ -11,8 +11,8 @@ html, body {
     width: 100%;
     height: 100%;
     font-family: Arial, sans-serif;
-    font-size: 90%; /* 폰트 30% 확대 */
-    background: #000; /* 배경을 검정색으로 */
+    font-size: 90%;
+    background: #000;
 }
 
 .container {
@@ -31,16 +31,16 @@ h1 {
 }
 
 .card {
-    background: #333; /* 짙은 회색 배경 */
+    background: #333;
     border-radius: 12px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.6);
-    padding: 5px 15px; /* 상하 10px, 좌우 15px로 줄임 */
+    padding: 10px 15px;
 }
 
 h2 {
     margin-top: 0;
     margin-bottom: 10px;
-    color: #32CD32; /* 밝은 녹색 (LimeGreen) */
+    color: #32CD32;
 }
 
 .radio-group {
@@ -72,7 +72,32 @@ select {
     font-size: 1em;
     border-radius: 6px;
     border: 1px solid #ccc;
-    background: #444; /* 회색 배경 */
+    background: #444;
+}
+
+input[type="range"] {
+    width: 100%;
+    margin-top: 5px;
+    -webkit-appearance: none;
+    height: 12px;
+    border-radius: 6px;
+    background: #444;
+    outline: none;
+    pointer-events: none; /* 읽기 전용 */
+}
+
+input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    pointer-events: none;
+}
+
+p {
+    color: #ccc;
+    font-size: 0.85em;
 }
 
 @media (max-width: 700px) {
@@ -106,10 +131,43 @@ function sendUpdate() {
       .then(data => console.log("Update response:", data))
       .catch(err => console.error(err));
 }
+
+// 운전자 성향 불러오기
+async function loadDriverStyle() {
+    try {
+        const response = await fetch('/data/df_driver_style.json');
+        const data = await response.json();
+
+        document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
+        document.getElementById('accel_val').textContent = data.accel_bias.toFixed(2);
+
+        const brakeSlider = document.getElementById('brake_slider');
+        const accelSlider = document.getElementById('accel_slider');
+        brakeSlider.value = data.brake_bias;
+        accelSlider.value = data.accel_bias;
+
+        brakeSlider.style.background = getSliderColor(data.brake_bias, 0.8, 2.0);
+        accelSlider.style.background = getSliderColor(data.accel_bias, 0.7, 1.2);
+
+    } catch (err) {
+        console.error('JSON 불러오기 실패:', err);
+    }
+}
+
+// 값에 따른 색상 계산 (빨강→녹색)
+function getSliderColor(value, min, max) {
+    const ratio = (value - min) / (max - min);
+    const red = Math.round(255 * (1 - ratio));
+    const green = Math.round(255 * ratio);
+    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
+}
+
+window.onload = loadDriverStyle;
 </script>
 </head>
 <body>
 <div class="container">
+
     <!-- Accel Profile -->
     <div class="card">
         <h2>콤마페달 모드</h2>
@@ -154,6 +212,20 @@ function sendUpdate() {
         </h2>
     </div>
 
+    <!-- 운전자 성향 -->
+    <div class="card">
+        <h2>운전자 성향</h2>
+        <div>
+            <label>브레이크 민감도: <span id="brake_val">0</span></label>
+            <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
+            <p>0.8: 매우 타이트, 2.0: 매우 보수적</p>
+        </div>
+        <div>
+            <label>가속 민감도: <span id="accel_val">0</span></label>
+            <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
+            <p>0.7: 매우 공격적, 1.2: 매우 여유</p>
+        </div>
+    </div>
 
 </div>
 </body>

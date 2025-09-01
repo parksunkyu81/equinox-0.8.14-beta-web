@@ -1030,6 +1030,15 @@ class DynamicFollow:
         accel = float(getattr(CS, "aEgo", 0.0))
         brake_pressed = bool(getattr(CS, "brakePressed", False))
 
+        """
+        [점수 기반 운전 성향 계산]
+
+        브레이크 점수: 브레이크 빈도(brake_intensity), 앞차 거리(lead_factor), 급정거(sudden_brake) 반영.
+
+        가속 점수: 가속 강도(accel_factor), 급가속(sudden_accel), 곡률(curve_factor) 반영.
+
+        점수를 바탕으로 brake_bias와 accel_bias 계산.
+        """
         # ---- 브레이크 점수 ----
         brake_event = 1.0 if brake_pressed else 0.0
         self.brake_intensity = 0.9 * getattr(self, 'brake_intensity', 0.0) + 0.1 * brake_event
