@@ -634,7 +634,11 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   }
 
   float vision_tgap = vision_dist / v_ego;  // 시간(s)
-  str5.sprintf("%.1f sec", vision_tgap);
+  if (vision_tgap == nullptr) {
+    vstr5.sprintf("%.1f sec", 0.0);
+  } else {
+    str5.sprintf("%.1f sec", vision_tgap);
+    }
 
   configFont(p, "Open Sans", 48.f, "Bold");
   drawTextWithColor(p, x, y1 - 20, str5, distColor);
@@ -1661,7 +1665,8 @@ void NvgWindow::drawDebugText(QPainter &p) {
 
   QString trStr1 = QString("\nAccel profile  : %1").arg(accel_profile);
   QString trStr2 = QString("\nDistance profile  : %1").arg(distance_profile);
-  QString trStr3 = QString("\nmin_tr : %.2f, tr_safety_scale : %.2f").arg(min_tr, tr_safety_scale);
+  QString trStr3;
+  trStr1.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
 
   // --- 최종 문자열 합치기 ---
   QString finalStr = bucketStr + trStr1 + trStr2 +trStr3;
