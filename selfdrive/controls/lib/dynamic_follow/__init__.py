@@ -171,7 +171,7 @@ class DynamicFollow:
     # ---------------------------
     # 파일 시스템 준비 및 성향 저장/로드
     # ---------------------------
-    def _ensure_style_dir(self):
+    """def _ensure_style_dir(self):
         try:
             d = os.path.dirname(STYLE_FILE)
             if d and not os.path.exists(d):
@@ -197,7 +197,7 @@ class DynamicFollow:
                     self.driver_style["brake_bias"] = clip(bb, 0.8, 2.0)
                     self.driver_style["accel_bias"] = clip(ab, 0.7, 1.2)
             except Exception as e:
-                print(f"[DriverStyle] Load failed: {e}")
+                print(f"[DriverStyle] Load failed: {e}")"""
 
     # ---------------------------
     # Collector 설정
@@ -954,7 +954,7 @@ class DynamicFollow:
     # ---------------------------
     # 운전자 성향 업데이트 (브레이크 가중 강화)
     # ---------------------------
-    def _update_driver_style(self, CS):
+    """def _update_driver_style(self, CS):
         now = sec_since_boot()
         accel = float(getattr(CS, "aEgo", 0.0))
 
@@ -989,4 +989,91 @@ class DynamicFollow:
         if now - self.last_style_update > self.style_update_interval:
             self._save_driver_style()
             self.last_style_update = now
+            print(f"[DriverStyle] Updated → {self.driver_style}")"""
+
+    # ---------------------------
+    # 파일 시스템 준비 및 성향 저장/로드
+    # ---------------------------
+    def _ensure_style_dir(self):
+        try:
+            d = os.path.dirname(STYLE_FILE)
+            if d and not os.path.exists(d):
+                os.makedirs(d, exist_ok=True)
+        except Exception as e:
+            print(f"[DriverStyle] ensure dir failed: {e}")
+
+    def _save_driver_style(self):
+        try:
+            with open(STYLE_FILE, "w") as f:
+                json.dump(self.driver_style, f, indent=2)
+            print(f"[DriverStyle] Saved to {STYLE_FILE}")
+        except Exception as e:
+            print(f"[DriverStyle] Save failed: {e}")
+
+    def _load_driver_style(self):
+        if os.path.exists(STYLE_FILE):
+            try:
+                with open(STYLE_FILE, "r") as f:
+                    data = json.load(f)
+                    bb = float(data.get("brake_bias", 1.0))
+                    ab = float(data.get("accel_bias", 1.0))
+                    self.driver_style["brake_bias"] = clip(bb, 0.8, 2.0)
+                    self.driver_style["accel_bias"] = clip(ab, 0.7, 1.2)
+            except Exception as e:
+                print(f"[DriverStyle] Load failed: {e}")
+
+    # ---------------------------
+    # 운전자 스타일 업데이트 (EMA + 장기 최적화)
+    # ---------------------------
+    def _update_driver_style(self, CS, lead_distance=None, road_curve_factor=0.0):
+        now = sec_since_boot()
+        accel = float(getattr(CS, "aEgo", 0.0))
+        brake_pressed = bool(getattr(CS, "brakePressed", False))
+
+        # ---- 브레이크 점수 ----
+        brake_event = 1.0 if brake_pressed else 0.0
+        self.brake_intensity = 0.9 * getattr(self, 'brake_intensity', 0.0) + 0.1 * brake_event
+
+        lead_factor = 0.0
+        if lead_distance is not None:
+            lead_factor = max(0.0, min(1.0, (50 - lead_distance) / 50))
+
+        sudden_brake = 0.5 if accel < -2.0 else 0.0
+        brake_score = self.brake_intensity * 0.5 + lead_factor * 0.3 + sudden_brake * 0.2
+        brake_bias = clip(0.8 + brake_score * 1.2, 0.8, 2.0)
+
+        # ---- 가속 점수 ----
+        accel_factor = max(0.0, min(1.0, accel / 3.0))
+        sudden_accel = 0.5 if accel > 2.5 else 0.0
+        curve_factor = road_curve_factor * 0.5
+        accel_score = accel_factor * 0.4 + curve_factor * 0.4 + sudden_accel * 0.2
+        accel_bias = clip(1.2 - accel_score * 0.5, 0.7, 1.2)
+
+        # ---- EMA smoothing ----
+        self.driver_style["brake_bias"] = 0.9 * self.driver_style.get("brake_bias", 1.0) + 0.1 * brake_bias
+        self.driver_style["accel_bias"] = 0.9 * self.driver_style.get("accel_bias", 1.0) + 0.1 * accel_bias
+
+        # ---- 장기 학습 기반 최적화 ----
+        self._apply_long_term_style()
+
+        # ---- 5분마다 저장 ----
+        if now - getattr(self, 'last_style_update', 0) > getattr(self, 'style_update_interval', 300):
+            self._save_driver_style()
+            self.last_style_update = now
             print(f"[DriverStyle] Updated → {self.driver_style}")
+
+    def _apply_long_term_style(self):
+        """
+        기존 저장된 스타일과 EMA 결과를 평균하여 장기적 안정화
+        """
+        if os.path.exists(STYLE_FILE):
+            try:
+                with open(STYLE_FILE, "r") as f:
+                    past_style = json.load(f)
+                self.driver_style["brake_bias"] = (self.driver_style["brake_bias"] + past_style.get("brake_bias",
+                                                                                                    1.0)) / 2
+                self.driver_style["accel_bias"] = (self.driver_style["accel_bias"] + past_style.get("accel_bias",
+                                                                                                    1.0)) / 2
+            except Exception as e:
+                print(f"[DriverStyle] Long-term style apply failed: {e}")
+
