@@ -59,11 +59,6 @@ def update():
 
     return jsonify({"status": "ok"})
 
-# static 폴더에 있는 df_driver_style.json 서빙
-@app.route('/static/<path:filename>')
-def static_files(filename):
-    return send_from_directory('static', filename)
-
 # 🚀 manager.py → process.py → launcher() 에서 실행할 엔트리포인트
 def main():
     app.run(host="0.0.0.0", port=8080, debug=False, threaded=True)
