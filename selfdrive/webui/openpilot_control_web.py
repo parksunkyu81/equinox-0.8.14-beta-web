@@ -38,6 +38,9 @@ def update():
         Params().put("globalDfMod", data["globalDfMod"])
     return jsonify({"status": "ok"})
 
+# 🚀 manager.py → process.py → launcher() 에서 실행할 엔트리포인트
+def main():
+    app.run(host="0.0.0.0", port=8080, debug=False, threaded=True)
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8080)
+    main()
