@@ -660,8 +660,8 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   layoutBtn_5->addSpacing(10);
   // =============================================================================================================== //
 
-
-  vlayout->addSpacing(10);
+  //[PSK] 메뉴 -> WEB 에서 연동해서 보이게 하기
+  /*vlayout->addSpacing(10);
   vlayout->addLayout(layoutBtn_3, 0); // 토크 조향
   vlayout->addSpacing(10);
   vlayout->addLayout(layoutBtn_5, 0); // ACCEL mode
@@ -671,7 +671,7 @@ CommunityPanel::CommunityPanel(QWidget* parent) : QWidget(parent) {
   vlayout->addLayout(layoutBtn_2, 1); // Dynamic minTR
   vlayout->addSpacing(10);
   vlayout->addLayout(layoutBtn_4, 1); // Tr Safety Scale
-  vlayout->addSpacing(10);
+  vlayout->addSpacing(10);*/
   vlayout->addWidget(scroller, 1);
 
   QPalette pal = palette();
@@ -951,10 +951,6 @@ AccelControl::AccelControl(QWidget* parent): QWidget(parent) {
 
   QObject::connect(list, QOverload<QListWidgetItem*>::of(&QListWidget::itemClicked),
     [=](QListWidgetItem* item){
-
-    QString selected = list->currentItem()->text();
-    Params().put("AccelControl", selected.toStdString());
-    emit selected();
 
     //Params().put("LateralControl", list->currentItem()->text().toStdString());
     //Params().put("AccelControl", list->currentItem()->text().toStdString());
