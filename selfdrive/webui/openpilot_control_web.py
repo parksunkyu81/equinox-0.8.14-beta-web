@@ -1,14 +1,9 @@
-from flask import Flask, render_template, request, jsonify, send_from_directory
+from flask import Flask, render_template, request, jsonify
 from common.params import Params
 import cereal.messaging as messaging
 from common.realtime import sec_since_boot
 
-app = Flask(__name__, template_folder='templates')
-
-# /data/<filename> URL로 파일 제공
-@app.route('/data/<path:filename>')
-def serve_data(filename):
-    return send_from_directory('/data', filename)
+app = Flask(__name__, static_folder='/data', template_folder='templates')
 
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC"]
 DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
