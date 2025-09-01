@@ -21,6 +21,7 @@ from bisect import bisect
 travis = False
 DEFAULT_TR = 1.45   # 기본 TR
 STYLE_FILE = "/data/df_driver_style.json"  # 운전자 성향 저장 파일
+WEB_STYLE_FILE = "/data/openpilot/selfdrive/webui/static/df_driver_style.json"  # 운전자 성향 저장 파일
 
 DEFAULT_TR_SAFETY_SCALE = 1.5  # 안전 버퍼 보간 (“최종 TR”에 항상 ×1.5)
 
@@ -1007,6 +1008,13 @@ class DynamicFollow:
             with open(STYLE_FILE, "w") as f:
                 json.dump(self.driver_style, f, indent=2)
             print(f"[DriverStyle] Saved to {STYLE_FILE}")
+        except Exception as e:
+            print(f"[DriverStyle] Save failed: {e}")
+
+        try:
+            with open(WEB_STYLE_FILE, "w") as f:
+                json.dump(self.driver_style, f, indent=2)
+            print(f"[DriverStyle] Saved to {WEB_STYLE_FILE}")
         except Exception as e:
             print(f"[DriverStyle] Save failed: {e}")
 
