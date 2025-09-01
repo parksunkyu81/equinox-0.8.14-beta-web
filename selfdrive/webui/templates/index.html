@@ -7,13 +7,14 @@
 body { font-family: Arial, sans-serif; margin: 20px; }
 h2 { margin-top: 20px; }
 label { margin-right: 15px; }
+select { padding: 5px; font-size: 14px; }
 </style>
 <script>
 function sendUpdate() {
     const accel = document.querySelector('input[name="accelProfile"]:checked').value;
     const distance = document.querySelector('input[name="distanceProfile"]:checked').value;
-    const minTR = document.querySelector('input[name="minTR"]:checked').value;
-    const globalDf = document.querySelector('input[name="globalDfMod"]:checked').value;
+    const minTR = document.querySelector('select[name="minTR"]').value;
+    const globalDf = document.querySelector('select[name="globalDfMod"]').value;
 
     fetch("/update", {
         method: "POST",
@@ -50,20 +51,18 @@ function sendUpdate() {
 {% endfor %}
 
 <h2>minTR</h2>
+<select name="minTR" onchange="sendUpdate()">
 {% for val in minTR_options %}
-<label>
-  <input type="radio" name="minTR" value="{{val}}" {% if config.minTR == val %}checked{% endif %} onclick="sendUpdate()">
-  {{val}}
-</label>
+  <option value="{{val}}" {% if config.minTR == val %}selected{% endif %}>{{val}}</option>
 {% endfor %}
+</select>
 
 <h2>Global DF Modifier</h2>
+<select name="globalDfMod" onchange="sendUpdate()">
 {% for val in globalDfMod_options %}
-<label>
-  <input type="radio" name="globalDfMod" value="{{val}}" {% if config.globalDfMod == val %}checked{% endif %} onclick="sendUpdate()">
-  {{val}}
-</label>
+  <option value="{{val}}" {% if config.globalDfMod == val %}selected{% endif %}>{{val}}</option>
 {% endfor %}
+</select>
 
 </body>
 </html>
