@@ -641,11 +641,10 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
   -------------------------------------------------------------
 
-  QString str6;
-  str6.sprintf("%.1f m", vision_dist);
+  str.sprintf("%.1f m", vision_dist);
 
   configFont(p, "Open Sans", 48.f, "Bold");
-  drawTextWithColor(p, x, y1 + 50, str6, distColor);
+  drawTextWithColor(p, x, y1 + 50, str, distColor);
   p.setOpacity(1.0);
 
   // 3. torque accel factor
