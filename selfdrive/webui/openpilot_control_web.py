@@ -3,7 +3,7 @@ from common.params import Params
 import cereal.messaging as messaging
 from common.realtime import sec_since_boot
 
-app = Flask(__name__, static_folder='/static', template_folder='templates')
+app = Flask(__name__, static_folder='static', template_folder='templates')
 
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC"]
 DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
