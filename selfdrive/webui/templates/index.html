@@ -34,7 +34,7 @@ h1 {
     background: #fff;
     border-radius: 12px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-    padding: 20px;
+     padding: 10px 15px; /* 상하 10px, 좌우 15px로 줄임 */
 }
 
 h2 {
@@ -124,7 +124,7 @@ function sendUpdate() {
 
     <!-- Dynamic TR Gap -->
     <div class="card">
-        <h3>앞차인식 레벨</h3>
+        <h2>앞차인식 레벨</h2>
         <div class="radio-group">
             {% for val in dist_options %}
             <label>
