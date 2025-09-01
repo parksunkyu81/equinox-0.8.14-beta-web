@@ -3,7 +3,7 @@ from common.params import Params
 import cereal.messaging as messaging
 from common.realtime import sec_since_boot
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder='static', template_folder='templates')
 
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC"]
 DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
@@ -58,6 +58,11 @@ def update():
     publish_controlsState()
 
     return jsonify({"status": "ok"})
+
+# static 폴더에 있는 df_driver_style.json 서빙
+@app.route('/static/<path:filename>')
+def static_files(filename):
+    return send_from_directory('static', filename)
 
 # 🚀 manager.py → process.py → launcher() 에서 실행할 엔트리포인트
 def main():
