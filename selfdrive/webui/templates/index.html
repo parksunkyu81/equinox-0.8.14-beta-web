@@ -4,42 +4,46 @@
 <meta charset="UTF-8">
 <title>OpenPilot Control Web</title>
 <style>
+/* 기본 전체 스타일 */
 body {
     font-family: Arial, sans-serif;
     margin: 0;
     padding: 0;
     background: #f5f5f5;
+    font-size: 130%; /* 전체 폰트 30% 확대 */
 }
 
 .container {
     width: 100%;
-    max-width: 1200px;
+    max-width: 1400px;
     margin: 0 auto;
-    padding: 20px;
+    padding: 30px;
 }
 
 h1 {
     text-align: center;
-    margin-bottom: 30px;
+    margin-bottom: 40px;
+    font-size: 2.5em; /* h1 글씨 크게 */
 }
 
 .card {
     background: white;
-    border-radius: 10px;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.1);
-    padding: 20px;
-    margin-bottom: 20px;
+    border-radius: 12px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+    padding: 25px;
+    margin-bottom: 25px;
 }
 
 .card h2 {
     margin-top: 0;
-    margin-bottom: 10px;
+    margin-bottom: 15px;
+    font-size: 1.8em; /* h2 글씨 크게 */
 }
 
 .radio-group {
     display: flex;
     flex-wrap: wrap;
-    gap: 15px;
+    gap: 20px;
     margin-top: 10px;
 }
 
@@ -47,31 +51,34 @@ h1 {
     display: flex;
     align-items: center;
     font-weight: bold;
+    font-size: 1.1em; /* 라벨 글씨 확대 */
 }
 
 .radio-group input[type="radio"] {
-    margin-right: 8px;
+    margin-right: 10px;
+    transform: scale(1.2); /* 라디오 버튼 키우기 */
 }
 
 .select-inline {
     display: flex;
     align-items: center;
-    gap: 15px;
+    gap: 20px;
     margin-top: 10px;
+    font-size: 1.1em; /* 선택 박스 레이블 글씨 확대 */
 }
 
 select {
-    padding: 8px;
-    font-size: 16px;
-    border-radius: 5px;
+    padding: 12px;
+    font-size: 1.1em; /* 선택 박스 글씨 확대 */
+    border-radius: 6px;
     border: 1px solid #ccc;
 }
 
 .paragraph {
-    margin-bottom: 20px;
+    margin-bottom: 25px;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 700px) {
     .radio-group {
         flex-direction: column;
     }
@@ -81,12 +88,13 @@ select {
     }
 }
 </style>
+
 <script>
 function sendUpdate() {
     const accel = document.querySelector('input[name="accelProfile"]:checked').value;
     const distance = document.querySelector('input[name="distanceProfile"]:checked').value;
-    const minTR = document.querySelector('select[name="minTR"]').value;
-    const globalDf = document.querySelector('select[name="globalDfMod"]').value;
+    const minTR = document.getElementById("minTRSelect").value;
+    const globalDf = document.getElementById("globalDfSelect").value;
 
     fetch("/update", {
         method: "POST",
@@ -111,12 +119,12 @@ function sendUpdate() {
     <div class="card paragraph">
         <h2>Accel Profile</h2>
         <div class="radio-group">
-        {% for val in accel_options %}
+            {% for val in accel_options %}
             <label>
                 <input type="radio" name="accelProfile" value="{{val}}" {% if config.accelProfile == val %}checked{% endif %} onclick="sendUpdate()">
                 {{val}}
             </label>
-        {% endfor %}
+            {% endfor %}
         </div>
     </div>
 
@@ -124,35 +132,37 @@ function sendUpdate() {
     <div class="card paragraph">
         <h2>Dynamic TR Gap</h2>
         <div class="radio-group">
-        {% for val in dist_options %}
+            {% for val in dist_options %}
             <label>
                 <input type="radio" name="distanceProfile" value="{{val}}" {% if config.distanceProfile == val %}checked{% endif %} onclick="sendUpdate()">
                 {{val}}
             </label>
-        {% endfor %}
+            {% endfor %}
         </div>
     </div>
 
     <!-- minTR -->
     <div class="card paragraph">
+        <h2>minTR</h2>
         <div class="select-inline">
-            <h2>minTR</h2>
-            <select name="minTR" onchange="sendUpdate()">
-            {% for val in minTR_options %}
+            <label for="minTRSelect">Select minTR:</label>
+            <select id="minTRSelect" onchange="sendUpdate()">
+                {% for val in minTR_options %}
                 <option value="{{val}}" {% if config.minTR == val %}selected{% endif %}>{{val}}</option>
-            {% endfor %}
+                {% endfor %}
             </select>
         </div>
     </div>
 
     <!-- Global DF Modifier -->
     <div class="card paragraph">
+        <h2>Global DF Modifier</h2>
         <div class="select-inline">
-            <h2>Global DF Modifier</h2>
-            <select name="globalDfMod" onchange="sendUpdate()">
-            {% for val in globalDfMod_options %}
+            <label for="globalDfSelect">Select Modifier:</label>
+            <select id="globalDfSelect" onchange="sendUpdate()">
+                {% for val in globalDfMod_options %}
                 <option value="{{val}}" {% if config.globalDfMod == val %}selected{% endif %}>{{val}}</option>
-            {% endfor %}
+                {% endfor %}
             </select>
         </div>
     </div>
