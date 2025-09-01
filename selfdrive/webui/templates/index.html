@@ -25,10 +25,7 @@ html, body {
     gap: 20px;
 }
 
-h1 {
-    text-align: center;
-    margin-bottom: 20px;
-}
+h1 { text-align: center; margin-bottom: 20px; }
 
 .card {
     background: #333;
@@ -37,36 +34,13 @@ h1 {
     padding: 10px 15px;
 }
 
-h2 {
-    margin-top: 0;
-    margin-bottom: 10px;
-    color: #32CD32;
-}
+h2 { margin-top: 0; margin-bottom: 10px; color: #32CD32; }
 
-.radio-group {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 15px;
-}
+.radio-group { display: flex; flex-wrap: wrap; gap: 15px; }
+.radio-group label { display: flex; align-items: center; font-weight: bold; color: #fff; }
+.radio-group input[type="radio"] { margin-right: 10px; transform: scale(1.2); }
 
-.radio-group label {
-    display: flex;
-    align-items: center;
-    font-weight: bold;
-    color: #fff;
-}
-
-.radio-group input[type="radio"] {
-    margin-right: 10px;
-    transform: scale(1.2);
-}
-
-.select-inline {
-    display: flex;
-    align-items: center;
-    gap: 15px;
-}
-
+.select-inline { display: flex; align-items: center; gap: 15px; }
 select {
     padding: 8px 12px;
     font-size: 1em;
@@ -83,9 +57,8 @@ input[type="range"] {
     border-radius: 6px;
     background: #444;
     outline: none;
-    pointer-events: none; /* 읽기 전용 */
+    pointer-events: none;
 }
-
 input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
     width: 18px;
@@ -95,23 +68,16 @@ input[type="range"]::-webkit-slider-thumb {
     pointer-events: none;
 }
 
-p {
-    color: #ccc;
-    font-size: 0.85em;
-}
+p { color: #ccc; font-size: 0.85em; }
 
 @media (max-width: 700px) {
-    .radio-group {
-        flex-direction: column;
-    }
-    .select-inline {
-        flex-direction: column;
-        align-items: flex-start;
-    }
+    .radio-group { flex-direction: column; }
+    .select-inline { flex-direction: column; align-items: flex-start; }
 }
 </style>
 
 <script>
+// 기존 설정 업데이트
 function sendUpdate() {
     const accel = document.querySelector('input[name="accelProfile"]:checked').value;
     const distance = document.querySelector('input[name="distanceProfile"]:checked').value;
@@ -132,33 +98,33 @@ function sendUpdate() {
       .catch(err => console.error(err));
 }
 
-// 운전자 성향 불러오기
+// 운전자 성향 불러오기 + 파일 상태 표시
 async function loadDriverStyle() {
+    const fileStatus = document.getElementById('file_status');
     try {
-        // Flask에서 정적 파일로 제공되는 경로
         const response = await fetch('/static/df_driver_style.json');
+        if (!response.ok) {
+            fileStatus.textContent = '파일 없음 (' + response.status + ')';
+            return;
+        }
+        fileStatus.textContent = '파일 존재';
         const data = await response.json();
 
-        // 값 표시
+        // 슬라이더와 텍스트 업데이트
         document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
         document.getElementById('accel_val').textContent = data.accel_bias.toFixed(2);
+        document.getElementById('brake_slider').value = data.brake_bias;
+        document.getElementById('accel_slider').value = data.accel_bias;
 
-        // 슬라이더 값 설정
-        const brakeSlider = document.getElementById('brake_slider');
-        const accelSlider = document.getElementById('accel_slider');
-        brakeSlider.value = data.brake_bias;
-        accelSlider.value = data.accel_bias;
-
-        // 슬라이더 색상
-        brakeSlider.style.background = getSliderColor(data.brake_bias, 0.8, 2.0);
-        accelSlider.style.background = getSliderColor(data.accel_bias, 0.7, 1.2);
-
+        document.getElementById('brake_slider').style.background = getSliderColor(data.brake_bias, 0.8, 2.0);
+        document.getElementById('accel_slider').style.background = getSliderColor(data.accel_bias, 0.7, 1.2);
     } catch (err) {
+        fileStatus.textContent = '파일 로드 실패';
         console.error('JSON 불러오기 실패:', err);
     }
 }
 
-// 값에 따른 색상 계산 (빨강→녹색)
+// 슬라이더 색상 계산
 function getSliderColor(value, min, max) {
     const ratio = (value - min) / (max - min);
     const red = Math.round(255 * (1 - ratio));
@@ -221,13 +187,16 @@ window.onload = loadDriverStyle;
         <h2>운전자 성향</h2>
         <div>
             <label>브레이크 민감도: <span id="brake_val">0</span></label>
-            <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" value="1.2" disabled>
+            <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
             <p>0.8: 매우 타이트, 2.0: 매우 보수적</p>
         </div>
         <div>
             <label>가속 민감도: <span id="accel_val">0</span></label>
-            <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" value="1.0" disabled>
+            <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
             <p>0.7: 매우 공격적, 1.2: 매우 여유</p>
+        </div>
+        <div>
+            <p>파일 상태: <span id="file_status">확인중...</span></p>
         </div>
     </div>
 
