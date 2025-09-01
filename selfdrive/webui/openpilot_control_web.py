@@ -4,8 +4,13 @@ from common.realtime import sec_since_boot
 import cereal.messaging as messaging
 import threading
 import time
+from multiprocessing import Process
+import signal
 import os
 
+# ==========================
+# Flask 설정
+# ==========================
 app = Flask(__name__)
 
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC"]
@@ -18,10 +23,10 @@ params = Params()
 @app.route("/")
 def index():
     config = {
-        "accelProfile": Params().get("AccelControl", encoding="utf8") or "NORMAL",
-        "distanceProfile": Params().get("DynamicTRGap", encoding="utf8") or "MEDIUM",
-        "minTR": Params().get("minTR", encoding="utf8") or "1.0",
-        "globalDfMod": Params().get("globalDfMod", encoding="utf8") or "1.0"
+        "accelProfile": params.get("AccelControl", encoding="utf8") or "NORMAL",
+        "distanceProfile": params.get("DynamicTRGap", encoding="utf8") or "MEDIUM",
+        "minTR": params.get("minTR", encoding="utf8") or "1.0",
+        "globalDfMod": params.get("globalDfMod", encoding="utf8") or "1.0"
     }
     return render_template(
         "index.html",
@@ -36,13 +41,13 @@ def index():
 def update():
     data = request.json
     if "accelProfile" in data and data["accelProfile"] in ACCEL_OPTIONS:
-        Params().put("AccelControl", data["accelProfile"])
+        params.put("AccelControl", data["accelProfile"])
     if "distanceProfile" in data and data["distanceProfile"] in DIST_OPTIONS:
-        Params().put("DynamicTRGap", data["distanceProfile"])
+        params.put("DynamicTRGap", data["distanceProfile"])
     if "minTR" in data and data["minTR"] in MIN_TR_OPTIONS:
-        Params().put("minTR", data["minTR"])
+        params.put("minTR", data["minTR"])
     if "globalDfMod" in data and data["globalDfMod"] in GLOBAL_DF_OPTIONS:
-        Params().put("globalDfMod", data["globalDfMod"])
+        params.put("globalDfMod", data["globalDfMod"])
     return jsonify({"status": "ok"})
 
 # ==========================
@@ -52,14 +57,11 @@ class ControlLoop:
     def __init__(self, sm, pm):
         self.sm = sm
         self.pm = pm
-        self.accelProfile = params.get("AccelControl", encoding="utf8")
-        self.distanceProfile = params.get("DynamicTRGap", encoding="utf8")
-        self.minTR = float(params.get("minTR", encoding="utf8") or 1.0)
-        self.globalDfMod = float(params.get("globalDfMod", encoding="utf8") or 1.0)
+        self.update_live_params()
 
     def update_live_params(self):
-        self.accelProfile = params.get("AccelControl", encoding="utf8")
-        self.distanceProfile = params.get("DynamicTRGap", encoding="utf8")
+        self.accelProfile = params.get("AccelControl", encoding="utf8") or "NORMAL"
+        self.distanceProfile = params.get("DynamicTRGap", encoding="utf8") or "MEDIUM"
         self.minTR = float(params.get("minTR", encoding="utf8") or 1.0)
         self.globalDfMod = float(params.get("globalDfMod", encoding="utf8") or 1.0)
 
@@ -85,20 +87,40 @@ class ControlLoop:
         cs.startMonoTime = int(start_time * 1e9)
         self.pm.send('controlsState', msg)
 
+# ==========================
+# Flask 서버 실행 함수
+# ==========================
+def run_flask():
+    app.run(host="0.0.0.0", port=8080, debug=False)
+
+# ==========================
+# 메인 실행
+# ==========================
 if __name__ == "__main__":
     sm = messaging.SubMaster(['deviceState'])
     pm = messaging.PubMaster(['controlsState'])
     loop = ControlLoop(sm, pm)
 
-
     # ControlLoop 20Hz 루프 스레드
-    def run_loop():
+    def loop_thread():
         while True:
             loop.step()
             time.sleep(0.05)
 
+    threading.Thread(target=loop_thread, daemon=True).start()
 
-    threading.Thread(target=run_loop, daemon=True).start()
+    # Flask 서버 별도 프로세스
+    flask_proc = Process(target=run_flask)
+    flask_proc.start()
 
-    # Flask 서버 실행
-    app.run(host="0.0.0.0", port=8080, debug=True)
+    # SoftRestart 감시 루프
+    while True:
+        if params.get_bool("SoftRestartTriggered"):
+            print("SoftRestart triggered: restarting web server...")
+            flask_proc.terminate()
+            flask_proc.join()
+            time.sleep(1)
+            flask_proc = Process(target=run_flask)
+            flask_proc.start()
+            params.put_bool("SoftRestartTriggered", False)
+        time.sleep(0.5)
