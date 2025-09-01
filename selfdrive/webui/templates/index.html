@@ -102,7 +102,7 @@ function sendUpdate() {
 async function loadDriverStyle() {
     const fileStatus = document.getElementById('file_status');
     try {
-        const response = await fetch('/static/df_driver_style.json');
+        const response = await fetch('/data/df_driver_style.json');
         if (!response.ok) {
             fileStatus.textContent = '파일 없음 (' + response.status + ')';
             return;
