@@ -111,7 +111,7 @@ function sendUpdate() {
 
     <!-- Accel Profile -->
     <div class="card">
-        <h3>콤마페달 모드</h3>
+        <h2>콤마페달 모드</h2>
         <div class="radio-group">
             {% for val in accel_options %}
             <label>
@@ -137,26 +137,24 @@ function sendUpdate() {
 
     <!-- minTR -->
     <div class="card">
-        <h3>최소 안전거리</h3>
-        <div class="select-inline">
+        <h2>최소 안전거리
             <select id="minTRSelect" onchange="sendUpdate()">
                 {% for val in minTR_options %}
                 <option value="{{val}}" {% if config.minTR == val %}selected{% endif %}>{{val}}</option>
                 {% endfor %}
             </select>
-        </div>
+        </h2>
     </div>
 
     <!-- Global DF Modifier -->
     <div class="card">
-        <h3>안전거리 배율</h3>
-        <div class="select-inline">
+        <h2>안전거리 배율
             <select id="globalDfSelect" onchange="sendUpdate()">
                 {% for val in globalDfMod_options %}
                 <option value="{{val}}" {% if config.globalDfMod == val %}selected{% endif %}>{{val}}</option>
                 {% endfor %}
             </select>
-        </div>
+        </h2>
     </div>
 
 </div>
