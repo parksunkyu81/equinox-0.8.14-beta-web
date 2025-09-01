@@ -639,7 +639,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   configFont(p, "Open Sans", 48.f, "Bold");
   drawTextWithColor(p, x, y1 - 20, str5, distColor);
 
-  -------------------------------------------------------------
+  //-------------------------------------------------------------//
 
   str.sprintf("%.1f m", vision_dist);
 
