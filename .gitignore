@@ -85,3 +85,5 @@ build/
 *.patch
 /models/
 df_driver_style.json
+
+/static/
