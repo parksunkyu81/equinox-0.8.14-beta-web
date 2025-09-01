@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>OpenPilot Control Web</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 20px; }
+h2 { margin-top: 20px; }
+label { margin-right: 15px; }
+</style>
+<script>
+function sendUpdate() {
+    const accel = document.querySelector('input[name="accelProfile"]:checked').value;
+    const distance = document.querySelector('input[name="distanceProfile"]:checked').value;
+    const minTR = document.querySelector('input[name="minTR"]:checked').value;
+    const globalDf = document.querySelector('input[name="globalDfMod"]:checked').value;
+
+    fetch("/update", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+            accelProfile: accel,
+            distanceProfile: distance,
+            minTR: minTR,
+            globalDfMod: globalDf
+        })
+    }).then(response => response.json())
+      .then(data => console.log("Update response:", data))
+      .catch(err => console.error(err));
+}
+</script>
+</head>
+<body>
+<h1>OpenPilot Control Web</h1>
+
+<h2>Accel Profile</h2>
+{% for val in accel_options %}
+<label>
+  <input type="radio" name="accelProfile" value="{{val}}" {% if config.accelProfile == val %}checked{% endif %} onclick="sendUpdate()">
+  {{val}}
+</label>
+{% endfor %}
+
+<h2>Dynamic TR Gap</h2>
+{% for val in dist_options %}
+<label>
+  <input type="radio" name="distanceProfile" value="{{val}}" {% if config.distanceProfile == val %}checked{% endif %} onclick="sendUpdate()">
+  {{val}}
+</label>
+{% endfor %}
+
+<h2>minTR</h2>
+{% for val in minTR_options %}
+<label>
+  <input type="radio" name="minTR" value="{{val}}" {% if config.minTR == val %}checked{% endif %} onclick="sendUpdate()">
+  {{val}}
+</label>
+{% endfor %}
+
+<h2>Global DF Modifier</h2>
+{% for val in globalDfMod_options %}
+<label>
+  <input type="radio" name="globalDfMod" value="{{val}}" {% if config.globalDfMod == val %}checked{% endif %} onclick="sendUpdate()">
+  {{val}}
+</label>
+{% endfor %}
+
+</body>
+</html>
