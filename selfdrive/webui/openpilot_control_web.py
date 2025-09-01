@@ -1,5 +1,7 @@
 from flask import Flask, render_template, request, jsonify
 from common.params import Params
+import cereal.messaging as messaging
+from common.realtime import sec_since_boot
 
 app = Flask(__name__)
 
@@ -7,6 +9,21 @@ ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC"]
 DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
 MIN_TR_OPTIONS = [str(round(0.6 + i*0.1, 1)) for i in range(22)]  # 0.6~2.7
 GLOBAL_DF_OPTIONS = [str(round(1.0 + i*0.1, 1)) for i in range(16)]  # 1.0~2.5
+
+params = Params()
+pm = messaging.PubMaster(['controlsState'])  # controlsState 송신용 PubMaster
+
+def publish_controlsState():
+    """Params에 저장된 값으로 controlsState 메시지 생성 및 송신"""
+    msg = messaging.new_message('controlsState')
+    cs = msg.controlsState
+    cs.accelProfile = params.get("AccelControl", encoding="utf8") or "NORMAL"
+    cs.dynamicTRMode = params.get("DynamicTRGap", encoding="utf8") or "MEDIUM"
+    cs.minTR = float(params.get("minTR", encoding="utf8") or 1.0)
+    cs.globalDfMod = float(params.get("globalDfMod", encoding="utf8") or 1.0)
+    cs.startMonoTime = int(sec_since_boot() * 1e9)
+    pm.send('controlsState', msg)
+    print("Published controlsState:", cs)
 
 @app.route("/")
 def index():
@@ -36,6 +53,10 @@ def update():
         Params().put("minTR", data["minTR"])
     if "globalDfMod" in data and data["globalDfMod"] in GLOBAL_DF_OPTIONS:
         Params().put("globalDfMod", data["globalDfMod"])
+        # 웹에서 업데이트된 값을 바로 controlsState에 반영
+
+    publish_controlsState()
+
     return jsonify({"status": "ok"})
 
 # 🚀 manager.py → process.py → launcher() 에서 실행할 엔트리포인트
