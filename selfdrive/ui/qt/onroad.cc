@@ -634,8 +634,8 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   }
 
   float vision_tgap = vision_dist / v_ego;  // 시간(s)
-  if (vision_tgap == nullptr) {
-    vstr5.sprintf("%.1f sec", 0.0);
+  if (vision_tgap == nullptr_t) {
+    str5.sprintf("%.1f sec", 0.0);
   } else {
     str5.sprintf("%.1f sec", vision_tgap);
     }
