@@ -1660,13 +1660,12 @@ void NvgWindow::drawDebugText(QPainter &p) {
   QString accel_profile = QString::fromStdString(controls_state.getAccelProfile());
   QString distance_profile = QString::fromStdString(controls_state.getDynamicTRMode());
 
-  QString trStr1;
-  trStr1.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
-  QString trStr2 = QString("\nAccel profile  : %1").arg(accel_profile);
-  QString trStr3 = QString("\nDistance profile  : %1").arg(distance_profile);
+  QString trStr1 = QString("\nAccel profile  : %1").arg(accel_profile);
+  QString trStr2 = QString("\nDistance profile  : %1").arg(distance_profile);
+  QString trStr3 = QString("\nmin_tr : %.2f, tr_safety_scale : %.2f").arg(min_tr, tr_safety_scale);
 
   // --- 최종 문자열 합치기 ---
-  QString finalStr = bucketStr + trStr2 + trStr3 +trStr1;
+  QString finalStr = bucketStr + trStr1 + trStr2 +trStr3;
 
   // --- drawText ---
   configFont(p, "Open Sans", 35, "Bold");
