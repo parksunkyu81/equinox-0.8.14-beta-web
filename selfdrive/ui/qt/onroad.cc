@@ -1659,26 +1659,31 @@ void NvgWindow::drawDebugText(QPainter &p) {
   int textHeight = 60;   // 한 줄 높이
   QRect textRect(text_x, y, textWidth, textHeight);
 
-  // 1) Bucket (녹색)
+  // 1) Bucket (녹색, 여러 줄 지원)
   p.setPen(QColor(0, 200, 0, 255));
-  p.drawText(textRect, Qt::AlignLeft, bucketStr);
-  y += 400;
+  QFontMetrics fm(p.font());
+  QRect bucketRect = fm.boundingRect(textRect, Qt::TextWordWrap, bucketStr);
+  p.drawText(bucketRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
+
+  // y는 여기서 멈춰두고, 나머지는 화면 맨 아래쪽에 고정 배치
+  int bottom_y = height() - (3 * textHeight) - 40;
 
   // 2) Accel profile (주황색)
   p.setPen(QColor(255, 140, 0, 255));
-  textRect = QRect(text_x, y, textWidth, textHeight);
+  textRect = QRect(text_x, bottom_y, textWidth, textHeight);
   p.drawText(textRect, Qt::AlignLeft, strAccel);
-  y += 60;
 
   // 3) Distance profile (주황색)
-  textRect = QRect(text_x, y, textWidth, textHeight);
+  bottom_y += 60;
+  textRect = QRect(text_x, bottom_y, textWidth, textHeight);
   p.drawText(textRect, Qt::AlignLeft, strDist);
-  y += 60;
 
   // 4) TR 정보 (주황색)
-  textRect = QRect(text_x, y, textWidth, textHeight);
+  bottom_y += 60;
+  textRect = QRect(text_x, bottom_y, textWidth, textHeight);
   p.drawText(textRect, Qt::AlignLeft, strTR);
 }
+
 
 
 
