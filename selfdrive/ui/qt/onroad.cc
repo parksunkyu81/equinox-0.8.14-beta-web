@@ -1661,7 +1661,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   configFont(p, "Open Sans", 35, "Bold");
   p.setRenderHint(QPainter::TextAntialiasing);
 
-  int textWidth = 900;
+  //int textWidth = 900;
   int lineHeight = 45; // 줄 간격
   int currentY = y;
 
