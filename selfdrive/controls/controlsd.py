@@ -1179,6 +1179,7 @@ class Controls:
         controlsState.accelBias = float(self.sm['dynamicFollowData'].accelBias)
         # accel profile (20250830)
         controlsState.accelProfile = Params().get("AccelControl", encoding="utf8")
+        print("accelProfile ========= : ", Params().get("AccelControl", encoding="utf8"))
 
         #print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
 
