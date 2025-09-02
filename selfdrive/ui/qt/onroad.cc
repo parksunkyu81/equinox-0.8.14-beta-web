@@ -1629,62 +1629,55 @@ void NvgWindow::drawThermal(QPainter &p) {
 }*/
 
 void NvgWindow::drawDebugText(QPainter &p) {
-    const SubMaster &sm = *(uiState()->sm);
+  const SubMaster &sm = *(uiState()->sm);
+  int y = 100;
+  const int text_x = width()/2 + 120;
 
-    int y = 100;
-    const int text_x = width()/2 + 120;
-    const int lineHeight = 50; // 각 줄 높이
+  auto controls_state = sm["controlsState"].getControlsState();
 
-    auto controls_state = sm["controlsState"].getControlsState();
+  // --- bucket points ---
+  const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
+  QString bucketStr = QString("[Bucket Points] %1").arg(bucketPointsStr);
 
-    // --- bucket points ---
-    QString bucketStr;
-    const char* bucketPointsCStr = controls_state.getBucketPoints().cStr();
-    bucketStr = bucketPointsCStr && strlen(bucketPointsCStr) > 0 ?
-                QString::fromUtf8(bucketPointsCStr) : "Bucket points: N/A";
+  // --- accel_profile, distance_profile ---
+  QString accel_profile = QString::fromStdString(controls_state.getAccelProfile());
+  QString distance_profile = QString::fromStdString(controls_state.getDynamicTRMode());
 
-    // --- brake_bias, accel_bias ---
-    float brake_bias = controls_state.getBrakeBias();
-    float accel_bias = controls_state.getAccelBias();
-    QString biasStr1;
-    biasStr1.sprintf("[brake_bias] 0.8(매우 타이트) ~ [%.2f] ~ 2.0(매우 보수적)", brake_bias);
-    QString biasStr2;
-    biasStr2.sprintf("[accel_bias] 0.7(sport 성향) ~ [%.2f] ~ 1.2(eco 성향)", accel_bias);
+  // --- min_tr, tr_safety_scale ---
+  float min_tr = controls_state.getMinTR();
+  float tr_safety_scale = controls_state.getGlobalDfMod();
 
-    // --- accel profile, distance profile, min_tr, tr_safety_scale ---
-    float min_tr = controls_state.getMinTR();
-    float tr_safety_scale = controls_state.getGlobalDfMod();
-    QString accel_profile = QString::fromStdString(controls_state.getAccelProfile());
-    QString distance_profile = QString::fromStdString(controls_state.getDynamicTRMode());
-    QString trStr1 = QString("Accel profile  : %1").arg(accel_profile);
-    QString trStr2 = QString("Distance profile  : %1").arg(distance_profile);
-    QString trStr3;
-    trStr3.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
+  QString strAccel  = QString("Accel profile       : %1").arg(accel_profile);
+  QString strDist   = QString("Distance profile    : %1").arg(distance_profile);
+  QString strTR; strTR.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
 
-    // --- drawText ---
-    configFont(p, "Open Sans", 35, "Bold");
-    p.setRenderHint(QPainter::TextAntialiasing);
+  // --- draw ---
+  configFont(p, "Open Sans", 35, "Bold");
+  p.setRenderHint(QPainter::TextAntialiasing);
 
-    // bucket points → 녹색
-    p.setPen(QColor(0, 255, 0, 255));
-    p.drawText(text_x, y, bucketStr);
-    y += lineHeight;
+  int textWidth = 900;
+  int textHeight = 1200;
+  QRect textRect(text_x, y, textWidth, textHeight);
 
-    // brake_bias → 기존 색상 (연두색)
-    p.setPen(QColor(0, 255, 0, 255));
-    p.drawText(text_x, y, biasStr1);
-    y += lineHeight;
-    p.drawText(text_x, y, biasStr2);
-    y += lineHeight;
+  // 1) Bucket (녹색)
+  p.setPen(QColor(0, 200, 0, 255));  // 초록색
+  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
+  y += 80;
 
-    // accel/distance/minTR → 진한 주황색
-    QColor orangeColor(255, 140, 0); // 진한 주황
-    p.setPen(orangeColor);
-    p.drawText(text_x, y, trStr1);
-    y += lineHeight;
-    p.drawText(text_x, y, trStr2);
-    y += lineHeight;
-    p.drawText(text_x, y, trStr3);
+  // 2) Accel profile (주황색)
+  p.setPen(QColor(255, 140, 0, 255));
+  textRect.moveTop(y);
+  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, strAccel);
+  y += 60;
+
+  // 3) Distance profile (주황색)
+  textRect.moveTop(y);
+  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, strDist);
+  y += 60;
+
+  // 4) TR 정보 (주황색)
+  textRect.moveTop(y);
+  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, strTR);
 }
 
 
