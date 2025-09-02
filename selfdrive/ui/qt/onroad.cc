@@ -1629,60 +1629,62 @@ void NvgWindow::drawThermal(QPainter &p) {
 }*/
 
 void NvgWindow::drawDebugText(QPainter &p) {
-  const SubMaster &sm = *(uiState()->sm);
-  int y = 100;
-  const int text_x = width()/2 + 120;
-  auto controls_state = sm["controlsState"].getControlsState();
+    const SubMaster &sm = *(uiState()->sm);
 
-  // --- bucket points ---
-  const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
-  QString bucketStr(bucketPointsStr);
+    int y = 100;
+    const int text_x = width()/2 + 120;
+    const int lineHeight = 50; // 각 줄 높이
 
-  // --- brake_bias, accel_bias ---
-  float brake_bias = controls_state.getBrakeBias();
-  float accel_bias = controls_state.getAccelBias();
-  QString biasStr1;
-  biasStr1.sprintf("\n[brake_bias] 0.8(매우 타이트) ~ [%.1f] ~ 2.0(매우 보수적)", brake_bias);
-  QString biasStr2;
-  biasStr2.sprintf("\n[accel_bias] 0.7(sport 성향) ~ [%.1f] ~ 1.2(eco 성향)", accel_bias);
+    auto controls_state = sm["controlsState"].getControlsState();
 
-  // --- min_tr, tr_safety_scale, accelProfile, distanceProfile ---
-  float min_tr = controls_state.getMinTR();
-  float tr_safety_scale = controls_state.getGlobalDfMod();
-  QString accel_profile = QString::fromStdString(controls_state.getAccelProfile());
-  QString distance_profile = QString::fromStdString(controls_state.getDynamicTRMode());
+    // --- bucket points ---
+    QString bucketStr;
+    const char* bucketPointsCStr = controls_state.getBucketPoints().cStr();
+    bucketStr = bucketPointsCStr && strlen(bucketPointsCStr) > 0 ?
+                QString::fromUtf8(bucketPointsCStr) : "Bucket points: N/A";
 
-  QString trStr1 = QString("Accel profile  : %1").arg(accel_profile);
-  QString trStr2 = QString("Distance profile  : %1").arg(distance_profile);
-  QString trStr3;
-  trStr3.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
+    // --- brake_bias, accel_bias ---
+    float brake_bias = controls_state.getBrakeBias();
+    float accel_bias = controls_state.getAccelBias();
+    QString biasStr1;
+    biasStr1.sprintf("[brake_bias] 0.8(매우 타이트) ~ [%.2f] ~ 2.0(매우 보수적)", brake_bias);
+    QString biasStr2;
+    biasStr2.sprintf("[accel_bias] 0.7(sport 성향) ~ [%.2f] ~ 1.2(eco 성향)", accel_bias);
 
-  // --- 글꼴 설정 ---
-  configFont(p, "Open Sans", 35, "Bold");
-  p.setRenderHint(QPainter::TextAntialiasing);
+    // --- accel profile, distance profile, min_tr, tr_safety_scale ---
+    float min_tr = controls_state.getMinTR();
+    float tr_safety_scale = controls_state.getGlobalDfMod();
+    QString accel_profile = QString::fromStdString(controls_state.getAccelProfile());
+    QString distance_profile = QString::fromStdString(controls_state.getDynamicTRMode());
+    QString trStr1 = QString("Accel profile  : %1").arg(accel_profile);
+    QString trStr2 = QString("Distance profile  : %1").arg(distance_profile);
+    QString trStr3;
+    trStr3.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
 
-  //int textWidth = 900;
-  int lineHeight = 45; // 줄 간격
-  int currentY = y;
+    // --- drawText ---
+    configFont(p, "Open Sans", 35, "Bold");
+    p.setRenderHint(QPainter::TextAntialiasing);
 
-  // --- 일반 정보 (녹색) ---
-  p.setPen(QColor(0, 255, 0, 255));
-  p.drawText(text_x, currentY, bucketStr);
-  currentY += lineHeight;
+    // bucket points → 녹색
+    p.setPen(QColor(0, 255, 0, 255));
+    p.drawText(text_x, y, bucketStr);
+    y += lineHeight;
 
-  p.drawText(text_x, currentY, biasStr1);
-  currentY += lineHeight;
-  p.drawText(text_x, currentY, biasStr2);
-  currentY += lineHeight;
+    // brake_bias → 기존 색상 (연두색)
+    p.setPen(QColor(0, 255, 0, 255));
+    p.drawText(text_x, y, biasStr1);
+    y += lineHeight;
+    p.drawText(text_x, y, biasStr2);
+    y += lineHeight;
 
-  // --- 진한 주황색 정보 ---
-  QColor darkOrange(255, 140, 0); // 진한 주황
-  p.setPen(darkOrange);
-  p.drawText(text_x, currentY, trStr1);
-  currentY += lineHeight;
-  p.drawText(text_x, currentY, trStr2);
-  currentY += lineHeight;
-  p.drawText(text_x, currentY, trStr3);
+    // accel/distance/minTR → 진한 주황색
+    QColor orangeColor(255, 140, 0); // 진한 주황
+    p.setPen(orangeColor);
+    p.drawText(text_x, y, trStr1);
+    y += lineHeight;
+    p.drawText(text_x, y, trStr2);
+    y += lineHeight;
+    p.drawText(text_x, y, trStr3);
 }
 
 
