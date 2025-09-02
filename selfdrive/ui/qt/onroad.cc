@@ -1666,7 +1666,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   p.drawText(bucketRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
 
   // y는 여기서 멈춰두고, 나머지는 화면 맨 아래쪽에 고정 배치
-  int bottom_y = height() - (5 * textHeight) - 40;
+  int bottom_y = height() - (6 * textHeight) - 40;
 
   // 2) Accel profile (주황색)
   p.setPen(QColor(255, 140, 0, 255));
