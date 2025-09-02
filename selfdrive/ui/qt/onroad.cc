@@ -1662,7 +1662,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   // 1) Bucket (녹색)
   p.setPen(QColor(0, 200, 0, 255));
   p.drawText(textRect, Qt::AlignLeft, bucketStr);
-  y += 70;
+  y += 400;
 
   // 2) Accel profile (주황색)
   p.setPen(QColor(255, 140, 0, 255));
