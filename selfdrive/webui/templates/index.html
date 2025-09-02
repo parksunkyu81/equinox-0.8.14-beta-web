@@ -13,6 +13,13 @@ html, body {
     font-family: Arial, sans-serif;
     font-size: 90%;
     background: #000;
+
+    /* 터치 확대 방지 */
+    touch-action: pan-x pan-y;
+    overscroll-behavior: none;
+    -ms-touch-action: pan-x pan-y;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
 }
 
 .container {
@@ -83,7 +90,7 @@ input[type="range"] {
     border-radius: 6px;
     background: #444;
     outline: none;
-    pointer-events: none; /* 읽기 전용 */
+    pointer-events: none;
 }
 
 input[type="range"]::-webkit-slider-thumb {
@@ -97,7 +104,6 @@ input[type="range"]::-webkit-slider-thumb {
 
 p {
     color: #ccc;
-    font-size: 0.85em;
 }
 
 @media (max-width: 700px) {
@@ -112,6 +118,7 @@ p {
 </style>
 
 <script>
+// 운전자 설정 전송
 function sendUpdate() {
     const accel = document.querySelector('input[name="accelProfile"]:checked').value;
     const distance = document.querySelector('input[name="distanceProfile"]:checked').value;
@@ -135,38 +142,49 @@ function sendUpdate() {
 // 운전자 성향 불러오기
 async function loadDriverStyle() {
     try {
-        // Flask에서 정적 파일로 제공되는 경로
-        const response = await fetch('/static/df_driver_style.json');
+        const response = await fetch('/static/df_driver_style.json?ts=' + Date.now());
         const data = await response.json();
 
-        // 값 표시
         document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
         document.getElementById('accel_val').textContent = data.accel_bias.toFixed(2);
 
-        // 슬라이더 값 설정
         const brakeSlider = document.getElementById('brake_slider');
         const accelSlider = document.getElementById('accel_slider');
         brakeSlider.value = data.brake_bias;
         accelSlider.value = data.accel_bias;
 
-        // 슬라이더 색상
-        brakeSlider.style.background = getSliderColor(data.brake_bias, 0.8, 2.0);
-        accelSlider.style.background = getSliderColor(data.accel_bias, 0.7, 1.2);
+        // 슬라이더 색상 적용 (끝값 빨강→녹색)
+        brakeSlider.style.background = getBrakeSliderColor(data.brake_bias);
+        accelSlider.style.background = getAccelSliderColor(data.accel_bias);
 
     } catch (err) {
         console.error('JSON 불러오기 실패:', err);
     }
 }
 
-// 값에 따른 색상 계산 (빨강→녹색)
-function getSliderColor(value, min, max) {
+// 브레이크 슬라이더 색상 (0.8 빨강 → 2.0 녹색)
+function getBrakeSliderColor(value) {
+    const min = 0.8, max = 2.0;
     const ratio = (value - min) / (max - min);
     const red = Math.round(255 * (1 - ratio));
     const green = Math.round(255 * ratio);
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
 
-window.onload = loadDriverStyle;
+// 가속 슬라이더 색상 (0.7 빨강 → 1.2 녹색)
+function getAccelSliderColor(value) {
+    const min = 0.7, max = 1.2;
+    const ratio = (value - min) / (max - min);
+    const red = Math.round(255 * (1 - ratio));
+    const green = Math.round(255 * ratio);
+    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
+}
+
+// 페이지 로딩 시 1회 실행 + 10초마다 자동 갱신
+window.onload = function() {
+    loadDriverStyle();
+    setInterval(loadDriverStyle, 10000);
+};
 </script>
 </head>
 <body>
@@ -220,19 +238,19 @@ window.onload = loadDriverStyle;
     <div class="card">
         <h2>운전자 성향</h2>
         <div>
-            <label style="color: peru; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
+            <label style="color: #ff0000; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
             <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
-            <p style="font-size: 16px; display: flex; justify-content: space-between;">
-              <span>0.8: 매우 타이트</span>
-              <span>2.0: 매우 보수적</span>
+            <p style="font-size: 18px; display: flex; justify-content: space-between;">
+                <span style="color: red;">0.8: 매우 타이트</span>
+                <span style="color: green;">2.0: 매우 보수적</span>
             </p>
         </div>
         <div>
-            <label style="color: peru; font-size: 18px;">가속 민감도: <span id="accel_val">0</span></label>
+            <label style="color: #ff0000; font-size: 18px;">가속 민감도: <span id="accel_val">0</span></label>
             <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
-            <p style="font-size: 16px; display: flex; justify-content: space-between;">
-              <span>0.7: 매우 공격적</span>
-              <span>1.2: 매우 여유</span>
+            <p style="font-size: 18px; display: flex; justify-content: space-between;">
+                <span style="color: red;">0.7: 매우 공격적</span>
+                <span style="color: green;">1.2: 매우 여유</span>
             </p>
         </div>
     </div>
