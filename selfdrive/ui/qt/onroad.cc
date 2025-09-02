@@ -1669,7 +1669,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   trStr1.sprintf("\nmin_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
 
   // --- 최종 문자열 합치기 ---
-  QString finalStr = bucketStr + trStr1 + trStr2 +trStr3;
+  QString finalStr = bucketStr + trStr1 + trStr3;
 
   // --- drawText ---
   configFont(p, "Open Sans", 35, "Bold");
