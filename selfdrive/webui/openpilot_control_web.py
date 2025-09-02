@@ -5,7 +5,7 @@ from common.realtime import sec_since_boot
 
 app = Flask(__name__, static_folder='static', template_folder='templates')
 
-ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC"]
+ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
 DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
 MIN_TR_OPTIONS = [str(round(0.6 + i*0.1, 1)) for i in range(22)]  # 0.6~2.7
 GLOBAL_DF_OPTIONS = [str(round(1.0 + i*0.1, 1)) for i in range(16)]  # 1.0~2.5

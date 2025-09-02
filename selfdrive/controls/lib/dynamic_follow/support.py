@@ -53,7 +53,7 @@ class accelControl:
   normal = 1
   sport = 2
   traffic = 3
-  auto = 5
+  auto = 4
 
   to_profile = {0: 'eco', 1: 'normal', 2: 'sport', 3: "traffic", 4: "auto"}
   to_idx = {
