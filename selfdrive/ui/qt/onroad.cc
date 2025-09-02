@@ -1656,29 +1656,30 @@ void NvgWindow::drawDebugText(QPainter &p) {
   p.setRenderHint(QPainter::TextAntialiasing);
 
   int textWidth = 900;
-  int textHeight = 1200;
+  int textHeight = 60;   // 한 줄 높이
   QRect textRect(text_x, y, textWidth, textHeight);
 
   // 1) Bucket (녹색)
-  p.setPen(QColor(0, 200, 0, 255));  // 초록색
-  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, bucketStr);
-  y += 80;
+  p.setPen(QColor(0, 200, 0, 255));
+  p.drawText(textRect, Qt::AlignLeft, bucketStr);
+  y += 70;
 
   // 2) Accel profile (주황색)
   p.setPen(QColor(255, 140, 0, 255));
-  textRect.moveTop(y);
-  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, strAccel);
+  textRect = QRect(text_x, y, textWidth, textHeight);
+  p.drawText(textRect, Qt::AlignLeft, strAccel);
   y += 60;
 
   // 3) Distance profile (주황색)
-  textRect.moveTop(y);
-  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, strDist);
+  textRect = QRect(text_x, y, textWidth, textHeight);
+  p.drawText(textRect, Qt::AlignLeft, strDist);
   y += 60;
 
   // 4) TR 정보 (주황색)
-  textRect.moveTop(y);
-  p.drawText(textRect, Qt::AlignLeft | Qt::TextWordWrap, strTR);
+  textRect = QRect(text_x, y, textWidth, textHeight);
+  p.drawText(textRect, Qt::AlignLeft, strTR);
 }
+
 
 
 
