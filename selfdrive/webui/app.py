@@ -110,8 +110,10 @@ def get_vehicle_status():
             "speed": loc.speed
         })
         return {"lat": loc.latitude, "lon": loc.longitude, "speed": loc.speed}
-    #else:
-    #    return {"lat": 37.56656541, "lon": 126.98452047, "speed": 0}
+    else:
+        # GPS 데이터 없으면 None 반환
+        print("GPS 데이터 없음")
+        return None
 
 # -----------------------
 # Flask 라우트
@@ -147,6 +149,9 @@ def update():
 @app.route("/status")
 def status():
     vehicle_status = get_vehicle_status()
+    if vehicle_status is None:
+        return jsonify({"error": "GPS 데이터 없음"}), 503
+
     tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
     mode, desc = determine_auto_mode(tmap_data, vehicle_status)
     return jsonify({"mode": MODES.get(mode,"알수없음"),
@@ -156,6 +161,9 @@ def status():
 @app.route("/tmap_sample")
 def tmap_sample():
     vehicle_status = get_vehicle_status()
+    if vehicle_status is None:
+        return jsonify({"error": "GPS 데이터 없음"}), 503
+
     tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
     return jsonify(tmap_data)
 
