@@ -62,7 +62,7 @@ function sendUpdate() {
     }).then(r=>r.json()).then(d=>console.log(d)).catch(e=>console.error(e));
 }
 
-// 운전자 성향 불러오기
+// 운전자 성향 불러오기 (예시, df_driver_style.json 필요)
 async function loadDriverStyle() {
     try {
         const resp = await fetch('/static/df_driver_style.json?ts=' + Date.now());
@@ -86,12 +86,15 @@ function getSliderColor(value,min,max){
     return `linear-gradient(to right,rgb(${r},${g},0) 0%, rgb(${r},${g},0) 100%)`;
 }
 
-// 자동 모드 + Tmap 상태 불러오기
+// 자동 모드 + Tmap 상태 + 속도 불러오기
 async function loadAutoStatus(){
     try {
         const statusResp = await fetch('/status');
         const status = await statusResp.json();
         document.getElementById('auto_mode').textContent = status.mode + " (" + status.description + ")";
+        document.getElementById('vehicle_speed').textContent = status.vehicle_status.speed.toFixed(1) + " km/h";
+        document.getElementById('vehicle_lat').textContent = status.vehicle_status.lat.toFixed(6);
+        document.getElementById('vehicle_lon').textContent = status.vehicle_status.lon.toFixed(6);
 
         const tmapResp = await fetch('/tmap_sample');
         const tmapData = await tmapResp.json();
@@ -167,6 +170,8 @@ window.onload=function(){
     <div class="card">
         <h2>자동 모드</h2>
         <p id="auto_mode">로딩중...</p>
+        <p>실시간 차량 속도: <span id="vehicle_speed">0</span></p>
+        <p>위도: <span id="vehicle_lat">0</span>, 경도: <span id="vehicle_lon">0</span></p>
     </div>
 
     <!-- Tmap 데이터 샘플 -->

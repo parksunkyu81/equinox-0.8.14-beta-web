@@ -5,6 +5,8 @@ from common.realtime import sec_since_boot
 import requests
 import os
 
+from road_speed_llimiter import RoadLimitSpeedServer  # 기존 GPS 서버 소스 import
+
 app = Flask(__name__, template_folder='templates', static_folder='static')
 
 # -----------------------
@@ -69,10 +71,6 @@ MODES = {
 }
 
 # -----------------------
-# 차량 상태 (예시)
-vehicle_status = {"speed": 60, "location": {"lat": 37.56656541, "lon": 126.98452047}}
-
-# -----------------------
 # 차량 설정 옵션
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
 DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
@@ -92,6 +90,21 @@ def publish_controlsState():
     cs.startMonoTime = int(sec_since_boot() * 1e9)
     pm.send('controlsState', msg)
     print("Published controlsState:", cs)
+
+# -----------------------
+# RoadLimitSpeedServer 초기화 (GPS 수집)
+road_server = RoadLimitSpeedServer()
+
+# -----------------------
+# 실시간 GPS 데이터
+def get_vehicle_status():
+    gps_sm = road_server.gps_sm
+    gps_sm.update(0)
+    if gps_sm.updated['gpsLocationExternal']:
+        loc = gps_sm['gpsLocationExternal']
+        return {"lat": loc.latitude, "lon": loc.longitude, "speed": loc.speed}
+    else:
+        return {"lat": 37.56656541, "lon": 126.98452047, "speed": 0}
 
 # -----------------------
 # Flask 라우트
@@ -126,23 +139,20 @@ def update():
 
 @app.route("/status")
 def status():
-    lat, lon = vehicle_status["location"]["lat"], vehicle_status["location"]["lon"]
-    tmap_data = fetch_tmap_traffic(lat, lon)
+    vehicle_status = get_vehicle_status()
+    tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
     mode, desc = determine_auto_mode(tmap_data, vehicle_status)
-    return jsonify({"mode": MODES.get(mode,"알수없음"), "description": desc, "speed": vehicle_status["speed"]})
+    return jsonify({"mode": MODES.get(mode,"알수없음"),
+                    "description": desc,
+                    "vehicle_status": vehicle_status})
 
 @app.route("/tmap_sample")
 def tmap_sample():
-    lat, lon = vehicle_status["location"]["lat"], vehicle_status["location"]["lon"]
-    tmap_data = fetch_tmap_traffic(lat, lon)
+    vehicle_status = get_vehicle_status()
+    tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
     return jsonify(tmap_data)
 
-@app.route("/update_speed", methods=["POST"])
-def update_speed():
-    data = request.json
-    vehicle_status["speed"] = data.get("speed", vehicle_status["speed"])
-    return jsonify({"status":"ok"})
-
+# -----------------------
 def main():
     app.run(host="0.0.0.0", port=8080, debug=True, threaded=True)
 
