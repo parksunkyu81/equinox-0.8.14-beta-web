@@ -5,7 +5,9 @@ from common.realtime import sec_since_boot
 import requests
 import os
 
-from road_speed_llimiter import RoadLimitSpeedServer  # 기존 GPS 서버 소스 import
+import sys
+sys.path.append("/data/openpilot/selfdrive")  # road_speed_limiter.py가 있는 폴더
+from road_speed_limiter import RoadLimitSpeedServer
 
 app = Flask(__name__, template_folder='templates', static_folder='static')
 
