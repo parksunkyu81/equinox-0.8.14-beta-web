@@ -102,9 +102,14 @@ def get_vehicle_status():
     gps_sm.update(0)
     if gps_sm.updated['gpsLocationExternal']:
         loc = gps_sm['gpsLocationExternal']
+        print({
+            "lat": loc.latitude,
+            "lon": loc.longitude,
+            "speed": loc.speed
+        })
         return {"lat": loc.latitude, "lon": loc.longitude, "speed": loc.speed}
-    else:
-        return {"lat": 37.56656541, "lon": 126.98452047, "speed": 0}
+    #else:
+    #    return {"lat": 37.56656541, "lon": 126.98452047, "speed": 0}
 
 # -----------------------
 # Flask 라우트
