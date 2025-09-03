@@ -76,6 +76,18 @@ class RoadLimitSpeedServer:
         if self.gps_sm.updated['gpsLocationExternal']:
           location = self.gps_sm['gpsLocationExternal']
 
+          print("GPS 위치 데이터:")
+          print(f"  위도(latitude): {location.latitude}")
+          print(f"  경도(longitude): {location.longitude}")
+          print(f"  고도(altitude): {location.altitude}")
+          print(f"  속도(speed): {location.speed}")
+          print(f"  방향(bearingDeg): {location.bearingDeg}")
+          print(f"  정확도(accuracy): {location.accuracy}")
+          print(f"  수직 정확도(verticalAccuracy): {location.verticalAccuracy}")
+          print(f"  방향 정확도(bearingAccuracyDeg): {location.bearingAccuracyDeg}")
+          print(f"  속도 정확도(speedAccuracy): {location.speedAccuracy}")
+          print(f"  타임스탬프(timestamp): {location.timestamp}")
+
           if location.accuracy < 10.:
             json_location = json.dumps({"location": [
               location.latitude,
