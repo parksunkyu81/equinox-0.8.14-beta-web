@@ -14,6 +14,7 @@ h2 {color:#32CD32;}
 .radio-group label {color:#fff; font-weight:bold;}
 input[type="range"] {width:100%; height:12px; border-radius:6px; -webkit-appearance:none; background:#444; outline:none; transition: background 0.5s;}
 input[type="range"]::-webkit-slider-thumb {-webkit-appearance:none; width:18px; height:18px; border-radius:50%; background:#fff;}
+input[type="range"]:disabled::-webkit-slider-thumb {background:#888;}
 .slider-label {font-size:14px; display:flex; justify-content:space-between; margin-bottom:4px;}
 button {padding:8px 16px; margin-right:10px; border:none; border-radius:6px; font-weight:bold; cursor:pointer; transition: background 0.3s;}
 button.inactive {background:#555; color:#ccc; cursor:default;}
@@ -29,7 +30,6 @@ function setAutoMode() {
     document.getElementById('btn_auto').classList.add('inactive');
     document.getElementById('btn_manual').classList.remove('inactive');
     toggleUIReadonly(true);
-    updateDriverStyle();
 }
 function setManualMode() {
     controlMode='manual';
@@ -38,17 +38,15 @@ function setManualMode() {
     toggleUIReadonly(false);
 }
 
-// UI 읽기 전용 설정
+// UI 읽기 전용 설정 (운전자 성향 슬라이더는 항상 readonly)
 function toggleUIReadonly(readonly){
     document.querySelectorAll('input[name="accelProfile"]').forEach(i=>i.disabled=readonly);
     document.querySelectorAll('input[name="distanceProfile"]').forEach(i=>i.disabled=readonly);
     document.getElementById('minTRSelect').disabled=readonly;
     document.getElementById('globalDfSelect').disabled=readonly;
-    document.getElementById('brake_slider').disabled=readonly;
-    document.getElementById('accel_slider').disabled=readonly;
 }
 
-// 운전자 성향 + 최적값 업데이트
+// 운전자 성향 + 최적값 업데이트 (읽기 전용 표시)
 async function updateDriverStyle(){
     try{
         const resp = await fetch('/static/df_driver_style.json?ts=' + Date.now());
@@ -62,6 +60,7 @@ async function updateDriverStyle(){
         const brakeSlider = document.getElementById('brake_slider');
         const accelSlider = document.getElementById('accel_slider');
 
+        // 항상 업데이트 (읽기 전용)
         brakeSlider.value = brakeAct;
         accelSlider.value = accelAct;
 
@@ -71,13 +70,13 @@ async function updateDriverStyle(){
         document.getElementById('brake_label').textContent = `자동: ${brakeOpt.toFixed(2)}, 실제: ${brakeAct.toFixed(2)}`;
         document.getElementById('accel_label').textContent = `자동: ${accelOpt.toFixed(2)}, 실제: ${accelAct.toFixed(2)}`;
 
+        // 자동 모드일 때만 최적값 반영
         if(controlMode==='auto'){
             if(data.accelProfile_opt) document.querySelector(`input[name="accelProfile"][value="${data.accelProfile_opt}"]`)?.click();
             if(data.distanceProfile_opt) document.querySelector(`input[name="distanceProfile"][value="${data.distanceProfile_opt}"]`)?.click();
             if(data.minTR_opt) document.getElementById('minTRSelect').value = data.minTR_opt;
             if(data.globalDfMod_opt) document.getElementById('globalDfSelect').value = data.globalDfMod_opt;
         }
-
     } catch(e){ console.error(e);}
 }
 
@@ -101,22 +100,20 @@ async function updateVehicleStatus(){
         const info = tmapData.trafficInfo && tmapData.trafficInfo[0] ? tmapData.trafficInfo[0] : {};
         document.getElementById('traffic_time').textContent = info.time ?? "-";
         document.getElementById('traffic_distance').textContent = info.distance ?? "-";
-
     } catch(e){ console.error(e);}
 }
 
 window.onload=function(){
     updateDriverStyle();
     updateVehicleStatus();
-    setInterval(()=>{if(controlMode==='auto') updateDriverStyle();},5000);
+    // 운전자 성향은 자동/수동 상관없이 항상 업데이트
+    setInterval(updateDriverStyle,5000);
     setInterval(updateVehicleStatus,5000);
 }
 </script>
 </head>
 <body>
 <div class="container">
-<h1>OpenPilot Control Web</h1>
-
 <!-- 자동/수동 버튼 -->
 <div class="card">
 <button id="btn_auto" onclick="setAutoMode()">자동 모드</button>
@@ -171,9 +168,9 @@ window.onload=function(){
 <div class="card">
 <h2>운전자 성향</h2>
 <div class="slider-label" id="brake_label">자동: -, 실제: -</div>
-<input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider">
+<input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
 <div class="slider-label" id="accel_label">자동: -, 실제: -</div>
-<input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider">
+<input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
 </div>
 
 <!-- 자동 모드 상태 -->
