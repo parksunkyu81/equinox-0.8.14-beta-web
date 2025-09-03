@@ -117,38 +117,57 @@ window.onload=function(){
 <div class="container">
 <h1>OpenPilot Control Web</h1>
 
+<!-- 자동/수동 버튼 -->
 <div class="card">
 <button id="btn_auto" onclick="setAutoMode()">자동 모드</button>
 <button id="btn_manual" class="inactive" onclick="setManualMode()">수동 모드</button>
 </div>
 
+<!-- 콤마페달 모드 -->
 <div class="card">
 <h2>콤마페달 모드</h2>
 <div class="radio-group">
 {% for val in accel_options %}
-<label><input type="radio" name="accelProfile" value="{{val}}" {% if config.accelProfile==val %}>{{val}}</label>
+<label>
+  <input type="radio" name="accelProfile" value="{{val}}" {% if config.accelProfile==val %}checked{% endif %}>
+  {{val}}
+</label>
 {% endfor %}
 </div>
 </div>
 
+<!-- 앞차 간격 레벨 -->
 <div class="card">
 <h2>앞차 간격 레벨</h2>
 <div class="radio-group">
 {% for val in dist_options %}
-<label><input type="radio" name="distanceProfile" value="{{val}}" {% if config.distanceProfile==val %}>{{val}}</label>
+<label>
+  <input type="radio" name="distanceProfile" value="{{val}}" {% if config.distanceProfile==val %}checked{% endif %}>
+  {{val}}
+</label>
 {% endfor %}
 </div>
 </div>
 
+<!-- 최소 안전거리 / 안전거리 배율 -->
 <div class="card">
 <h2>최소 안전거리
-<select id="minTRSelect">{% for val in minTR_options %}<option value="{{val}}" {% if config.minTR==val %}>{{val}}</option>{% endfor %}</select>
+<select id="minTRSelect">
+{% for val in minTR_options %}
+<option value="{{val}}" {% if config.minTR==val %}selected{% endif %}>{{val}}</option>
+{% endfor %}
+</select>
 </h2>
 <h2>안전거리 배율
-<select id="globalDfSelect">{% for val in globalDfMod_options %}<option value="{{val}}" {% if config.globalDfMod==val %}>{{val}}</option>{% endfor %}</select>
+<select id="globalDfSelect">
+{% for val in globalDfMod_options %}
+<option value="{{val}}" {% if config.globalDfMod==val %}selected{% endif %}>{{val}}</option>
+{% endfor %}
+</select>
 </h2>
 </div>
 
+<!-- 운전자 성향 -->
 <div class="card">
 <h2>운전자 성향</h2>
 <div class="slider-label" id="brake_label">자동: -, 실제: -</div>
@@ -157,6 +176,7 @@ window.onload=function(){
 <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider">
 </div>
 
+<!-- 자동 모드 상태 -->
 <div class="card">
 <h2>자동 모드 상태</h2>
 <p id="auto_mode">-</p>
@@ -167,6 +187,7 @@ window.onload=function(){
 <p>구간 거리: <span id="traffic_distance">-</span>m</p>
 </div>
 
+<!-- Tmap 데이터 샘플 -->
 <div class="card">
 <h2>Tmap 데이터 샘플</h2>
 <pre id="tmap_data">로딩중...</pre>
