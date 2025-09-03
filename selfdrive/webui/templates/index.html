@@ -6,32 +6,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <style>
 html, body {
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
-    font-family: Arial, sans-serif;
-    font-size: 90%;
-    background: #000;
-    touch-action: pan-x pan-y;
-    overscroll-behavior: none;
-    -ms-touch-action: pan-x pan-y;
-    -webkit-user-select: none;
-    -webkit-touch-callout: none;
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    font-family: Arial, sans-serif; font-size: 90%;
+    background: #000; touch-action: pan-x pan-y;
+    overscroll-behavior: none; -ms-touch-action: pan-x pan-y;
+    -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .container {
-    width: 100%;
-    min-height: 100%;
-    padding: 20px;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    gap: 20px;
+    width: 100%; min-height: 100%; padding: 20px; box-sizing: border-box;
+    display: flex; flex-direction: column; gap: 20px;
 }
 h1 { text-align:center; margin-bottom:20px; color:#32CD32; }
 .card {
-    background: #333;
-    border-radius: 12px;
+    background: #333; border-radius: 12px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.6);
     padding: 10px 15px;
 }
@@ -62,7 +49,7 @@ function sendUpdate() {
     }).then(r=>r.json()).then(d=>console.log(d)).catch(e=>console.error(e));
 }
 
-// 운전자 성향 불러오기 (예시, df_driver_style.json 필요)
+// 운전자 성향 불러오기
 async function loadDriverStyle() {
     try {
         const resp = await fetch('/static/df_driver_style.json?ts=' + Date.now());
@@ -86,38 +73,47 @@ function getSliderColor(value,min,max){
     return `linear-gradient(to right,rgb(${r},${g},0) 0%, rgb(${r},${g},0) 100%)`;
 }
 
-// 자동 모드 + Tmap 상태 + 속도 불러오기
+// 카드 색상 예시 (혼잡도 기반)
+function updateAutoModeCardColor(congestion,speed){
+    const card = document.querySelector('#auto_mode').parentNode;
+    if(congestion<=1) card.style.background = '#2E8B57'; // 원활
+    else if(congestion==2) card.style.background = '#FFD700'; // 서행
+    else if(congestion>=3) card.style.background = '#B22222'; // 지체/정체
+}
+
+// 자동 모드 + Tmap 상태 + 속도 + 방향 + 통행시간/거리 불러오기
 async function loadAutoStatus() {
     try {
         const statusResp = await fetch('/status');
-
-        if (!statusResp.ok) {
-            // 서버에서 오류 반환 시 처리
-            const errorData = await statusResp.json();
-            document.getElementById('auto_mode').textContent = "알수없음";
-            document.getElementById('vehicle_speed').textContent = "-";
-            document.getElementById('vehicle_lat').textContent = "-";
-            document.getElementById('vehicle_lon').textContent = "-";
-            document.getElementById('tmap_data').textContent = JSON.stringify(errorData, null, 2);
-            return;
+        let statusData = {mode:"알수없음", description:"", vehicle_status:{speed:0,lat:0,lon:0,bearingDeg:0}};
+        if(statusResp.ok){
+            statusData = await statusResp.json();
         }
 
-        const status = await statusResp.json();
-        document.getElementById('auto_mode').textContent = status.mode + " (" + status.description + ")";
-        document.getElementById('vehicle_speed').textContent = status.vehicle_status.speed.toFixed(1) + " km/h";
-        document.getElementById('vehicle_lat').textContent = status.vehicle_status.lat.toFixed(6);
-        document.getElementById('vehicle_lon').textContent = status.vehicle_status.lon.toFixed(6);
+        document.getElementById('auto_mode').textContent = statusData.mode + " (" + statusData.description + ")";
+        document.getElementById('vehicle_speed').textContent = statusData.vehicle_status.speed.toFixed(1) + " km/h";
+        document.getElementById('vehicle_lat').textContent = statusData.vehicle_status.lat.toFixed(6);
+        document.getElementById('vehicle_lon').textContent = statusData.vehicle_status.lon.toFixed(6);
+        document.getElementById('vehicle_bearing').textContent = statusData.vehicle_status.bearingDeg?.toFixed(1) ?? "-";
 
         const tmapResp = await fetch('/tmap_sample');
         const tmapData = await tmapResp.json();
         document.getElementById('tmap_data').textContent = JSON.stringify(tmapData, null, 2);
+
+        const info = tmapData.trafficInfo && tmapData.trafficInfo[0] ? tmapData.trafficInfo[0] : {};
+        updateAutoModeCardColor(info.congestion ?? 0, info.speed ?? 0);
+        document.getElementById('traffic_time').textContent = info.time ?? "-";
+        document.getElementById('traffic_distance').textContent = info.distance ?? "-";
+
     } catch(e) {
         console.error(e);
-        // JS 예외 발생 시에도 화면에 알림
         document.getElementById('auto_mode').textContent = "오류 발생";
         document.getElementById('vehicle_speed').textContent = "-";
         document.getElementById('vehicle_lat').textContent = "-";
         document.getElementById('vehicle_lon').textContent = "-";
+        document.getElementById('vehicle_bearing').textContent = "-";
+        document.getElementById('traffic_time').textContent = "-";
+        document.getElementById('traffic_distance').textContent = "-";
         document.getElementById('tmap_data').textContent = e.toString();
     }
 }
@@ -192,6 +188,9 @@ window.onload=function(){
         <p id="auto_mode">로딩중...</p>
         <p>실시간 차량 속도: <span id="vehicle_speed">0</span></p>
         <p>위도: <span id="vehicle_lat">0</span>, 경도: <span id="vehicle_lon">0</span></p>
+        <p>방향: <span id="vehicle_bearing">-</span>°</p>
+        <p>통행 시간: <span id="traffic_time">-</span>초</p>
+        <p>구간 거리: <span id="traffic_distance">-</span>m</p>
     </div>
 
     <!-- Tmap 데이터 샘플 -->

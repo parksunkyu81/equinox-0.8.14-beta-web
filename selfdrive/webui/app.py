@@ -4,16 +4,17 @@ import cereal.messaging as messaging
 from common.realtime import sec_since_boot
 import requests
 import os
-
 import sys
-sys.path.append("/data/openpilot/selfdrive")  # road_speed_limiter.py가 있는 폴더
+
+sys.path.append("/data/openpilot/selfdrive")
 from road_speed_limiter import RoadLimitSpeedServer
 
 app = Flask(__name__, template_folder='templates', static_folder='static')
 
 # -----------------------
-# Tmap API
+# Tmap API 설정
 TMAP_APP_KEY = os.getenv("TMAP_APP_KEY", "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM")
+
 
 def fetch_tmap_traffic(lat, lon, traffic_type="AUTO", radius=1, zoom_level=10):
     url = "https://apis.openapi.sk.com/tmap/traffic"
@@ -32,6 +33,7 @@ def fetch_tmap_traffic(lat, lon, traffic_type="AUTO", radius=1, zoom_level=10):
         return resp.json()
     except Exception as e:
         return {"error": str(e)}
+
 
 # -----------------------
 # 자동 모드 결정
@@ -63,6 +65,7 @@ def determine_auto_mode(tmap_data, vehicle_status):
 
     return mode, desc
 
+
 MODES = {
     1: "도심 공격적",
     2: "도심 보수적",
@@ -73,14 +76,9 @@ MODES = {
 }
 
 # -----------------------
-# 차량 설정 옵션
-ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
-DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
-MIN_TR_OPTIONS = [str(round(0.6 + i*0.1,1)) for i in range(22)]
-GLOBAL_DF_OPTIONS = [str(round(1.0 + i*0.1,1)) for i in range(16)]
-
 params = Params()
 pm = messaging.PubMaster(['controlsState'])
+
 
 def publish_controlsState():
     msg = messaging.new_message('controlsState')
@@ -93,30 +91,26 @@ def publish_controlsState():
     pm.send('controlsState', msg)
     print("Published controlsState:", cs)
 
-# -----------------------
-# RoadLimitSpeedServer 초기화 (GPS 수집)
-road_server = RoadLimitSpeedServer()
 
 # -----------------------
-# 실시간 GPS 데이터
+road_server = RoadLimitSpeedServer()
+
+
 def get_vehicle_status():
     gps_sm = road_server.gps_sm
     gps_sm.update(0)
     if gps_sm.updated['gpsLocationExternal']:
         loc = gps_sm['gpsLocationExternal']
-        print({
+        return {
             "lat": loc.latitude,
             "lon": loc.longitude,
-            "speed": loc.speed
-        })
-        return {"lat": loc.latitude, "lon": loc.longitude, "speed": loc.speed}
-    else:
-        # GPS 데이터 없으면 None 반환
-        print("GPS 데이터 없음")
-        return None
+            "speed": loc.speed,
+            "bearingDeg": loc.bearingDeg  # 방향 포함
+        }
+    return None
+
 
 # -----------------------
-# Flask 라우트
 @app.route("/")
 def index():
     config = {
@@ -127,62 +121,66 @@ def index():
     }
     return render_template("index.html",
                            config=config,
-                           accel_options=ACCEL_OPTIONS,
-                           dist_options=DIST_OPTIONS,
-                           minTR_options=MIN_TR_OPTIONS,
-                           globalDfMod_options=GLOBAL_DF_OPTIONS)
+                           accel_options=["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"],
+                           dist_options=["LONG", "MEDIUM", "SHORT", "AUTO"],
+                           minTR_options=[str(round(0.6 + i * 0.1, 1)) for i in range(22)],
+                           globalDfMod_options=[str(round(1.0 + i * 0.1, 1)) for i in range(16)]
+                           )
+
 
 @app.route("/update", methods=["POST"])
 def update():
     data = request.json
-    if "accelProfile" in data and data["accelProfile"] in ACCEL_OPTIONS:
-        params.put("AccelControl", data["accelProfile"])
-    if "distanceProfile" in data and data["distanceProfile"] in DIST_OPTIONS:
-        params.put("DynamicTRGap", data["distanceProfile"])
-    if "minTR" in data and data["minTR"] in MIN_TR_OPTIONS:
-        params.put("minTR", data["minTR"])
-    if "globalDfMod" in data and data["globalDfMod"] in GLOBAL_DF_OPTIONS:
-        params.put("globalDfMod", data["globalDfMod"])
+    if "accelProfile" in data: params.put("AccelControl", data["accelProfile"])
+    if "distanceProfile" in data: params.put("DynamicTRGap", data["distanceProfile"])
+    if "minTR" in data: params.put("minTR", data["minTR"])
+    if "globalDfMod" in data: params.put("globalDfMod", data["globalDfMod"])
     publish_controlsState()
-    return jsonify({"status":"ok"})
+    return jsonify({"status": "ok"})
+
 
 @app.route("/status")
 def status():
     vehicle_status = get_vehicle_status()
     if vehicle_status is None:
-        # GPS 데이터 없을 때 에러 반환
         return jsonify({"error": "GPS 데이터 없음"}), 503
 
     tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
 
-    # Tmap 데이터에 오류가 있으면 별도 처리
     if "error" in tmap_data:
-        tmap_error = tmap_data.get("error", "Tmap 데이터 오류")
         return jsonify({
             "mode": "알수없음",
-            "description": f"Tmap 오류: {tmap_error}",
+            "description": f"Tmap 오류: {tmap_data.get('error')}",
             "vehicle_status": vehicle_status
         }), 503
 
     mode, desc = determine_auto_mode(tmap_data, vehicle_status)
+
+    # 통행 시간(time) / 구간 거리(distance) 포함
+    traffic_info = tmap_data.get("trafficInfo", [{}])
+    info = traffic_info[0] if traffic_info else {}
+    vehicle_status["time"] = info.get("time")
+    vehicle_status["distance"] = info.get("distance")
+
     return jsonify({
         "mode": MODES.get(mode, "알수없음"),
         "description": desc,
         "vehicle_status": vehicle_status
     })
 
+
 @app.route("/tmap_sample")
 def tmap_sample():
     vehicle_status = get_vehicle_status()
-    if vehicle_status is None:
-        return jsonify({"error": "GPS 데이터 없음"}), 503
-
+    if vehicle_status is None: return jsonify({"error": "GPS 데이터 없음"}), 503
     tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
     return jsonify(tmap_data)
+
 
 # -----------------------
 def main():
     app.run(host="0.0.0.0", port=8080, debug=True, threaded=True)
+
 
 if __name__ == "__main__":
     main()
