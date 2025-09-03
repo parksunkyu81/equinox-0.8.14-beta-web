@@ -1,26 +1,36 @@
-from flask import Flask, render_template, request, jsonify, send_from_directory
+from flask import Flask, render_template, request, jsonify
 from common.params import Params
 import cereal.messaging as messaging
 from common.realtime import sec_since_boot
 import requests
 import os
 
-app = Flask(__name__, static_folder='static', template_folder='templates')
+app = Flask(__name__, template_folder='templates', static_folder='static')
 
 # -----------------------
 # Tmap API
 TMAP_APP_KEY = os.getenv("TMAP_APP_KEY", "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM")
 
-def fetch_tmap_traffic(lat, lon):
-    url = "https://apis.openapi.sk.com/tmap/traffic?version=1&resCoordType=WGS84GEO"
-    params = {"centerLat": lat, "centerLon": lon, "radius": 500, "appKey": TMAP_APP_KEY}
+def fetch_tmap_traffic(lat, lon, traffic_type="AUTO", radius=1, zoom_level=10):
+    url = "https://apis.openapi.sk.com/tmap/traffic"
+    headers = {"Accept": "application/json", "appKey": TMAP_APP_KEY}
+    params = {
+        "version": "1",
+        "centerLat": lat,
+        "centerLon": lon,
+        "trafficType": traffic_type,
+        "radius": radius,
+        "zoomLevel": zoom_level
+    }
     try:
-        resp = requests.get(url, params=params, timeout=5)
+        resp = requests.get(url, headers=headers, params=params, timeout=5)
         resp.raise_for_status()
         return resp.json()
     except Exception as e:
         return {"error": str(e)}
 
+# -----------------------
+# 자동 모드 결정
 def determine_auto_mode(tmap_data, vehicle_status):
     if "error" in tmap_data or "trafficInfo" not in tmap_data:
         return 1, "데이터 오류: 기본 모드 1"
@@ -59,11 +69,11 @@ MODES = {
 }
 
 # -----------------------
-# 차량 상태 예시
-vehicle_status = {"speed": 60, "location": {"lat": 37.49794, "lon": 127.02758}}
+# 차량 상태 (예시)
+vehicle_status = {"speed": 60, "location": {"lat": 37.56656541, "lon": 126.98452047}}
 
 # -----------------------
-# 옵션 정의
+# 차량 설정 옵션
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
 DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
 MIN_TR_OPTIONS = [str(round(0.6 + i*0.1,1)) for i in range(22)]
@@ -84,6 +94,7 @@ def publish_controlsState():
     print("Published controlsState:", cs)
 
 # -----------------------
+# Flask 라우트
 @app.route("/")
 def index():
     config = {
@@ -115,9 +126,10 @@ def update():
 
 @app.route("/status")
 def status():
-    tmap_data = fetch_tmap_traffic(vehicle_status["location"]["lat"], vehicle_status["location"]["lon"])
+    lat, lon = vehicle_status["location"]["lat"], vehicle_status["location"]["lon"]
+    tmap_data = fetch_tmap_traffic(lat, lon)
     mode, desc = determine_auto_mode(tmap_data, vehicle_status)
-    return jsonify({"mode": MODES.get(mode,"알수없음"), "description": desc})
+    return jsonify({"mode": MODES.get(mode,"알수없음"), "description": desc, "speed": vehicle_status["speed"]})
 
 @app.route("/tmap_sample")
 def tmap_sample():
@@ -125,12 +137,14 @@ def tmap_sample():
     tmap_data = fetch_tmap_traffic(lat, lon)
     return jsonify(tmap_data)
 
-@app.route('/static/<path:filename>')
-def static_files(filename):
-    return send_from_directory('static', filename)
+@app.route("/update_speed", methods=["POST"])
+def update_speed():
+    data = request.json
+    vehicle_status["speed"] = data.get("speed", vehicle_status["speed"])
+    return jsonify({"status":"ok"})
 
 def main():
-    app.run(host="0.0.0.0", port=8080, debug=False, threaded=True)
+    app.run(host="0.0.0.0", port=8080, debug=True, threaded=True)
 
 if __name__ == "__main__":
     main()
