@@ -87,9 +87,21 @@ function getSliderColor(value,min,max){
 }
 
 // 자동 모드 + Tmap 상태 + 속도 불러오기
-async function loadAutoStatus(){
+async function loadAutoStatus() {
     try {
         const statusResp = await fetch('/status');
+
+        if (!statusResp.ok) {
+            // 서버에서 오류 반환 시 처리
+            const errorData = await statusResp.json();
+            document.getElementById('auto_mode').textContent = "알수없음";
+            document.getElementById('vehicle_speed').textContent = "-";
+            document.getElementById('vehicle_lat').textContent = "-";
+            document.getElementById('vehicle_lon').textContent = "-";
+            document.getElementById('tmap_data').textContent = JSON.stringify(errorData, null, 2);
+            return;
+        }
+
         const status = await statusResp.json();
         document.getElementById('auto_mode').textContent = status.mode + " (" + status.description + ")";
         document.getElementById('vehicle_speed').textContent = status.vehicle_status.speed.toFixed(1) + " km/h";
@@ -99,7 +111,15 @@ async function loadAutoStatus(){
         const tmapResp = await fetch('/tmap_sample');
         const tmapData = await tmapResp.json();
         document.getElementById('tmap_data').textContent = JSON.stringify(tmapData, null, 2);
-    } catch(e){ console.error(e);}
+    } catch(e) {
+        console.error(e);
+        // JS 예외 발생 시에도 화면에 알림
+        document.getElementById('auto_mode').textContent = "오류 발생";
+        document.getElementById('vehicle_speed').textContent = "-";
+        document.getElementById('vehicle_lat').textContent = "-";
+        document.getElementById('vehicle_lon').textContent = "-";
+        document.getElementById('tmap_data').textContent = e.toString();
+    }
 }
 
 window.onload=function(){

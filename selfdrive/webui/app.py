@@ -150,13 +150,26 @@ def update():
 def status():
     vehicle_status = get_vehicle_status()
     if vehicle_status is None:
+        # GPS 데이터 없을 때 에러 반환
         return jsonify({"error": "GPS 데이터 없음"}), 503
 
     tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
+
+    # Tmap 데이터에 오류가 있으면 별도 처리
+    if "error" in tmap_data:
+        tmap_error = tmap_data.get("error", "Tmap 데이터 오류")
+        return jsonify({
+            "mode": "알수없음",
+            "description": f"Tmap 오류: {tmap_error}",
+            "vehicle_status": vehicle_status
+        }), 503
+
     mode, desc = determine_auto_mode(tmap_data, vehicle_status)
-    return jsonify({"mode": MODES.get(mode,"알수없음"),
-                    "description": desc,
-                    "vehicle_status": vehicle_status})
+    return jsonify({
+        "mode": MODES.get(mode, "알수없음"),
+        "description": desc,
+        "vehicle_status": vehicle_status
+    })
 
 @app.route("/tmap_sample")
 def tmap_sample():
