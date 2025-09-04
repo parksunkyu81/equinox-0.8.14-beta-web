@@ -1,3 +1,4 @@
+<!-- templates/index.html -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -89,7 +90,6 @@ function updateTrafficButtons(isHighway) {
     });
 }
 
-// ---------------- 자동화 모드 ----------------
 function startAutoMode(type) {
     if(autoInterval) clearInterval(autoInterval);
     autoInterval = setInterval(async ()=>{
@@ -97,11 +97,12 @@ function startAutoMode(type) {
             const res = await fetch('/lead_status');
             if(!res.ok) throw "No lead data";
             const lead = await res.json();
+
             let accel="NORMAL", distance="MEDIUM", minTR=1.2, globalDf=1.0;
-            if(currentRoadType){ // highway
+            if(currentRoadType){
                 if(lead.speed<60 || lead.TR>1.5){ accel="SPORT"; distance="LONG"; minTR=1.5; globalDf=1.2; }
                 else{ accel="SPORT"; distance="LONG"; minTR=1.3; globalDf=1.1; }
-            }else{ // city
+            }else{
                 if(lead.speed<30 || lead.TR>1.2){ accel="ECO"; distance="SHORT"; minTR=1.0; globalDf=1.0; }
                 else{ accel="NORMAL"; distance="MEDIUM"; minTR=1.2; globalDf=1.1; }
             }
@@ -129,7 +130,6 @@ function selectTraffic(button){
     }else startAutoMode(type);
 }
 
-// ---------------- 도로 타입 로드 ----------------
 async function loadRoadType() {
     try{
         const res = await fetch("/road_status");
@@ -139,7 +139,6 @@ async function loadRoadType() {
     }catch(err){ console.error(err); document.getElementById("road_type").textContent="-"; }
 }
 
-// ---------------- 초기 로딩 ----------------
 window.onload = function(){
     loadDriverStyle(); setInterval(loadDriverStyle,10000);
     loadRoadType(); setInterval(loadRoadType,2000);
