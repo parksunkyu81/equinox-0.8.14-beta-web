@@ -227,11 +227,19 @@ function stopAutoMode(){
 }
 
 // ---------------- 교통 버튼 선택 ----------------
-function selectTraffic(button){
+async function selectTraffic(button) {
+    // 버튼 UI 처리
     document.querySelectorAll('#trafficButtons button').forEach(btn => btn.classList.remove('selected'));
-    button.classList.add('selected');const res = await fetch('/static/df_driver
+    button.classList.add('selected');
+
+    // await 사용 가능
+    const res = await fetch('/static/df_driver_style.json?ts=' + Date.now());
+    const data = await res.json();
+    console.log(data); // 필요시 확인
+
     const type = button.getAttribute('data-type');
     const profile = trafficProfiles[type];
+
     if(profile){
         document.querySelector(`input[name="accelProfile"][value="${profile.accel}"]`).checked=true;
         document.querySelector(`input[name="distanceProfile"][value="${profile.distance}"]`).checked=true;
@@ -240,8 +248,11 @@ function selectTraffic(button){
 
         stopAutoMode();
         sendUpdate();
-    }else startAutoMode(type);
+    } else {
+        startAutoMode(type);
+    }
 }
+
 
 // ---------------- 도로 타입 로드 + 버튼 활성화 ----------------
 async function loadRoadType() {
