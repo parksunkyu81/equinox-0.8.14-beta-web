@@ -6,282 +6,183 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <style>
 html, body {
-    margin: 0; padding: 0;
-    width: 100%; height: 100%;
-    font-family: Arial, sans-serif; font-size: 90%;
-    background: #000;
-    touch-action: pan-x pan-y;
-    overscroll-behavior: none;
-    -ms-touch-action: pan-x pan-y;
-    -webkit-user-select: none;
-    -webkit-touch-callout: none;
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    font-family: Arial, sans-serif; font-size: 90%; background: #000;
+    touch-action: pan-x pan-y; overscroll-behavior: none;
 }
-
-.container {
-    width: 100%; min-height: 100%;
-    padding: 20px; box-sizing: border-box;
-    display: flex; flex-direction: column; gap: 20px;
-}
-
-h1 { text-align: center; margin-bottom: 20px; }
-
-.card {
-    background: #333;
-    border-radius: 12px;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.6);
-    padding: 10px 15px;
-}
-
-h2 { margin-top: 0; margin-bottom: 10px; color: #32CD32; }
-
+.container { width: 100%; min-height: 100%; padding: 20px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; }
+h1 { text-align: center; margin-bottom: 20px; color:#fff; }
+.card { background: #333; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.6); padding: 10px 15px; }
+h2 { margin-top:0; margin-bottom:10px; color:#32CD32; }
 .radio-group { display: flex; flex-wrap: wrap; gap: 15px; }
-.radio-group label { display: flex; align-items: center; font-weight: bold; color: #fff; }
-.radio-group input[type="radio"] { margin-right: 10px; transform: scale(1.2); }
-.select-inline { display: flex; align-items: center; gap: 15px; }
-select { padding: 8px 12px; font-size: 1em; border-radius: 6px; border: 1px solid #ccc; background: #444; }
-
-input[type="range"] {
-    width: 100%; margin-top: 5px;
-    -webkit-appearance: none; height: 12px;
-    border-radius: 6px; background: #444; outline: none; pointer-events: none;
-}
-
-input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none; width: 18px; height: 18px;
-    border-radius: 50%; background: #fff; pointer-events: none;
-}
-
-p { color: #ccc; font-size: 16px; }
-
 .radio-group button {
-    padding: 10px 12px;
-    border-radius: 6px; border: none; margin-right: 10px;
-    cursor: pointer; font-weight: bold; background: #666; color: #fff;
-    height: 48px; /* 버튼 높이 20% 증가 */
-    font-size: 1.3em; /* 글자 크기 30% 증가 */
+   padding: 10px 12px; border-radius: 6px; border:none; margin-right:10px;
+   cursor:pointer; font-weight:bold; background:#666; color:#fff;
+   height: 57.6px; /* 20% 증가 */
+   font-size: 1.2em; /* 글자 크기 30% 증가 */
 }
-.radio-group button.selected {
-    background: #FFD700; /* 노란색 */
-    color: #000; /* 글자색 검정으로 가독성 확보 */
-}
-.radio-group button:disabled {
-    opacity: 0.4; cursor: not-allowed;
-}
-
-@media (max-width: 700px) {
-    .radio-group { flex-direction: column; }
-    .select-inline { flex-direction: column; align-items: flex-start; }
-}
+.radio-group button.selected { background:#FFD700; color:#000; }
+.radio-group button:disabled { opacity:0.4; cursor:not-allowed; }
+select { padding:8px 12px; font-size:1em; border-radius:6px; border:1px solid #ccc; background:#444; color:#fff; }
+input[type="range"] { width:100%; margin-top:5px; -webkit-appearance:none; height:12px; border-radius:6px; background:#444; outline:none; pointer-events:none; }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance:none; width:18px; height:18px; border-radius:50%; background:#fff; pointer-events:none; }
+p { color:#ccc; font-size:16px; }
+@media (max-width:700px) { .radio-group { flex-direction: column; } }
 </style>
-<script>
-// ---------------- 운전자 설정 전송 ----------------
-function sendUpdate() {
-    const accel = document.querySelector('input[name="accelProfile"]:checked').value;
-    const distance = document.querySelector('input[name="distanceProfile"]:checked').value;
-    const minTR = document.getElementById("minTRSelect").value;
-    const globalDf = document.getElementById("globalDfSelect").value;
-
-    fetch("/update", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-            accelProfile: accel,
-            distanceProfile: distance,
-            minTR: minTR,
-            globalDfMod: globalDf
-        })
-    }).then(response => response.json())
-      .then(data => console.log("Update response:", data))
-      .catch(err => console.error(err));
-}
-
-// ---------------- 운전자 성향 불러오기 ----------------
-async function loadDriverStyle() {
-    try {
-        const response = await fetch('/static/df_driver_style.json?ts=' + Date.now());
-        const data = await response.json();
-
-        document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
-        document.getElementById('accel_val').textContent = data.accel_bias.toFixed(2);
-
-        const brakeSlider = document.getElementById('brake_slider');
-        const accelSlider = document.getElementById('accel_slider');
-        brakeSlider.value = data.brake_bias;
-        accelSlider.value = data.accel_bias;
-
-        brakeSlider.style.background = getBrakeSliderColor(data.brake_bias);
-        accelSlider.style.background = getAccelSliderColor(data.accel_bias);
-    } catch (err) {
-        console.error('JSON 불러오기 실패:', err);
-    }
-}
-
-// ---------------- 슬라이더 색상 ----------------
-function getBrakeSliderColor(value) {
-    const min = 0.8, max = 2.0;
-    const ratio = (value - min) / (max - min);
-    const red = Math.round(255 * (1 - ratio));
-    const green = Math.round(255 * ratio);
-    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
-}
-function getAccelSliderColor(value) {
-    const min = 0.7, max = 1.2;
-    const ratio = (value - min) / (max - min);
-    const red = Math.round(255 * (1 - ratio));
-    const green = Math.round(255 * ratio);
-    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
-}
-
-// ---------------- 교통 상태 버튼 ----------------
-const trafficProfiles = {
-    city_slow:   { accel: "ECO", distance: "SHORT", minTR: "1.0", globalDfMod: "1.0" },
-    city_fast:   { accel: "NORMAL", distance: "MEDIUM", minTR: "1.2", globalDfMod: "1.1" },
-    highway_slow:{ accel: "SPORT", distance: "LONG", minTR: "1.5", globalDfMod: "1.2" },
-    highway_fast:{ accel: "SPORT", distance: "LONG", minTR: "1.3", globalDfMod: "1.1" }
-};
-let currentRoadType = null;
-
-function updateTrafficButtons(isHighway) {
-    currentRoadType = isHighway;
-    const buttons = document.querySelectorAll('#trafficButtons button');
-    buttons.forEach(btn => {
-        const type = btn.getAttribute('data-type');
-        if ((isHighway && type.includes('highway')) || (!isHighway && type.includes('city'))) {
-            btn.disabled = false;
-        } else {
-            btn.disabled = true;
-            btn.classList.remove('selected');
-        }
-    });
-}
-
-function selectTraffic(button) {
-    const type = button.getAttribute('data-type');
-    document.querySelectorAll('#trafficButtons button').forEach(btn => btn.classList.remove('selected'));
-    button.classList.add('selected');
-
-    const profile = trafficProfiles[type];
-    document.querySelector(`input[name="accelProfile"][value="${profile.accel}"]`).checked = true;
-    document.querySelector(`input[name="distanceProfile"][value="${profile.distance}"]`).checked = true;
-    document.getElementById("minTRSelect").value = profile.minTR;
-    document.getElementById("globalDfSelect").value = profile.globalDfMod;
-
-    sendUpdate();
-}
-
-// ---------------- 도로 타입 로드 ----------------
-async function loadRoadType() {
-    try {
-        const res = await fetch("/road_status");
-        const data = await res.json();
-        const typeText = data.isHighway ? "고속도로" : "일반도로/국도";
-        document.getElementById("road_type").textContent = typeText;
-        updateTrafficButtons(data.isHighway);
-    } catch (err) {
-        console.error("도로 타입 로드 오류:", err);
-        document.getElementById("road_type").textContent = "-";
-    }
-}
-
-// ---------------- 초기 로딩 ----------------
-window.onload = function() {
-    loadDriverStyle();
-    setInterval(loadDriverStyle, 10000);
-
-    loadRoadType();
-    setInterval(loadRoadType, 2000);
-};
-</script>
 </head>
-
 <body>
 <div class="container">
 
-    <!-- Accel Profile -->
+    <!-- 모드 선택 버튼 -->
     <div class="card">
-        <h2>콤마페달 모드</h2>
-        <div class="radio-group">
-            {% for val in accel_options %}
-            <label>
-                <input type="radio" name="accelProfile" value="{{val}}" {% if config.accelProfile == val %}checked{% endif %} onclick="sendUpdate()">
-                {{val}}
-            </label>
-            {% endfor %}
+        <h2>주행 모드</h2>
+        <div class="radio-group" id="modeButtons">
+            <button data-mode="1">막히는 시내</button>
+            <button data-mode="2">안 막히는 시내</button>
+            <button data-mode="3">시내 자동화</button>
+            <button data-mode="4">막히는 고속도로</button>
+            <button data-mode="5">안 막히는 고속도로</button>
+            <button data-mode="6">고속도로 자동화</button>
         </div>
-    </div>
-
-    <!-- Dynamic TR Gap -->
-    <div class="card">
-        <h2>앞차 간격 레벨</h2>
-        <div class="radio-group">
-            {% for val in dist_options %}
-            <label>
-                <input type="radio" name="distanceProfile" value="{{val}}" {% if config.distanceProfile == val %}checked{% endif %} onclick="sendUpdate()">
-                {{val}}
-            </label>
-            {% endfor %}
-        </div>
-    </div>
-
-    <!-- minTR & globalDf -->
-    <div class="card">
-        <h2>최소 안전거리
-            <select id="minTRSelect" onchange="sendUpdate()">
-                {% for val in minTR_options %}
-                <option value="{{val}}" {% if config.minTR == val %}selected{% endif %}>{{val}}</option>
-                {% endfor %}
-            </select>
-        </h2>
-        <h2>안전거리 배율
-            <select id="globalDfSelect" onchange="sendUpdate()">
-                {% for val in globalDfMod_options %}
-                <option value="{{val}}" {% if config.globalDfMod == val %}selected{% endif %}>{{val}}</option>
-                {% endfor %}
-            </select>
-        </h2>
     </div>
 
     <!-- 운전자 성향 -->
     <div class="card">
         <h2>운전자 성향</h2>
         <div>
-            <label style="color: #fff; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
+            <label style="color:#fff; font-size:18px;">브레이크 민감도: <span id="brake_val">0</span></label>
             <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
-            <p style="font-size: 16px; display: flex; justify-content: space-between;">
-                <span style="color: red;">0.8: 매우 타이트</span>
-                <span style="color: green;">2.0: 매우 보수적</span>
-            </p>
         </div>
         <div>
-            <label style="color: #fff; font-size: 18px;">가속 민감도: <span id="accel_val">0</span></label>
+            <label style="color:#fff; font-size:18px;">가속 민감도: <span id="accel_val">0</span></label>
             <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
-            <p style="font-size: 16px; display: flex; justify-content: space-between;">
-                <span style="color: red;">0.7: 매우 공격적</span>
-                <span style="color: green;">1.2: 매우 여유</span>
-            </p>
         </div>
+    </div>
+
+    <!-- 프로파일 설정 -->
+    <div class="card">
+        <h2>프로파일 설정</h2>
+        <h2>최소 안전거리
+            <select id="minTRSelect"></select>
+        </h2>
+        <h2>안전거리 배율
+            <select id="globalDfSelect"></select>
+        </h2>
     </div>
 
     <!-- 도로 타입 표시 -->
     <div class="card">
         <h2>도로 타입</h2>
-        <p style="font-size: 18px; color: #fff;">
-            현재 도로: <span id="road_type">-</span>
-        </p>
+        <p style="font-size:18px; color:#fff;">현재 도로: <span id="road_type">-</span></p>
     </div>
-
-    <!-- 교통 상태 버튼 -->
-    <div class="card">
-        <h2>도로/교통 상태</h2>
-        <div class="radio-group" id="trafficButtons">
-            <button data-type="city_slow" onclick="selectTraffic(this)">막히는 시내</button>
-            <button data-type="city_fast" onclick="selectTraffic(this)">안 막히는 시내</button>
-            <button data-type="highway_slow" onclick="selectTraffic(this)">막히는 고속도로</button>
-            <button data-type="highway_fast" onclick="selectTraffic(this)">안 막히는 고속도로</button>
-        </div>
-    </div>
-
 
 </div>
+
+<script>
+// ----------------- 초기 변수 -----------------
+let selectedMode = null;
+let isHighway = false;
+let autoInterval = null;
+
+// 예시 자동화 테이블
+const autoProfileTable = {
+    city:[
+        {maxSpeed:20, maxDist:5, accel:"ECO", distance:"VERY_SHORT", minTR:0.6, globalDf:0.95},
+        {maxSpeed:30, maxDist:15, accel:"NORMAL", distance:"SHORT", minTR:0.8, globalDf:1.0},
+        {maxSpeed:50, maxDist:30, accel:"NORMAL", distance:"MEDIUM", minTR:1.0, globalDf:1.05},
+        {maxSpeed:999, maxDist:999, accel:"SPORT", distance:"LONG", minTR:1.2, globalDf:1.1}
+    ],
+    highway:[
+        {maxSpeed:60, maxDist:20, accel:"ECO", distance:"SHORT", minTR:0.8, globalDf:1.0},
+        {maxSpeed:100, maxDist:40, accel:"NORMAL", distance:"MEDIUM", minTR:1.0, globalDf:1.05},
+        {maxSpeed:130, maxDist:60, accel:"SPORT", distance:"LONG", minTR:1.2, globalDf:1.1},
+        {maxSpeed:999, maxDist:999, accel:"SPORT", distance:"VERY_LONG", minTR:1.5, globalDf:1.15}
+    ]
+};
+
+// ----------------- 버튼 클릭 이벤트 -----------------
+document.querySelectorAll("#modeButtons button").forEach(btn=>{
+    btn.addEventListener("click",()=>{
+        selectedMode = parseInt(btn.dataset.mode);
+        updateButtonStates();
+        if(selectedMode===3 || selectedMode===6){ startAutoProfiles(selectedMode===6); }
+        else { if(autoInterval) clearInterval(autoInterval); }
+    });
+});
+
+// ----------------- 버튼 상태 갱신 -----------------
+function updateButtonStates(){
+    document.querySelectorAll("#modeButtons button").forEach(btn=>{
+        const mode = parseInt(btn.dataset.mode);
+        btn.classList.toggle("selected", mode===selectedMode);
+
+        // 고속도로 유무에 따라 활성/비활성화
+        if(isHighway){
+            btn.disabled = (mode===1 || mode===2 || mode===3);
+        }else{
+            btn.disabled = (mode===4 || mode===5 || mode===6);
+        }
+    });
+}
+
+// ----------------- 도로 타입 갱신 -----------------
+async function loadRoadType(){
+    try{
+        const res = await fetch("/road_status");
+        if(!res.ok) throw new Error("No road limit data");
+        const data = await res.json();
+        isHighway = data.isHighway;
+        document.getElementById("road_type").textContent = isHighway?"고속도로":"시내/국도";
+        updateButtonStates();
+    }catch(err){ console.error(err); document.getElementById("road_type").textContent="-"; }
+    setTimeout(loadRoadType,2000);
+}
+
+// ----------------- 자동화 프로파일 적용 -----------------
+function startAutoProfiles(highway){
+    if(autoInterval) clearInterval(autoInterval);
+    autoInterval = setInterval(async ()=>{
+        try{
+            const res = await fetch("/vehicle_status");
+            const data = await res.json();
+            const leadDistance = data.lead_distance || 50;
+            const leadSpeed = data.lead_speed || 0;
+            const egoSpeed = data.ego_speed || 0;
+            const leadTR = data.lead_TR || 1.5;
+
+            const roadType = highway ? "highway":"city";
+            const table = autoProfileTable[roadType];
+
+            let profile = table.find(entry=>leadSpeed<=entry.maxSpeed && leadDistance<=entry.maxDist);
+            if(!profile) profile=table[table.length-1];
+            profile.minTR = Math.max(profile.minTR, leadTR);
+
+            updateProfile({
+                accelProfile: profile.accel,
+                distanceProfile: profile.distance,
+                minTR: profile.minTR.toFixed(1),
+                globalDfMod: profile.globalDf.toFixed(2)
+            });
+
+        }catch(e){ console.error(e); }
+    },1000);
+}
+
+// ----------------- 프로파일 업데이트 -----------------
+function updateProfile(profile){
+    console.log("자동화 적용 프로파일:", profile);
+    // 예: 서버로 전송
+    fetch("/update",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body: JSON.stringify(profile)
+    });
+}
+
+// ----------------- 초기 로딩 -----------------
+window.onload = function(){
+    loadRoadType();
+};
+</script>
 </body>
 </html>
