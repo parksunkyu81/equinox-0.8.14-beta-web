@@ -3,6 +3,16 @@ from common.params import Params
 import cereal.messaging as messaging
 from common.realtime import sec_since_boot
 
+import sys
+# 외부 모듈 경로 추가 (/data/openpilot/selfdrive/)
+sys.path.append("/data/openpilot/selfdrive/")
+
+# 외부 모듈 import
+from road_limit_speed_server import RoadLimitSpeedServer
+
+# 서버 인스턴스 생성
+road_server = RoadLimitSpeedServer()
+
 app = Flask(__name__, static_folder='static', template_folder='templates')
 
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
@@ -58,6 +68,19 @@ def update():
     publish_controlsState()
 
     return jsonify({"status": "ok"})
+
+@app.route("/road_status")
+def road_status():
+    """실시간 roadLimitSpeed 정보 반환"""
+    road_limit_speed = road_server.get_limit_val("road_limit_speed", 0)
+    is_highway = road_server.get_limit_val("is_highway", False)
+    cam_type = road_server.get_limit_val("camType", 0)
+
+    return jsonify({
+        "road_limit_speed": road_limit_speed,
+        "is_highway": is_highway,
+        "cam_type": cam_type
+    })
 
 # static 폴더에 있는 df_driver_style.json 서빙
 @app.route('/static/<path:filename>')
