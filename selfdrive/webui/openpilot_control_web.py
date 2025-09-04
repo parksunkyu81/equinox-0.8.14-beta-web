@@ -1,3 +1,4 @@
+# controlweb.py (통합 버전)
 from flask import Flask, render_template, request, jsonify
 from common.params import Params
 import cereal.messaging as messaging
@@ -14,7 +15,6 @@ app = Flask(__name__, template_folder='templates', static_folder='static')
 # -----------------------
 # Tmap API 설정
 TMAP_APP_KEY = os.getenv("TMAP_APP_KEY", "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM")
-
 
 def fetch_tmap_traffic(lat, lon, traffic_type="AUTO", radius=1, zoom_level=10):
     url = "https://apis.openapi.sk.com/tmap/traffic"
@@ -33,7 +33,6 @@ def fetch_tmap_traffic(lat, lon, traffic_type="AUTO", radius=1, zoom_level=10):
         return resp.json()
     except Exception as e:
         return {"error": str(e)}
-
 
 # -----------------------
 # 자동 모드 결정
@@ -65,20 +64,13 @@ def determine_auto_mode(tmap_data, vehicle_status):
 
     return mode, desc
 
-
-MODES = {
-    1: "도심 공격적",
-    2: "도심 보수적",
-    3: "고속도로 혼잡",
-    4: "고속도로 원활",
-    5: "국도 혼잡",
-    6: "국도 원활"
-}
+MODES = {1: "도심 공격적", 2: "도심 보수적", 3: "고속도로 혼잡",
+         4: "고속도로 원활", 5: "국도 혼잡", 6: "국도 원활"}
 
 # -----------------------
 params = Params()
+road_server = RoadLimitSpeedServer()
 pm = messaging.PubMaster(['controlsState'])
-
 
 def publish_controlsState():
     msg = messaging.new_message('controlsState')
@@ -91,11 +83,6 @@ def publish_controlsState():
     pm.send('controlsState', msg)
     print("Published controlsState:", cs)
 
-
-# -----------------------
-road_server = RoadLimitSpeedServer()
-
-
 def get_vehicle_status():
     gps_sm = road_server.gps_sm
     gps_sm.update(0)
@@ -105,10 +92,9 @@ def get_vehicle_status():
             "lat": loc.latitude,
             "lon": loc.longitude,
             "speed": loc.speed,
-            "bearingDeg": loc.bearingDeg  # 방향 포함
+            "bearingDeg": loc.bearingDeg
         }
     return None
-
 
 # -----------------------
 @app.route("/")
@@ -127,7 +113,6 @@ def index():
                            globalDfMod_options=[str(round(1.0 + i * 0.1, 1)) for i in range(16)]
                            )
 
-
 @app.route("/update", methods=["POST"])
 def update():
     data = request.json
@@ -137,7 +122,6 @@ def update():
     if "globalDfMod" in data: params.put("globalDfMod", data["globalDfMod"])
     publish_controlsState()
     return jsonify({"status": "ok"})
-
 
 @app.route("/status")
 def status():
@@ -156,7 +140,6 @@ def status():
 
     mode, desc = determine_auto_mode(tmap_data, vehicle_status)
 
-    # 통행 시간(time) / 구간 거리(distance) 포함
     traffic_info = tmap_data.get("trafficInfo", [{}])
     info = traffic_info[0] if traffic_info else {}
     vehicle_status["time"] = info.get("time")
@@ -168,7 +151,6 @@ def status():
         "vehicle_status": vehicle_status
     })
 
-
 @app.route("/tmap_sample")
 def tmap_sample():
     vehicle_status = get_vehicle_status()
@@ -176,11 +158,9 @@ def tmap_sample():
     tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
     return jsonify(tmap_data)
 
-
 # -----------------------
 def main():
     app.run(host="0.0.0.0", port=8080, debug=True, threaded=True)
-
 
 if __name__ == "__main__":
     main()
