@@ -178,12 +178,20 @@ class RoadLimitSpeedServer:
           except:
             pass
 
-        if 'request_gps' in json_obj:
+        """if 'request_gps' in json_obj:
           try:
             if json_obj['request_gps'] == 1:
               self.remote_gps_addr = self.remote_addr
             else:
               self.remote_gps_addr = None
+            ret = False
+          except:
+            pass
+            """
+
+        if 'request_gps' in json_obj:
+          try:
+            self.remote_gps_addr = self.remote_addr
             ret = False
           except:
             pass
