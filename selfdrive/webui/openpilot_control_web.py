@@ -16,10 +16,23 @@ pm = messaging.PubMaster(['controlsState'])  # controlsState 송신용 PubMaster
 # 클라이언트 GPS 데이터 저장용
 client_gps = {}
 
+# ---------------- 차량 속도 가져오기 ----------------
+def get_vehicle_speed():
+    """carState에서 차량 속도(m/s)를 읽어와 km/h로 변환"""
+    sm = messaging.SubMaster(['carState'])
+    sm.update(0)  # 최신 메시지 가져오기
+    if sm.updated['carState']:
+        vEgo = sm['carState'].vEgo  # 단위: m/s
+        return round(vEgo * 3.6, 1)  # km/h 변환
+    return None
+
+
 @app.route("/gps_client", methods=["POST"])
 def gps_client():
     global client_gps
     data = request.json
+
+    vehicle_speed = get_vehicle_speed()
 
     speed_m_s = data.get("speed")  # 단위: m/s
     speed_kmh = None
@@ -32,8 +45,9 @@ def gps_client():
     client_gps = {
         "latitude": data.get("latitude"),
         "longitude": data.get("longitude"),
-        "speed": speed_kmh,   # ✅ 변환된 값
-        "accuracy": data.get("accuracy")
+        "speed": speed_kmh,               # ✅ # 아이폰 GPS 속도 (km/h)
+        "accuracy": data.get("accuracy"),
+        "vehicle_speed": vehicle_speed  # ✅ 차량 자체 속도 (km/h)
     }
     print("📍 클라이언트 GPS 업데이트:", client_gps)
     return jsonify({"status": "ok"})

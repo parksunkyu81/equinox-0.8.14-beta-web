@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ko">
 <head>
 <meta charset="UTF-8">
 <title>OpenPilot Control Web</title>
@@ -102,6 +102,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 p {
     color: #ccc;
+    font-size: 130%; /* 30% 확대 */
 }
 
 @media (max-width: 700px) {
@@ -159,7 +160,7 @@ async function loadDriverStyle() {
     }
 }
 
-// 슬라이더 색상 함수
+// 슬라이더 색상
 function getBrakeSliderColor(value) {
     const min = 0.8, max = 2.0;
     const ratio = (value - min) / (max - min);
@@ -194,22 +195,25 @@ function sendGPS() {
     }
 }
 
-// 아이폰 GPS 화면 표시
+// GPS + 차량 속도 화면 표시
 async function loadGPS() {
     try {
         const res = await fetch("/gps");
         if (!res.ok) throw new Error("No GPS data");
         const data = await res.json();
+
         document.getElementById("gps_lat").textContent = data.latitude.toFixed(6);
         document.getElementById("gps_lon").textContent = data.longitude.toFixed(6);
         document.getElementById("gps_speed").textContent = data.speed != null ? data.speed.toFixed(2) : "-";
         document.getElementById("gps_acc").textContent = data.accuracy != null ? data.accuracy.toFixed(1) : "-";
+        document.getElementById("vehicle_speed").textContent = data.vehicle_speed != null ? data.vehicle_speed.toFixed(1) : "-";
     } catch (err) {
         console.log("GPS load error:", err);
         document.getElementById("gps_lat").textContent = "-";
         document.getElementById("gps_lon").textContent = "-";
         document.getElementById("gps_speed").textContent = "-";
         document.getElementById("gps_acc").textContent = "-";
+        document.getElementById("vehicle_speed").textContent = "-";
     }
 }
 
@@ -218,85 +222,21 @@ window.onload = function() {
     loadDriverStyle();
     setInterval(loadDriverStyle, 10000);
     setInterval(sendGPS, 2000);
-    setInterval(loadGPS, 2000);  // 2초
+    setInterval(loadGPS, 2000);
 };
 </script>
 </head>
 <body>
 <div class="container">
 
-    <!-- Accel Profile -->
+    <!-- 아이폰 GPS 위치 + 차량 속도 -->
     <div class="card">
-        <h2>콤마페달 모드</h2>
-        <div class="radio-group">
-            {% for val in accel_options %}
-            <label>
-                <input type="radio" name="accelProfile" value="{{val}}" {% if config.accelProfile == val %}checked{% endif %} onclick="sendUpdate()">
-                {{val}}
-            </label>
-            {% endfor %}
-        </div>
-    </div>
-
-    <!-- Dynamic TR Gap -->
-    <div class="card">
-        <h2>앞차 간격 레벨</h2>
-        <div class="radio-group">
-            {% for val in dist_options %}
-            <label>
-                <input type="radio" name="distanceProfile" value="{{val}}" {% if config.distanceProfile == val %}checked{% endif %} onclick="sendUpdate()">
-                {{val}}
-            </label>
-            {% endfor %}
-        </div>
-    </div>
-
-    <!-- minTR & globalDfMod -->
-    <div class="card">
-        <h2>최소 안전거리
-            <select id="minTRSelect" onchange="sendUpdate()">
-                {% for val in minTR_options %}
-                <option value="{{val}}" {% if config.minTR == val %}selected{% endif %}>{{val}}</option>
-                {% endfor %}
-            </select>
-        </h2>
-        <h2>안전거리 배율
-            <select id="globalDfSelect" onchange="sendUpdate()">
-                {% for val in globalDfMod_options %}
-                <option value="{{val}}" {% if config.globalDfMod == val %}selected{% endif %}>{{val}}</option>
-                {% endfor %}
-            </select>
-        </h2>
-    </div>
-
-    <!-- 운전자 성향 -->
-    <div class="card">
-        <h2>운전자 성향</h2>
-        <div>
-            <label style="color: #fff; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
-            <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
-            <p style="font-size: 18px; display: flex; justify-content: space-between;">
-                <span style="color: red;">0.8: 매우 타이트</span>
-                <span style="color: green;">2.0: 매우 보수적</span>
-            </p>
-        </div>
-        <div>
-            <label style="color: #fff; font-size: 18px;">가속 민감도: <span id="accel_val">0</span></label>
-            <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
-            <p style="font-size: 18px; display: flex; justify-content: space-between;">
-                <span style="color: red;">0.7: 매우 공격적</span>
-                <span style="color: green;">1.2: 매우 여유</span>
-            </p>
-        </div>
-    </div>
-
-    <!-- 아이폰 GPS 위치 -->
-    <div class="card">
-        <h2>아이폰 위치</h2>
-            <p style="font-size: 130%;">위도: <span id="gps_lat" style="font-size:130%;">-</span></p>
-            <p style="font-size: 130%;">경도: <span id="gps_lon" style="font-size:130%;">-</span></p>
-            <p style="font-size: 130%;">속도: <span id="gps_speed" style="font-size:130%;">-</span> m/s</p>
-            <p style="font-size: 130%;">정확도: <span id="gps_acc" style="font-size:130%;">-</span> m</p>
+        <h2>아이폰 위치 / 차량 속도</h2>
+        <p>위도: <span id="gps_lat" style="font-size:130%;">-</span></p>
+        <p>경도: <span id="gps_lon" style="font-size:130%;">-</span></p>
+        <p>아이폰 속도: <span id="gps_speed" style="font-size:130%;">-</span> km/h</p>
+        <p>정확도: <span id="gps_acc" style="font-size:130%;">-</span> m</p>
+        <p>차량 속도: <span id="vehicle_speed" style="font-size:130%;">-</span> km/h</p>
     </div>
 
 </div>
