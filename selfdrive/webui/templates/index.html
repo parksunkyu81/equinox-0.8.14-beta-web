@@ -14,7 +14,6 @@ h2 {color:#32CD32;}
 .radio-group label {color:#fff; font-weight:bold;}
 input[type="range"] {width:100%; height:12px; border-radius:6px; -webkit-appearance:none; background:#444; outline:none; transition: background 0.5s;}
 input[type="range"]::-webkit-slider-thumb {-webkit-appearance:none; width:18px; height:18px; border-radius:50%; background:#fff;}
-input[type="range"]:disabled::-webkit-slider-thumb {background:#888;}
 .slider-label {font-size:14px; display:flex; justify-content:space-between; margin-bottom:4px;}
 button {padding:8px 16px; margin-right:10px; border:none; border-radius:6px; font-weight:bold; cursor:pointer; transition: background 0.3s;}
 button.inactive {background:#555; color:#ccc; cursor:default;}
@@ -38,46 +37,40 @@ function setManualMode() {
     toggleUIReadonly(false);
 }
 
-// UI 읽기 전용 설정 (운전자 성향 슬라이더는 항상 readonly)
+// UI 읽기 전용 설정 (운전자 성향은 항상 disabled)
 function toggleUIReadonly(readonly){
     document.querySelectorAll('input[name="accelProfile"]').forEach(i=>i.disabled=readonly);
     document.querySelectorAll('input[name="distanceProfile"]').forEach(i=>i.disabled=readonly);
     document.getElementById('minTRSelect').disabled=readonly;
     document.getElementById('globalDfSelect').disabled=readonly;
+    // 운전자 성향 슬라이더는 항상 disabled
+    document.getElementById('brake_slider').disabled = true;
+    document.getElementById('accel_slider').disabled = true;
 }
 
-// 운전자 성향 + 최적값 업데이트 (읽기 전용 표시)
-async function updateDriverStyle(){
-    try{
-        const resp = await fetch('/static/df_driver_style.json?ts=' + Date.now());
+// 운전자 성향 업데이트 (자동/수동 상관없이 최신 반영)
+async function updateDriverStyleFromStatus() {
+    try {
+        const resp = await fetch('/status');
+        if (!resp.ok) return;
         const data = await resp.json();
+        const driver = data.driver_style || {};
 
-        const brakeOpt = data.brake_bias_opt ?? data.brake_bias;
-        const accelOpt = data.accel_bias_opt ?? data.accel_bias;
-        const brakeAct = data.brake_bias;
-        const accelAct = data.accel_bias;
+        const brakeVal = driver.brake_bias ?? 1.0;
+        const accelVal = driver.accel_bias ?? 1.0;
 
+        // 슬라이더 값 설정
         const brakeSlider = document.getElementById('brake_slider');
         const accelSlider = document.getElementById('accel_slider');
+        brakeSlider.value = brakeVal;
+        accelSlider.value = accelVal;
 
-        // 항상 업데이트 (읽기 전용)
-        brakeSlider.value = brakeAct;
-        accelSlider.value = accelAct;
-
-        brakeSlider.style.background = `linear-gradient(to right, #32CD32 ${(brakeOpt-0.8)/(2.0-0.8)*100}%, #00BFFF ${(brakeAct-0.8)/(2.0-0.8)*100}%)`;
-        accelSlider.style.background = `linear-gradient(to right, #32CD32 ${(accelOpt-0.7)/(1.2-0.7)*100}%, #00BFFF ${(accelAct-0.7)/(1.2-0.7)*100}%)`;
-
-        document.getElementById('brake_label').textContent = `자동: ${brakeOpt.toFixed(2)}, 실제: ${brakeAct.toFixed(2)}`;
-        document.getElementById('accel_label').textContent = `자동: ${accelOpt.toFixed(2)}, 실제: ${accelAct.toFixed(2)}`;
-
-        // 자동 모드일 때만 최적값 반영
-        if(controlMode==='auto'){
-            if(data.accelProfile_opt) document.querySelector(`input[name="accelProfile"][value="${data.accelProfile_opt}"]`)?.click();
-            if(data.distanceProfile_opt) document.querySelector(`input[name="distanceProfile"][value="${data.distanceProfile_opt}"]`)?.click();
-            if(data.minTR_opt) document.getElementById('minTRSelect').value = data.minTR_opt;
-            if(data.globalDfMod_opt) document.getElementById('globalDfSelect').value = data.globalDfMod_opt;
-        }
-    } catch(e){ console.error(e);}
+        // 라벨 업데이트
+        document.getElementById('brake_val').textContent = brakeVal.toFixed(2);
+        document.getElementById('accel_val').textContent = accelVal.toFixed(2);
+    } catch (e) {
+        console.error("Driver style update error:", e);
+    }
 }
 
 // Tmap + 차량 상태 업데이트
@@ -100,15 +93,15 @@ async function updateVehicleStatus(){
         const info = tmapData.trafficInfo && tmapData.trafficInfo[0] ? tmapData.trafficInfo[0] : {};
         document.getElementById('traffic_time').textContent = info.time ?? "-";
         document.getElementById('traffic_distance').textContent = info.distance ?? "-";
+
     } catch(e){ console.error(e);}
 }
 
 window.onload=function(){
-    updateDriverStyle();
+    updateDriverStyleFromStatus();
     updateVehicleStatus();
-    // 운전자 성향은 자동/수동 상관없이 항상 업데이트
-    setInterval(updateDriverStyle,5000);
-    setInterval(updateVehicleStatus,5000);
+    setInterval(updateDriverStyleFromStatus, 5000);
+    setInterval(updateVehicleStatus, 5000);
 }
 </script>
 </head>
@@ -164,13 +157,25 @@ window.onload=function(){
 </h2>
 </div>
 
-<!-- 운전자 성향 -->
+<!-- 운전자 성향 (읽기 전용) -->
 <div class="card">
 <h2>운전자 성향</h2>
-<div class="slider-label" id="brake_label">자동: -, 실제: -</div>
-<input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
-<div class="slider-label" id="accel_label">자동: -, 실제: -</div>
-<input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
+<div>
+    <label style="color: #fff; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
+    <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
+    <p style="font-size: 18px; display: flex; justify-content: space-between;">
+        <span style="color: red;">0.8: 매우 타이트</span>
+        <span style="color: green;">2.0: 매우 보수적</span>
+    </p>
+</div>
+<div>
+    <label style="color: #fff; font-size: 18px;">가속 민감도: <span id="accel_val">0</span></label>
+    <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
+    <p style="font-size: 18px; display: flex; justify-content: space-between;">
+        <span style="color: red;">0.7: 매우 공격적</span>
+        <span style="color: green;">1.2: 매우 여유</span>
+    </p>
+</div>
 </div>
 
 <!-- 자동 모드 상태 -->
