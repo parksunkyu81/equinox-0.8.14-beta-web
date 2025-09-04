@@ -66,7 +66,7 @@ def update():
 
 @app.route("/lead_status")
 def lead_status():
-    sm.update(0)
+    rs.update(0)
     if rs['radarState'].leadOne.status:
         speed = rs['radarState'].leadOne.vLeadK  # 상대속도
         tr = rs['radarState'].leadOne.dRel / max(rs['radarState'].leadOne.vLead, 1e-3)
