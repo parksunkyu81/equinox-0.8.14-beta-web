@@ -81,17 +81,24 @@ const trafficProfiles = {
 let currentRoadType=null;
 let autoInterval=null;
 
-function updateTrafficButtons(isHighway) {
-    currentRoadType = isHighway;
-    document.querySelectorAll('#trafficButtons button').forEach(btn => {
-        const type = btn.getAttribute('data-type');
-        if((isHighway && type.includes('highway')) || (!isHighway && type.includes('city'))) btn.disabled=false;
-        else { btn.disabled=true; btn.classList.remove('selected'); }
-    });
+// ---------------- 자동 모드 정보 표시 ----------------
+function showAutoInfo(accel, distance, minTR, globalDf){
+    const autoDiv = document.getElementById("auto_info");
+    autoDiv.style.display = "block";
+    document.getElementById("auto_accel").textContent = accel;
+    document.getElementById("auto_distance").textContent = distance;
+    document.getElementById("auto_minTR").textContent = minTR;
+    document.getElementById("auto_globalDf").textContent = globalDf;
+}
+function hideAutoInfo(){
+    document.getElementById("auto_info").style.display = "none";
 }
 
+// ---------------- 자동 모드 시작 ----------------
 function startAutoMode(type) {
     if(autoInterval) clearInterval(autoInterval);
+    showAutoInfo("-", "-", "-", "-");
+
     autoInterval = setInterval(async ()=>{
         try{
             const res = await fetch('/lead_status');
@@ -106,15 +113,27 @@ function startAutoMode(type) {
                 if(lead.speed<30 || lead.TR>1.2){ accel="ECO"; distance="SHORT"; minTR=1.0; globalDf=1.0; }
                 else{ accel="NORMAL"; distance="MEDIUM"; minTR=1.2; globalDf=1.1; }
             }
+
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked=true;
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked=true;
             document.getElementById("minTRSelect").value=minTR;
             document.getElementById("globalDfSelect").value=globalDf;
             sendUpdate();
+
+            // 자동 모드 정보 갱신
+            showAutoInfo(accel, distance, minTR, globalDf);
+
         }catch(err){ console.error(err); }
     },1000);
 }
 
+// ---------------- 자동 모드 종료 ----------------
+function stopAutoMode(){
+    if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
+    hideAutoInfo();
+}
+
+// ---------------- 교통 버튼 선택 ----------------
 function selectTraffic(button){
     document.querySelectorAll('#trafficButtons button').forEach(btn => btn.classList.remove('selected'));
     button.classList.add('selected');
@@ -125,20 +144,23 @@ function selectTraffic(button){
         document.querySelector(`input[name="distanceProfile"][value="${profile.distance}"]`).checked=true;
         document.getElementById("minTRSelect").value=profile.minTR;
         document.getElementById("globalDfSelect").value=profile.globalDfMod;
-        if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
+
+        stopAutoMode(); // 수동 선택 시 자동 모드 종료
         sendUpdate();
     }else startAutoMode(type);
 }
 
+// ---------------- 도로 타입 로드 ----------------
 async function loadRoadType() {
     try{
         const res = await fetch("/road_status");
         const data = await res.json();
         document.getElementById("road_type").textContent = data.isHighway?"고속도로":"일반도로/국도";
-        updateTrafficButtons(data.isHighway);
+        currentRoadType = data.isHighway;
     }catch(err){ console.error(err); document.getElementById("road_type").textContent="-"; }
 }
 
+// ---------------- 초기 로딩 ----------------
 window.onload = function(){
     loadDriverStyle(); setInterval(loadDriverStyle,10000);
     loadRoadType(); setInterval(loadRoadType,2000);
@@ -207,10 +229,16 @@ window.onload = function(){
         </div>
     </div>
 
-    <!-- 도로 타입 표시 -->
+    <!-- 도로 타입 표시 및 자동 모드 정보 -->
     <div class="card">
         <h2>도로 타입</h2>
         <p style="font-size:18px;color:#fff;">현재 도로: <span id="road_type">-</span></p>
+        <div id="auto_info" style="display:none; margin-top:10px; background:#222; padding:10px; border-radius:8px; color:#fff;">
+            <p>콤마페달: <span id="auto_accel">-</span></p>
+            <p>앞차 간격: <span id="auto_distance">-</span></p>
+            <p>minTR: <span id="auto_minTR">-</span></p>
+            <p>GlobalDf: <span id="auto_globalDf">-</span></p>
+        </div>
     </div>
 
     <!-- 교통 상태 버튼 -->
