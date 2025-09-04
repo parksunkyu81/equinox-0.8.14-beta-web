@@ -13,26 +13,27 @@ GLOBAL_DF_OPTIONS = [str(round(1.0 + i*0.1, 1)) for i in range(16)]  # 1.0~2.5
 params = Params()
 pm = messaging.PubMaster(['controlsState'])  # controlsState 송신용 PubMaster
 
-# ---------------- GPS SubMaster 초기화 ----------------
-sm = messaging.SubMaster(['gpsLocationExternal'])
+# 클라이언트 GPS 데이터 저장용
+client_gps = {}
 
-def get_gps_location():
-    sm.update(0)  # 최신 메시지 가져오기
-    if sm.updated['gpsLocationExternal']:
-        loc = sm['gpsLocationExternal']
-        return {
-            "latitude": loc.latitude,
-            "longitude": loc.longitude,
-            "altitude": loc.altitude,
-            "speed": loc.speed,
-            "bearingDeg": loc.bearingDeg,
-            "accuracy": loc.accuracy,
-            "verticalAccuracy": loc.verticalAccuracy,
-            "bearingAccuracyDeg": loc.bearingAccuracyDeg,
-            "speedAccuracy": loc.speedAccuracy,
-            "timestamp": loc.timestamp
-        }
-    return None
+@app.route("/gps_client", methods=["POST"])
+def gps_client():
+    global client_gps
+    data = request.json
+    client_gps = {
+        "latitude": data.get("latitude"),
+        "longitude": data.get("longitude"),
+        "speed": data.get("speed"),
+        "accuracy": data.get("accuracy")
+    }
+    return jsonify({"status": "ok"})
+
+@app.route("/gps")
+def gps():
+    if not client_gps:
+        return jsonify({"error": "No GPS data"}), 503
+    return jsonify(client_gps)
+
 
 # ---------------- controlsState 발행 ----------------
 def publish_controlsState():
@@ -80,13 +81,6 @@ def update():
     publish_controlsState()
     return jsonify({"status": "ok"})
 
-# ---------------- GPS 엔드포인트 ----------------
-@app.route("/gps")
-def gps():
-    location = get_gps_location()
-    if location is None:
-        return jsonify({"error": "No GPS data"}), 503
-    return jsonify(location)
 
 # static 폴더 서빙
 @app.route('/static/<path:filename>')
