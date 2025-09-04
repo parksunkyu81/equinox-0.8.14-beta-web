@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ko">
 <head>
 <meta charset="UTF-8">
 <title>OpenPilot Control Web</title>
@@ -13,8 +13,6 @@ html, body {
     font-family: Arial, sans-serif;
     font-size: 90%;
     background: #000;
-
-    /* 터치 확대 방지 */
     touch-action: pan-x pan-y;
     overscroll-behavior: none;
     -ms-touch-action: pan-x pan-y;
@@ -32,10 +30,7 @@ html, body {
     gap: 20px;
 }
 
-h1 {
-    text-align: center;
-    margin-bottom: 20px;
-}
+h1 { text-align: center; margin-bottom: 20px; }
 
 .card {
     background: #333;
@@ -102,23 +97,16 @@ input[type="range"]::-webkit-slider-thumb {
     pointer-events: none;
 }
 
-p {
-    color: #ccc;
-}
+p { color: #ccc; font-size: 16px; }
 
 @media (max-width: 700px) {
-    .radio-group {
-        flex-direction: column;
-    }
-    .select-inline {
-        flex-direction: column;
-        align-items: flex-start;
-    }
+    .radio-group { flex-direction: column; }
+    .select-inline { flex-direction: column; align-items: flex-start; }
 }
 </style>
 
 <script>
-// 운전자 설정 전송
+// ---------------- 운전자 설정 전송 ----------------
 function sendUpdate() {
     const accel = document.querySelector('input[name="accelProfile"]:checked').value;
     const distance = document.querySelector('input[name="distanceProfile"]:checked').value;
@@ -139,7 +127,7 @@ function sendUpdate() {
       .catch(err => console.error(err));
 }
 
-// 운전자 성향 불러오기
+// ---------------- 운전자 성향 불러오기 ----------------
 async function loadDriverStyle() {
     try {
         const response = await fetch('/static/df_driver_style.json?ts=' + Date.now());
@@ -153,16 +141,14 @@ async function loadDriverStyle() {
         brakeSlider.value = data.brake_bias;
         accelSlider.value = data.accel_bias;
 
-        // 슬라이더 색상 적용 (끝값 빨강→녹색)
         brakeSlider.style.background = getBrakeSliderColor(data.brake_bias);
         accelSlider.style.background = getAccelSliderColor(data.accel_bias);
-
     } catch (err) {
         console.error('JSON 불러오기 실패:', err);
     }
 }
 
-// 브레이크 슬라이더 색상 (0.8 빨강 → 2.0 녹색)
+// ---------------- 슬라이더 색상 ----------------
 function getBrakeSliderColor(value) {
     const min = 0.8, max = 2.0;
     const ratio = (value - min) / (max - min);
@@ -171,7 +157,6 @@ function getBrakeSliderColor(value) {
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
 
-// 가속 슬라이더 색상 (0.7 빨강 → 1.2 녹색)
 function getAccelSliderColor(value) {
     const min = 0.7, max = 1.2;
     const ratio = (value - min) / (max - min);
@@ -180,13 +165,32 @@ function getAccelSliderColor(value) {
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
 
-// 페이지 로딩 시 1회 실행 + 10초마다 자동 갱신
+// ---------------- 도로 타입 표시 ----------------
+async function loadRoadType() {
+    try {
+        const res = await fetch("/road_status");
+        if (!res.ok) throw new Error("No road limit data");
+        const data = await res.json();
+
+        const typeText = data.isHighway ? "고속도로" : "일반도로/국도";
+        document.getElementById("road_type").textContent = typeText;
+    } catch (err) {
+        console.error("도로 타입 로드 오류:", err);
+        document.getElementById("road_type").textContent = "-";
+    }
+}
+
+// ---------------- 초기 로딩 ----------------
 window.onload = function() {
     loadDriverStyle();
     setInterval(loadDriverStyle, 10000);
+
+    loadRoadType();
+    setInterval(loadRoadType, 2000);
 };
 </script>
 </head>
+
 <body>
 <div class="container">
 
@@ -216,7 +220,7 @@ window.onload = function() {
         </div>
     </div>
 
-    <!-- minTR -->
+    <!-- minTR & globalDf -->
     <div class="card">
         <h2>최소 안전거리
             <select id="minTRSelect" onchange="sendUpdate()">
@@ -240,7 +244,7 @@ window.onload = function() {
         <div>
             <label style="color: #fff; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
             <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
-            <p style="font-size: 18px; display: flex; justify-content: space-between;">
+            <p style="font-size: 16px; display: flex; justify-content: space-between;">
                 <span style="color: red;">0.8: 매우 타이트</span>
                 <span style="color: green;">2.0: 매우 보수적</span>
             </p>
@@ -248,11 +252,19 @@ window.onload = function() {
         <div>
             <label style="color: #fff; font-size: 18px;">가속 민감도: <span id="accel_val">0</span></label>
             <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
-            <p style="font-size: 18px; display: flex; justify-content: space-between;">
+            <p style="font-size: 16px; display: flex; justify-content: space-between;">
                 <span style="color: red;">0.7: 매우 공격적</span>
                 <span style="color: green;">1.2: 매우 여유</span>
             </p>
         </div>
+    </div>
+
+    <!-- 도로 타입 표시 -->
+    <div class="card">
+        <h2>도로 타입</h2>
+        <p style="font-size: 18px; color: #fff;">
+            현재 도로: <span id="road_type">-</span>
+        </p>
     </div>
 
 </div>
