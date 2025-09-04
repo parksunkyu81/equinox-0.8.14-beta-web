@@ -13,6 +13,28 @@ GLOBAL_DF_OPTIONS = [str(round(1.0 + i*0.1, 1)) for i in range(16)]  # 1.0~2.5
 params = Params()
 pm = messaging.PubMaster(['controlsState'])  # controlsState 송신용 PubMaster
 
+# ---------------- GPS SubMaster 초기화 ----------------
+sm = messaging.SubMaster(['gpsLocationExternal'])
+
+def get_gps_location():
+    sm.update(0)  # 최신 메시지 가져오기
+    if sm.updated['gpsLocationExternal']:
+        loc = sm['gpsLocationExternal']
+        return {
+            "latitude": loc.latitude,
+            "longitude": loc.longitude,
+            "altitude": loc.altitude,
+            "speed": loc.speed,
+            "bearingDeg": loc.bearingDeg,
+            "accuracy": loc.accuracy,
+            "verticalAccuracy": loc.verticalAccuracy,
+            "bearingAccuracyDeg": loc.bearingAccuracyDeg,
+            "speedAccuracy": loc.speedAccuracy,
+            "timestamp": loc.timestamp
+        }
+    return None
+
+# ---------------- controlsState 발행 ----------------
 def publish_controlsState():
     """Params에 저장된 값으로 controlsState 메시지 생성 및 송신"""
     msg = messaging.new_message('controlsState')
@@ -25,6 +47,7 @@ def publish_controlsState():
     pm.send('controlsState', msg)
     print("Published controlsState:", cs)
 
+# ---------------- Flask 라우트 ----------------
 @app.route("/")
 def index():
     config = {
@@ -53,18 +76,24 @@ def update():
         Params().put("minTR", data["minTR"])
     if "globalDfMod" in data and data["globalDfMod"] in GLOBAL_DF_OPTIONS:
         Params().put("globalDfMod", data["globalDfMod"])
-        # 웹에서 업데이트된 값을 바로 controlsState에 반영
 
     publish_controlsState()
-
     return jsonify({"status": "ok"})
 
-# static 폴더에 있는 df_driver_style.json 서빙
+# ---------------- GPS 엔드포인트 ----------------
+@app.route("/gps")
+def gps():
+    location = get_gps_location()
+    if location is None:
+        return jsonify({"error": "No GPS data"}), 503
+    return jsonify(location)
+
+# static 폴더 서빙
 @app.route('/static/<path:filename>')
 def static_files(filename):
     return send_from_directory('static', filename)
 
-# 🚀 manager.py → process.py → launcher() 에서 실행할 엔트리포인트
+# ---------------- 엔트리포인트 ----------------
 def main():
     app.run(host="0.0.0.0", port=8080, debug=False, threaded=True)
 
