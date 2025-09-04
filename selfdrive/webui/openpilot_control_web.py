@@ -1,25 +1,37 @@
-# controlweb.py (통합 버전)
 from flask import Flask, render_template, request, jsonify
 from common.params import Params
 import cereal.messaging as messaging
 from common.realtime import sec_since_boot
-import requests
 import os
 import sys
+import threading
+import requests
 
 sys.path.append("/data/openpilot/selfdrive")
 from road_speed_limiter import RoadLimitSpeedServer
 
 app = Flask(__name__, template_folder='templates', static_folder='static')
 
-# -----------------------
-# Tmap API 설정
+params = Params()
+road_server = RoadLimitSpeedServer()
+pm = messaging.PubMaster(['controlsState'])
+pm_lock = threading.Lock()
+
 TMAP_APP_KEY = os.getenv("TMAP_APP_KEY", "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM")
 
+ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
+DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
+MIN_TR_OPTIONS = [str(round(0.6 + i*0.1,1)) for i in range(22)]
+GLOBAL_DF_OPTIONS = [str(round(1.0 + i*0.1,1)) for i in range(16)]
+
+MODES = {1: "도심 공격적", 2: "도심 보수적", 3: "고속도로 혼잡",
+         4: "고속도로 원활", 5: "국도 혼잡", 6: "국도 원활"}
+
+# -----------------------
 def fetch_tmap_traffic(lat, lon, traffic_type="AUTO", radius=1, zoom_level=10):
     url = "https://apis.openapi.sk.com/tmap/traffic"
     headers = {"Accept": "application/json", "appKey": TMAP_APP_KEY}
-    params = {
+    params_req = {
         "version": "1",
         "centerLat": lat,
         "centerLon": lon,
@@ -28,63 +40,15 @@ def fetch_tmap_traffic(lat, lon, traffic_type="AUTO", radius=1, zoom_level=10):
         "zoomLevel": zoom_level
     }
     try:
-        resp = requests.get(url, headers=headers, params=params, timeout=5)
+        resp = requests.get(url, headers=headers, params=params_req, timeout=5)
         resp.raise_for_status()
         return resp.json()
     except Exception as e:
         return {"error": str(e)}
 
 # -----------------------
-# 자동 모드 결정
-def determine_auto_mode(tmap_data, vehicle_status):
-    if "error" in tmap_data or "trafficInfo" not in tmap_data:
-        return 1, "데이터 오류: 기본 모드 1"
-
-    traffic_list = tmap_data.get("trafficInfo", [])
-    if not traffic_list:
-        return 1, "도로 정보 없음: 기본 모드 1"
-
-    road = traffic_list[0]
-    road_type = road.get("roadType", "city")
-    limit_speed = road.get("speedLimit", 50)
-    current_speed = vehicle_status.get("speed", 50)
-    congestion_ratio = 1 - (current_speed / limit_speed)
-    congestion_ratio = max(0, min(congestion_ratio, 1))
-    threshold = 0.5
-
-    if road_type == "highway":
-        mode = 3 if congestion_ratio > threshold else 4
-        desc = "고속도로 혼잡" if congestion_ratio > threshold else "고속도로 원활"
-    elif road_type == "national":
-        mode = 5 if congestion_ratio > threshold else 6
-        desc = "국도 혼잡" if congestion_ratio > threshold else "국도 원활"
-    else:
-        mode = 1 if congestion_ratio > threshold else 2
-        desc = "도심 공격적" if congestion_ratio > threshold else "도심 보수적"
-
-    return mode, desc
-
-MODES = {1: "도심 공격적", 2: "도심 보수적", 3: "고속도로 혼잡",
-         4: "고속도로 원활", 5: "국도 혼잡", 6: "국도 원활"}
-
-# -----------------------
-params = Params()
-road_server = RoadLimitSpeedServer()
-pm = messaging.PubMaster(['controlsState'])
-
-def publish_controlsState():
-    msg = messaging.new_message('controlsState')
-    cs = msg.controlsState
-    cs.accelProfile = params.get("AccelControl", encoding="utf8") or "NORMAL"
-    cs.dynamicTRMode = params.get("DynamicTRGap", encoding="utf8") or "MEDIUM"
-    cs.minTR = float(params.get("minTR", encoding="utf8") or 1.0)
-    cs.globalDfMod = float(params.get("globalDfMod", encoding="utf8") or 1.0)
-    cs.startMonoTime = int(sec_since_boot() * 1e9)
-    pm.send('controlsState', msg)
-    print("Published controlsState:", cs)
-
 def get_vehicle_status():
-    """gps_sm = road_server.gps_sm
+    gps_sm = road_server.gps_sm
     gps_sm.update(0)
     if gps_sm.updated['gpsLocationExternal']:
         loc = gps_sm['gpsLocationExternal']
@@ -93,8 +57,8 @@ def get_vehicle_status():
             "lon": loc.longitude,
             "speed": loc.speed,
             "bearingDeg": loc.bearingDeg
-        }"""
-    return None
+        }
+    return {"speed":0, "lat":0, "lon":0, "bearingDeg":0}
 
 # -----------------------
 @app.route("/")
@@ -105,13 +69,46 @@ def index():
         "minTR": params.get("minTR", encoding="utf8") or "1.0",
         "globalDfMod": params.get("globalDfMod", encoding="utf8") or "1.0"
     }
-    return render_template("index.html",
+    return render_template("dashboard.html",
                            config=config,
-                           accel_options=["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"],
-                           dist_options=["LONG", "MEDIUM", "SHORT", "AUTO"],
-                           minTR_options=[str(round(0.6 + i * 0.1, 1)) for i in range(22)],
-                           globalDfMod_options=[str(round(1.0 + i * 0.1, 1)) for i in range(16)]
-                           )
+                           accel_options=ACCEL_OPTIONS,
+                           dist_options=DIST_OPTIONS,
+                           minTR_options=MIN_TR_OPTIONS,
+                           globalDfMod_options=GLOBAL_DF_OPTIONS)
+
+# -----------------------
+@app.route("/status")
+def status():
+    vehicle_status = get_vehicle_status()
+    tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
+    mode = "알수없음"
+    desc = ""
+    congestion_ratio = 0
+    road_type = "city"
+    if "trafficInfo" in tmap_data and tmap_data["trafficInfo"]:
+        road = tmap_data["trafficInfo"][0]
+        time_val = road.get("time",0)
+        distance_val = road.get("distance",1)
+        current_speed = vehicle_status.get("speed",0)
+        limit_speed = road.get("speedLimit",50)
+        congestion_ratio = max(0, min(1 - current_speed/limit_speed,1))
+        road_type = road.get("roadType","city")
+        desc = f"{road_type} 혼잡률: {congestion_ratio*100:.0f}% 예상 시간: {time_val}s"
+        mode = "자동 계산됨"
+    return jsonify({
+        "mode": mode,
+        "description": desc,
+        "vehicle_status": vehicle_status,
+        "driver_style": {"brake_bias":1.0, "accel_bias":1.0},
+        "congestion_ratio": congestion_ratio,
+        "road_type": road_type
+    })
+
+@app.route("/tmap_sample")
+def tmap_sample():
+    vehicle_status = get_vehicle_status()
+    tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
+    return jsonify(tmap_data)
 
 @app.route("/update", methods=["POST"])
 def update():
@@ -120,47 +117,21 @@ def update():
     if "distanceProfile" in data: params.put("DynamicTRGap", data["distanceProfile"])
     if "minTR" in data: params.put("minTR", data["minTR"])
     if "globalDfMod" in data: params.put("globalDfMod", data["globalDfMod"])
-    publish_controlsState()
-    return jsonify({"status": "ok"})
-
-@app.route("/status")
-def status():
-    vehicle_status = get_vehicle_status()
-    if vehicle_status is None:
-        return jsonify({"error": "GPS 데이터 없음"}), 503
-
-    tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
-
-    if "error" in tmap_data:
-        return jsonify({
-            "mode": "알수없음",
-            "description": f"Tmap 오류: {tmap_data.get('error')}",
-            "vehicle_status": vehicle_status
-        }), 503
-
-    mode, desc = determine_auto_mode(tmap_data, vehicle_status)
-
-    traffic_info = tmap_data.get("trafficInfo", [{}])
-    info = traffic_info[0] if traffic_info else {}
-    vehicle_status["time"] = info.get("time")
-    vehicle_status["distance"] = info.get("distance")
-
-    return jsonify({
-        "mode": MODES.get(mode, "알수없음"),
-        "description": desc,
-        "vehicle_status": vehicle_status
-    })
-
-@app.route("/tmap_sample")
-def tmap_sample():
-    vehicle_status = get_vehicle_status()
-    if vehicle_status is None: return jsonify({"error": "GPS 데이터 없음"}), 503
-    tmap_data = fetch_tmap_traffic(vehicle_status["lat"], vehicle_status["lon"])
-    return jsonify(tmap_data)
+    msg = messaging.new_message('controlsState')
+    cs = msg.controlsState
+    cs.accelProfile = params.get("AccelControl", encoding="utf8") or "NORMAL"
+    cs.dynamicTRMode = params.get("DynamicTRGap", encoding="utf8") or "MEDIUM"
+    cs.minTR = float(params.get("minTR", encoding="utf8") or 1.0)
+    cs.globalDfMod = float(params.get("globalDfMod", encoding="utf8") or 1.0)
+    cs.startMonoTime = int(sec_since_boot()*1e9)
+    with threading.Lock():
+        pm.send('controlsState', msg)
+    return jsonify({"status":"ok"})
 
 # -----------------------
 def main():
     app.run(host="0.0.0.0", port=8080, debug=True, threaded=True)
 
-if __name__ == "__main__":
+if __name__=="__main__":
     main()
+?
