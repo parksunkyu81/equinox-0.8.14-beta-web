@@ -44,7 +44,6 @@ class RoadLimitSpeedServer:
     self.gps_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     self.gps_event = threading.Event()
-    print("========================= NDA INIT =================================")
     gps_thread = Thread(target=self.gps_thread, args=[])
     gps_thread.setDaemon(True)
     gps_thread.start()
@@ -72,14 +71,9 @@ class RoadLimitSpeedServer:
 
   def gps_timer(self):
     try:
-      print("===================== gps_timer START ========================= : ", self.remote_gps_addr)
       if self.remote_gps_addr is not None:
         self.gps_sm.update(0)
-        print("===================== gps_timer location GET ========================= 1")
-        print("SubMaster keys:", self.gps_sm.rcv_frames)
         if self.gps_sm.updated['gpsLocationExternal']:
-
-          print("===================== gps_timer location GET ========================= 2")
           location = self.gps_sm['gpsLocationExternal']
 
           print("GPS 위치 데이터:")
@@ -180,7 +174,7 @@ class RoadLimitSpeedServer:
           except:
             pass
 
-        """if 'request_gps' in json_obj:
+        if 'request_gps' in json_obj:
           try:
             if json_obj['request_gps'] == 1:
               self.remote_gps_addr = self.remote_addr
@@ -189,13 +183,6 @@ class RoadLimitSpeedServer:
             ret = False
           except:
             pass
-            """
-        # GPS 정보 요청 [PSK]
-        try:
-          self.remote_gps_addr = self.remote_addr
-          ret = False
-        except:
-          pass
 
         if 'echo' in json_obj:
           try:
