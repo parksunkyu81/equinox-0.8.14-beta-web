@@ -13,8 +13,6 @@ html, body {
     font-family: Arial, sans-serif;
     font-size: 90%;
     background: #000;
-
-    /* 터치 확대 방지 */
     touch-action: pan-x pan-y;
     overscroll-behavior: none;
     -ms-touch-action: pan-x pan-y;
@@ -153,7 +151,6 @@ async function loadDriverStyle() {
         brakeSlider.value = data.brake_bias;
         accelSlider.value = data.accel_bias;
 
-        // 슬라이더 색상 적용 (끝값 빨강→녹색)
         brakeSlider.style.background = getBrakeSliderColor(data.brake_bias);
         accelSlider.style.background = getAccelSliderColor(data.accel_bias);
 
@@ -162,7 +159,7 @@ async function loadDriverStyle() {
     }
 }
 
-// 브레이크 슬라이더 색상 (0.8 빨강 → 2.0 녹색)
+// 슬라이더 색상 함수
 function getBrakeSliderColor(value) {
     const min = 0.8, max = 2.0;
     const ratio = (value - min) / (max - min);
@@ -171,7 +168,6 @@ function getBrakeSliderColor(value) {
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
 
-// 가속 슬라이더 색상 (0.7 빨강 → 1.2 녹색)
 function getAccelSliderColor(value) {
     const min = 0.7, max = 1.2;
     const ratio = (value - min) / (max - min);
@@ -180,10 +176,49 @@ function getAccelSliderColor(value) {
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
 
-// 페이지 로딩 시 1회 실행 + 10초마다 자동 갱신
+// 아이폰 GPS 전송
+function sendGPS() {
+    if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(function(position) {
+            fetch("/gps_client", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({
+                    latitude: position.coords.latitude,
+                    longitude: position.coords.longitude,
+                    speed: position.coords.speed,
+                    accuracy: position.coords.accuracy
+                })
+            });
+        });
+    }
+}
+
+// 아이폰 GPS 화면 표시
+async function loadGPS() {
+    try {
+        const res = await fetch("/gps");
+        if (!res.ok) throw new Error("No GPS data");
+        const data = await res.json();
+        document.getElementById("gps_lat").textContent = data.latitude.toFixed(6);
+        document.getElementById("gps_lon").textContent = data.longitude.toFixed(6);
+        document.getElementById("gps_speed").textContent = data.speed != null ? data.speed.toFixed(2) : "-";
+        document.getElementById("gps_acc").textContent = data.accuracy != null ? data.accuracy.toFixed(1) : "-";
+    } catch (err) {
+        console.log("GPS load error:", err);
+        document.getElementById("gps_lat").textContent = "-";
+        document.getElementById("gps_lon").textContent = "-";
+        document.getElementById("gps_speed").textContent = "-";
+        document.getElementById("gps_acc").textContent = "-";
+    }
+}
+
+// 초기 로딩
 window.onload = function() {
     loadDriverStyle();
     setInterval(loadDriverStyle, 10000);
+    setInterval(sendGPS, 2000);
+    setInterval(loadGPS, 2000);
 };
 </script>
 </head>
@@ -216,7 +251,7 @@ window.onload = function() {
         </div>
     </div>
 
-    <!-- minTR -->
+    <!-- minTR & globalDfMod -->
     <div class="card">
         <h2>최소 안전거리
             <select id="minTRSelect" onchange="sendUpdate()">
@@ -253,6 +288,15 @@ window.onload = function() {
                 <span style="color: green;">1.2: 매우 여유</span>
             </p>
         </div>
+    </div>
+
+    <!-- 아이폰 GPS 위치 -->
+    <div class="card">
+        <h2>아이폰 위치</h2>
+        <p>위도: <span id="gps_lat">-</span></p>
+        <p>경도: <span id="gps_lon">-</span></p>
+        <p>속도: <span id="gps_speed">-</span> m/s</p>
+        <p>정확도: <span id="gps_acc">-</span> m</p>
     </div>
 
 </div>
