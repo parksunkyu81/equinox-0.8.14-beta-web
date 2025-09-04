@@ -1,260 +1,199 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ko">
 <head>
 <meta charset="UTF-8">
 <title>OpenPilot Control Web</title>
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
-html, body {
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
-    font-family: Arial, sans-serif;
-    font-size: 90%;
-    background: #000;
-
-    /* 터치 확대 방지 */
-    touch-action: pan-x pan-y;
-    overscroll-behavior: none;
-    -ms-touch-action: pan-x pan-y;
-    -webkit-user-select: none;
-    -webkit-touch-callout: none;
-}
-
-.container {
-    width: 100%;
-    min-height: 100%;
-    padding: 20px;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    gap: 20px;
-}
-
-h1 {
-    text-align: center;
-    margin-bottom: 20px;
-}
-
-.card {
-    background: #333;
-    border-radius: 12px;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.6);
-    padding: 10px 15px;
-}
-
-h2 {
-    margin-top: 0;
-    margin-bottom: 10px;
-    color: #32CD32;
-}
-
-.radio-group {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 15px;
-}
-
-.radio-group label {
-    display: flex;
-    align-items: center;
-    font-weight: bold;
-    color: #fff;
-}
-
-.radio-group input[type="radio"] {
-    margin-right: 10px;
-    transform: scale(1.2);
-}
-
-.select-inline {
-    display: flex;
-    align-items: center;
-    gap: 15px;
-}
-
-select {
-    padding: 8px 12px;
-    font-size: 1em;
-    border-radius: 6px;
-    border: 1px solid #ccc;
-    background: #444;
-}
-
-input[type="range"] {
-    width: 100%;
-    margin-top: 5px;
-    -webkit-appearance: none;
-    height: 12px;
-    border-radius: 6px;
-    background: #444;
-    outline: none;
-    pointer-events: none;
-}
-
-input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: #fff;
-    pointer-events: none;
-}
-
-p {
-    color: #ccc;
-}
-
-@media (max-width: 700px) {
-    .radio-group {
-        flex-direction: column;
-    }
-    .select-inline {
-        flex-direction: column;
-        align-items: flex-start;
-    }
-}
+html, body {margin:0; padding:0; width:100%; height:100%; font-family:Arial,sans-serif; background:#000; color:#ccc;}
+.container {padding:20px; display:flex; flex-direction:column; gap:20px;}
+h1 {color:#32CD32; text-align:center;}
+.card {background:#333; border-radius:12px; padding:15px; position:relative; transition: background 0.5s;}
+h2 {color:#32CD32;}
+.radio-group {display:flex; gap:15px; flex-wrap:wrap;}
+.radio-group label {color:#fff; font-weight:bold;}
+input[type="range"] {width:100%; height:12px; border-radius:6px; -webkit-appearance:none; background:#444; outline:none; transition: background 0.5s;}
+input[type="range"]::-webkit-slider-thumb {-webkit-appearance:none; width:18px; height:18px; border-radius:50%; background:#fff;}
+.slider-label {font-size:14px; display:flex; justify-content:space-between; margin-bottom:4px;}
+button {padding:8px 16px; margin-right:10px; border:none; border-radius:6px; font-weight:bold; cursor:pointer; transition: background 0.3s;}
+button.inactive {background:#555; color:#ccc; cursor:default;}
+select {padding:5px 10px; background:#444; color:#fff; border-radius:6px; border:1px solid #ccc;}
+pre {color:#ccc; font-size:12px; overflow:auto; max-height:200px;}
 </style>
-
 <script>
-// 운전자 설정 전송
-function sendUpdate() {
-    const accel = document.querySelector('input[name="accelProfile"]:checked').value;
-    const distance = document.querySelector('input[name="distanceProfile"]:checked').value;
-    const minTR = document.getElementById("minTRSelect").value;
-    const globalDf = document.getElementById("globalDfSelect").value;
+let controlMode='manual';
 
-    fetch("/update", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-            accelProfile: accel,
-            distanceProfile: distance,
-            minTR: minTR,
-            globalDfMod: globalDf
-        })
-    }).then(response => response.json())
-      .then(data => console.log("Update response:", data))
-      .catch(err => console.error(err));
+// 자동/수동 버튼
+function setAutoMode() {
+    controlMode='auto';
+    document.getElementById('btn_auto').classList.add('inactive');
+    document.getElementById('btn_manual').classList.remove('inactive');
+    toggleUIReadonly(true);
+}
+function setManualMode() {
+    controlMode='manual';
+    document.getElementById('btn_auto').classList.remove('inactive');
+    document.getElementById('btn_manual').classList.add('inactive');
+    toggleUIReadonly(false);
 }
 
-// 운전자 성향 불러오기
-async function loadDriverStyle() {
+// UI 읽기 전용 설정 (운전자 성향은 항상 disabled)
+function toggleUIReadonly(readonly){
+    document.querySelectorAll('input[name="accelProfile"]').forEach(i=>i.disabled=readonly);
+    document.querySelectorAll('input[name="distanceProfile"]').forEach(i=>i.disabled=readonly);
+    document.getElementById('minTRSelect').disabled=readonly;
+    document.getElementById('globalDfSelect').disabled=readonly;
+    // 운전자 성향 슬라이더는 항상 disabled
+    document.getElementById('brake_slider').disabled = true;
+    document.getElementById('accel_slider').disabled = true;
+}
+
+// 운전자 성향 업데이트 (자동/수동 상관없이 최신 반영)
+async function updateDriverStyleFromStatus() {
     try {
-        const response = await fetch('/static/df_driver_style.json?ts=' + Date.now());
-        const data = await response.json();
+        const resp = await fetch('/status');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const driver = data.driver_style || {};
 
-        document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
-        document.getElementById('accel_val').textContent = data.accel_bias.toFixed(2);
+        const brakeVal = driver.brake_bias ?? 1.0;
+        const accelVal = driver.accel_bias ?? 1.0;
 
+        // 슬라이더 값 설정
         const brakeSlider = document.getElementById('brake_slider');
         const accelSlider = document.getElementById('accel_slider');
-        brakeSlider.value = data.brake_bias;
-        accelSlider.value = data.accel_bias;
+        brakeSlider.value = brakeVal;
+        accelSlider.value = accelVal;
 
-        // 슬라이더 색상 적용 (끝값 빨강→녹색)
-        brakeSlider.style.background = getBrakeSliderColor(data.brake_bias);
-        accelSlider.style.background = getAccelSliderColor(data.accel_bias);
-
-    } catch (err) {
-        console.error('JSON 불러오기 실패:', err);
+        // 라벨 업데이트
+        document.getElementById('brake_val').textContent = brakeVal.toFixed(2);
+        document.getElementById('accel_val').textContent = accelVal.toFixed(2);
+    } catch (e) {
+        console.error("Driver style update error:", e);
     }
 }
 
-// 브레이크 슬라이더 색상 (0.8 빨강 → 2.0 녹색)
-function getBrakeSliderColor(value) {
-    const min = 0.8, max = 2.0;
-    const ratio = (value - min) / (max - min);
-    const red = Math.round(255 * (1 - ratio));
-    const green = Math.round(255 * ratio);
-    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
+// Tmap + 차량 상태 업데이트
+async function updateVehicleStatus(){
+    try{
+        const statusResp = await fetch('/status');
+        let statusData = {mode:"-", description:"", vehicle_status:{speed:0, lat:0, lon:0, bearingDeg:0}};
+        if(statusResp.ok) statusData = await statusResp.json();
+
+        document.getElementById('auto_mode').textContent = statusData.mode + " (" + statusData.description + ")";
+        document.getElementById('vehicle_speed').textContent = statusData.vehicle_status.speed.toFixed(1);
+        document.getElementById('vehicle_lat').textContent = statusData.vehicle_status.lat.toFixed(6);
+        document.getElementById('vehicle_lon').textContent = statusData.vehicle_status.lon.toFixed(6);
+        document.getElementById('vehicle_bearing').textContent = statusData.vehicle_status.bearingDeg?.toFixed(1) ?? "-";
+
+        const tmapResp = await fetch('/tmap_sample');
+        const tmapData = await tmapResp.json();
+        document.getElementById('tmap_data').textContent = JSON.stringify(tmapData, null, 2);
+
+        const info = tmapData.trafficInfo && tmapData.trafficInfo[0] ? tmapData.trafficInfo[0] : {};
+        document.getElementById('traffic_time').textContent = info.time ?? "-";
+        document.getElementById('traffic_distance').textContent = info.distance ?? "-";
+
+    } catch(e){ console.error(e);}
 }
 
-// 가속 슬라이더 색상 (0.7 빨강 → 1.2 녹색)
-function getAccelSliderColor(value) {
-    const min = 0.7, max = 1.2;
-    const ratio = (value - min) / (max - min);
-    const red = Math.round(255 * (1 - ratio));
-    const green = Math.round(255 * ratio);
-    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
+window.onload=function(){
+    updateDriverStyleFromStatus();
+    updateVehicleStatus();
+    setInterval(updateDriverStyleFromStatus, 5000);
+    setInterval(updateVehicleStatus, 5000);
 }
-
-// 페이지 로딩 시 1회 실행 + 10초마다 자동 갱신
-window.onload = function() {
-    loadDriverStyle();
-    setInterval(loadDriverStyle, 10000);
-};
 </script>
 </head>
 <body>
 <div class="container">
+<!-- 자동/수동 버튼 -->
+<div class="card">
+<button id="btn_auto" onclick="setAutoMode()">자동 모드</button>
+<button id="btn_manual" class="inactive" onclick="setManualMode()">수동 모드</button>
+</div>
 
-    <!-- Accel Profile -->
-    <div class="card">
-        <h2>콤마페달 모드</h2>
-        <div class="radio-group">
-            {% for val in accel_options %}
-            <label>
-                <input type="radio" name="accelProfile" value="{{val}}" {% if config.accelProfile == val %}checked{% endif %} onclick="sendUpdate()">
-                {{val}}
-            </label>
-            {% endfor %}
-        </div>
-    </div>
+<!-- 콤마페달 모드 -->
+<div class="card">
+<h2>콤마페달 모드</h2>
+<div class="radio-group">
+{% for val in accel_options %}
+<label>
+  <input type="radio" name="accelProfile" value="{{val}}" {% if config.accelProfile==val %}checked{% endif %}>
+  {{val}}
+</label>
+{% endfor %}
+</div>
+</div>
 
-    <!-- Dynamic TR Gap -->
-    <div class="card">
-        <h2>앞차 간격 레벨</h2>
-        <div class="radio-group">
-            {% for val in dist_options %}
-            <label>
-                <input type="radio" name="distanceProfile" value="{{val}}" {% if config.distanceProfile == val %}checked{% endif %} onclick="sendUpdate()">
-                {{val}}
-            </label>
-            {% endfor %}
-        </div>
-    </div>
+<!-- 앞차 간격 레벨 -->
+<div class="card">
+<h2>앞차 간격 레벨</h2>
+<div class="radio-group">
+{% for val in dist_options %}
+<label>
+  <input type="radio" name="distanceProfile" value="{{val}}" {% if config.distanceProfile==val %}checked{% endif %}>
+  {{val}}
+</label>
+{% endfor %}
+</div>
+</div>
 
-    <!-- minTR -->
-    <div class="card">
-        <h2>최소 안전거리
-            <select id="minTRSelect" onchange="sendUpdate()">
-                {% for val in minTR_options %}
-                <option value="{{val}}" {% if config.minTR == val %}selected{% endif %}>{{val}}</option>
-                {% endfor %}
-            </select>
-        </h2>
-        <h2>안전거리 배율
-            <select id="globalDfSelect" onchange="sendUpdate()">
-                {% for val in globalDfMod_options %}
-                <option value="{{val}}" {% if config.globalDfMod == val %}selected{% endif %}>{{val}}</option>
-                {% endfor %}
-            </select>
-        </h2>
-    </div>
+<!-- 최소 안전거리 / 안전거리 배율 -->
+<div class="card">
+<h2>최소 안전거리
+<select id="minTRSelect">
+{% for val in minTR_options %}
+<option value="{{val}}" {% if config.minTR==val %}selected{% endif %}>{{val}}</option>
+{% endfor %}
+</select>
+</h2>
+<h2>안전거리 배율
+<select id="globalDfSelect">
+{% for val in globalDfMod_options %}
+<option value="{{val}}" {% if config.globalDfMod==val %}selected{% endif %}>{{val}}</option>
+{% endfor %}
+</select>
+</h2>
+</div>
 
-    <!-- 운전자 성향 -->
-    <div class="card">
-        <h2>운전자 성향</h2>
-        <div>
-            <label style="color: #fff; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
-            <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
-            <p style="font-size: 18px; display: flex; justify-content: space-between;">
-                <span style="color: red;">0.8: 매우 타이트</span>
-                <span style="color: green;">2.0: 매우 보수적</span>
-            </p>
-        </div>
-        <div>
-            <label style="color: #fff; font-size: 18px;">가속 민감도: <span id="accel_val">0</span></label>
-            <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
-            <p style="font-size: 18px; display: flex; justify-content: space-between;">
-                <span style="color: red;">0.7: 매우 공격적</span>
-                <span style="color: green;">1.2: 매우 여유</span>
-            </p>
-        </div>
-    </div>
+<!-- 운전자 성향 (읽기 전용) -->
+<div class="card">
+<h2>운전자 성향</h2>
+<div>
+    <label style="color: #fff; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
+    <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
+    <p style="font-size: 18px; display: flex; justify-content: space-between;">
+        <span style="color: red;">0.8: 매우 타이트</span>
+        <span style="color: green;">2.0: 매우 보수적</span>
+    </p>
+</div>
+<div>
+    <label style="color: #fff; font-size: 18px;">가속 민감도: <span id="accel_val">0</span></label>
+    <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
+    <p style="font-size: 18px; display: flex; justify-content: space-between;">
+        <span style="color: red;">0.7: 매우 공격적</span>
+        <span style="color: green;">1.2: 매우 여유</span>
+    </p>
+</div>
+</div>
 
+<!-- 자동 모드 상태 -->
+<div class="card">
+<h2>자동 모드 상태</h2>
+<p id="auto_mode">-</p>
+<p>속도: <span id="vehicle_speed">0</span> km/h</p>
+<p>위도: <span id="vehicle_lat">0</span>, 경도: <span id="vehicle_lon">0</span></p>
+<p>방향: <span id="vehicle_bearing">-</span>°</p>
+<p>통행 시간: <span id="traffic_time">-</span>초</p>
+<p>구간 거리: <span id="traffic_distance">-</span>m</p>
+</div>
+
+<!-- Tmap 데이터 샘플 -->
+<div class="card">
+<h2>Tmap 데이터 샘플</h2>
+<pre id="tmap_data">로딩중...</pre>
+</div>
 </div>
 </body>
 </html>
