@@ -189,12 +189,11 @@ class RoadLimitSpeedServer:
             pass
             """
 
-        if 'request_gps' in json_obj:
-          try:
-            self.remote_gps_addr = self.remote_addr
-            ret = False
-          except:
-            pass
+        try:
+          self.remote_gps_addr = self.remote_addr
+          ret = False
+        except:
+          pass
 
         if 'echo' in json_obj:
           try:
