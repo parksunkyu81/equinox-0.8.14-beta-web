@@ -98,7 +98,7 @@ def road_status():
 
 # ---------------- 차량 상태 ----------------
 @app.route("/vehicle_status")
-def road_status():
+def vehicle_status():
     cars.update(0)
     if cars.updated['carState']:
         data = cars['carState']
