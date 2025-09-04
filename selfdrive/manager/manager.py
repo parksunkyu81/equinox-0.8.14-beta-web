@@ -26,13 +26,10 @@ from selfdrive.hardware.eon.apk import system
 
 sys.path.append(os.path.join(BASEDIR, "pyextra"))
 
-# ---------------------------------------
-# 전역 PubMaster 생성 (managerState 토픽용)
-pm_manager_state = messaging.PubMaster(['managerState'])
-
-
+# ----------------------------
+# manager 초기화
+# ----------------------------
 def manager_init() -> None:
-    # 시스템 시간 설정
     set_time(cloudlog)
 
     params = Params()
@@ -44,6 +41,8 @@ def manager_init() -> None:
         ("HasAcceptedTerms", "0"),
         ("OpenpilotEnabledToggle", "1"),
         ("IsMetric", "1"),
+
+        # HKG
         ("EndToEndToggle", "0"),
         ("UseClusterSpeed", "0"),
         ("LongControlEnabled", "0"),
@@ -51,6 +50,7 @@ def manager_init() -> None:
         ("IsLdwsCar", "0"),
         ("LaneChangeEnabled", "1"),
         ("AutoLaneChangeEnabled", "1"),
+
         ("SccSmootherSlowOnCurves", "1"),
         ("SccSmootherSyncGasPressed", "0"),
         ("StockNaviDecelEnabled", "0"),
@@ -60,16 +60,22 @@ def manager_init() -> None:
         ("ShowDebugUI", "0"),
         ("NewRadarInterface", "0"),
         ("SafeDistanceSpeed", "1"),
+
         ("IsLiveTorque", "1"),
         ("IsLowSpeedFactor", "1"),
         ("E2ELong", "0"),
+
         ("TorqueFriction", "120"),
         ("TorqueMaxLatAccel", "30"),
+
+        # Dynamic TR
         ("CustomTREnabled", "1"),
         ("DynamicTRGap", "long"),
         ("minTR", "0.9"),
         ("globalDfMod", "1.0"),
         ("AccelControl", "eco"),
+
+        # Temp
         ("CruiseGap1", "11"),
         ("CruiseGap2", "13"),
         ("CruiseGap3", "15"),
@@ -77,6 +83,8 @@ def manager_init() -> None:
         ("DynamicTRSpd", "0,20,40,60,110"),
         ("DynamicTRSet", "1.2,1.3,1.4,1.5,1.6"),
         ("cruiseGap", "4"),
+
+        # Driving Close to RoadEdge
         ("CloseToRoadEdge", "1"),
         ("LeftEdgeOffset", "15"),
         ("RightEdgeOffset", "-15"),
@@ -85,18 +93,23 @@ def manager_init() -> None:
     if not PC:
         default_params.append(("LastUpdateTime", datetime.datetime.utcnow().isoformat().encode('utf8')))
 
-    # 기본 파라미터 세팅
+    if params.get_bool("RecordFrontLock"):
+        params.put_bool("RecordFront", True)
+    if not params.get_bool("DisableRadar_Allow"):
+        params.delete("DisableRadar")
+
+    # set unset params
     for k, v in default_params:
         if params.get(k) is None:
             params.put(k, v)
 
-    # Passive 모드 체크
+    # Passive 설정 확인
     if os.getenv("PASSIVE") is not None:
         params.put_bool("Passive", bool(int(os.getenv("PASSIVE", "0"))))
     if params.get("Passive") is None:
         raise Exception("Passive must be set to continue")
 
-    # msgq용 폴더 생성
+    # /dev/shm 생성
     try:
         os.mkdir("/dev/shm")
     except FileExistsError:
@@ -104,7 +117,7 @@ def manager_init() -> None:
     except PermissionError:
         print("WARNING: failed to make /dev/shm")
 
-    # 버전 정보 설정
+    # version & dongle_id
     params.put("Version", get_version())
     params.put("TermsVersion", terms_version)
     params.put("TrainingVersion", training_version)
@@ -112,7 +125,6 @@ def manager_init() -> None:
     params.put("GitBranch", get_short_branch(default=""))
     params.put("GitRemote", get_origin(default=""))
 
-    # dongle id 등록
     reg_res = register(show_spinner=True)
     if reg_res:
         dongle_id = reg_res
@@ -120,16 +132,17 @@ def manager_init() -> None:
         serial = params.get("HardwareSerial")
         raise Exception(f"Registration failed for device {serial}")
     os.environ['DONGLE_ID'] = dongle_id
-
     if not is_dirty():
         os.environ['CLEAN'] = '1'
 
-    # Sentry / Cloudlog 초기화
     sentry.init(sentry.SentryProject.SELFDRIVE)
     cloudlog.bind_global(dongle_id=dongle_id, version=get_version(), dirty=is_dirty(),
                          device=HARDWARE.get_device_type())
 
 
+# ----------------------------
+# manager 준비/정리
+# ----------------------------
 def manager_prepare() -> None:
     for p in managed_processes.values():
         p.prepare()
@@ -143,18 +156,30 @@ def manager_cleanup() -> None:
     cloudlog.info("everything is dead")
 
 
+# ----------------------------
+# manager thread
+# ----------------------------
 def manager_thread() -> None:
     if EON:
-        Process(name="autoshutdownd", target=launcher, args=("selfdrive.autoshutdownd", "autoshutdownd")).start()
+        Process(
+            name="autoshutdownd",
+            target=launcher,
+            args=("selfdrive.autoshutdownd", "autoshutdownd")
+        ).start()
         system("am startservice com.neokii.optool/.MainService")
 
-    Process(name="road_speed_limiter", target=launcher, args=("selfdrive.road_speed_limiter", "road_speed_limiter")).start()
+    Process(
+        name="road_speed_limiter",
+        target=launcher,
+        args=("selfdrive.road_speed_limiter", "road_speed_limiter")
+    ).start()
 
     cloudlog.bind(daemon="manager")
     cloudlog.info("manager start")
     cloudlog.info({"environ": os.environ})
 
     params = Params()
+
     ignore: List[str] = []
     if params.get("DongleId", encoding='utf8') in (None, UNREGISTERED_DONGLE_ID):
         ignore += ["manage_athenad", "uploader"]
@@ -162,14 +187,16 @@ def manager_thread() -> None:
         ignore.append("pandad")
     ignore += [x for x in os.getenv("BLOCK", "").split(",") if len(x) > 0]
 
-    ensure_running(managed_processes.values(), started=False, not_run=ignore)
-
-    if "controlweb" in managed_processes:
-        managed_processes["controlweb"].start()
+    # controlweb 포함 모든 프로세스 start/관리
     ensure_running(managed_processes.values(), started=False, not_run=ignore)
 
     started_prev = False
     sm = messaging.SubMaster(['deviceState'])
+    try:
+        pm = messaging.PubMaster(['managerState'])
+    except messaging.messaging_pyx.MultiplePublishersError:
+        cloudlog.warning("managerState PubMaster 이미 존재. 재사용합니다.")
+        pm = None
 
     while True:
         sm.update()
@@ -185,16 +212,17 @@ def manager_thread() -> None:
 
         started_prev = started
 
-        running = ' '.join("%s%s\u001b[0m" % ("\u001b[32m" if p.proc.is_alive() else "\u001b[31m", p.name)
-                           for p in managed_processes.values() if p.proc)
+        running = ' '.join(
+            "%s%s\u001b[0m" % ("\u001b[32m" if p.proc.is_alive() else "\u001b[31m", p.name)
+            for p in managed_processes.values() if p.proc
+        )
         print(running)
         cloudlog.debug(running)
 
-        # ------------------------------
-        # managerState 메시지 전송 (전역 pm 사용)
-        msg = messaging.new_message('managerState')
-        msg.managerState.processes = [p.get_process_state_msg() for p in managed_processes.values()]
-        pm_manager_state.send(msg)
+        if pm is not None:
+            msg = messaging.new_message('managerState')
+            msg.managerState.processes = [p.get_process_state_msg() for p in managed_processes.values()]
+            pm.send('managerState', msg)
 
         shutdown = False
         for param in ("DoUninstall", "DoShutdown", "DoReboot"):
@@ -207,6 +235,9 @@ def manager_thread() -> None:
             break
 
 
+# ----------------------------
+# main
+# ----------------------------
 def main() -> None:
     prepare_only = os.getenv("PREPAREONLY") is not None
 
@@ -242,9 +273,11 @@ def main() -> None:
         HARDWARE.shutdown()
 
 
+# ----------------------------
+# entry
+# ----------------------------
 if __name__ == "__main__":
     unblock_stdout()
-
     try:
         main()
     except Exception:
@@ -259,5 +292,4 @@ if __name__ == "__main__":
         with TextWindow(error) as t:
             t.wait_for_exit()
         raise
-
     sys.exit(0)
