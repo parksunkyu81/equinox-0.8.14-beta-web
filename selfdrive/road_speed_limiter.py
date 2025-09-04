@@ -72,7 +72,7 @@ class RoadLimitSpeedServer:
 
   def gps_timer(self):
     try:
-      print("===================== gps_timer START =========================")
+      print("===================== gps_timer START ========================= : ", self.remote_gps_addr)
       if self.remote_gps_addr is not None:
         self.gps_sm.update(0)
         if self.gps_sm.updated['gpsLocationExternal']:
