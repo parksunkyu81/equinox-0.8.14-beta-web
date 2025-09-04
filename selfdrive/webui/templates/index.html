@@ -136,7 +136,7 @@ function startAutoMode(type) {
             const lead = await res.json();
 
             const vehicle = await fetch('/vehicle_status').then(r=>r.json());
-            const driver = await fetch('/driver_style').then(r=>r.json());
+            //const driver = await fetch('/driver_style').then(r=>r.json());
             const road = await fetch('/road_status').then(r=>r.json());
 
             // ---------------- 입력 정보 ----------------
