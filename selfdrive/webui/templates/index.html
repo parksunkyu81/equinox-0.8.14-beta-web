@@ -87,8 +87,8 @@ function showAutoInfo(accel, distance, minTR, globalDf){
     autoDiv.style.display = "block";
     document.getElementById("auto_accel").textContent = accel;
     document.getElementById("auto_distance").textContent = distance;
-    document.getElementById("auto_minTR").textContent = minTR;
-    document.getElementById("auto_globalDf").textContent = globalDf;
+    document.getElementById("auto_minTR").textContent = parseFloat(minTR).toFixed(2);
+    document.getElementById("auto_globalDf").textContent = parseFloat(globalDf).toFixed(2);
 }
 function hideAutoInfo(){
     document.getElementById("auto_info").style.display = "none";
@@ -105,16 +105,16 @@ function startAutoMode(type) {
             if(!res.ok) throw "No lead data";
             const lead = await res.json();
 
+            // 초기값 설정 (앞차가 없거나 조건에 맞지 않을 때 기본 프로파일)
             let accel="NORMAL", distance="MEDIUM", minTR=1.2, globalDf=1.0;
 
-            // JSON 키: lead.tr 로 수정
-            if(currentRoadType){
+            if(currentRoadType){  // 고속도로
                 if(lead.speed < 60 || lead.tr > 1.5){
                     accel="SPORT"; distance="LONG"; minTR=1.5; globalDf=1.2;
                 }else{
                     accel="SPORT"; distance="LONG"; minTR=1.3; globalDf=1.1;
                 }
-            }else{
+            }else{   // 시내도로
                 if(lead.speed < 30 || lead.tr > 1.2){
                     accel="ECO"; distance="SHORT"; minTR=1.0; globalDf=1.0;
                 }else{
@@ -122,14 +122,13 @@ function startAutoMode(type) {
                 }
             }
 
-            // UI 반영
+            // UI 반영 + 소수점 2자리
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
-            document.getElementById("minTRSelect").value = minTR;
-            document.getElementById("globalDfSelect").value = globalDf;
+            document.getElementById("minTRSelect").value = parseFloat(minTR).toFixed(2);
+            document.getElementById("globalDfSelect").value = parseFloat(globalDf).toFixed(2);
             sendUpdate();
 
-            // 자동 모드 정보 표시
             showAutoInfo(accel, distance, minTR, globalDf);
 
         }catch(err){
@@ -154,10 +153,10 @@ function selectTraffic(button){
     if(profile){
         document.querySelector(`input[name="accelProfile"][value="${profile.accel}"]`).checked=true;
         document.querySelector(`input[name="distanceProfile"][value="${profile.distance}"]`).checked=true;
-        document.getElementById("minTRSelect").value=profile.minTR;
-        document.getElementById("globalDfSelect").value=profile.globalDfMod;
+        document.getElementById("minTRSelect").value=parseFloat(profile.minTR).toFixed(2);
+        document.getElementById("globalDfSelect").value=parseFloat(profile.globalDfMod).toFixed(2);
 
-        stopAutoMode(); // 수동 선택 시 자동 모드 종료
+        stopAutoMode();
         sendUpdate();
     }else startAutoMode(type);
 }
