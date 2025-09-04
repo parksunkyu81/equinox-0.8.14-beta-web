@@ -19,7 +19,6 @@ html, body {
     -webkit-user-select: none;
     -webkit-touch-callout: none;
 }
-
 .container {
     width: 100%;
     min-height: 100%;
@@ -29,49 +28,30 @@ html, body {
     flex-direction: column;
     gap: 20px;
 }
-
-h1 {
-    text-align: center;
-    margin-bottom: 20px;
-}
-
+h1 { text-align: center; margin-bottom: 20px; }
 .card {
     background: #333;
     border-radius: 12px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.6);
     padding: 10px 15px;
 }
-
-h2 {
-    margin-top: 0;
-    margin-bottom: 10px;
-    color: #32CD32;
-}
-
+h2 { margin-top: 0; margin-bottom: 10px; color: #32CD32; }
 .radio-group {
     display: flex;
     flex-wrap: wrap;
     gap: 15px;
 }
-
 .radio-group label {
     display: flex;
     align-items: center;
     font-weight: bold;
     color: #fff;
 }
-
 .radio-group input[type="radio"] {
     margin-right: 10px;
     transform: scale(1.2);
 }
-
-.select-inline {
-    display: flex;
-    align-items: center;
-    gap: 15px;
-}
-
+.select-inline { display: flex; align-items: center; gap: 15px; }
 select {
     padding: 8px 12px;
     font-size: 1em;
@@ -79,7 +59,6 @@ select {
     border: 1px solid #ccc;
     background: #444;
 }
-
 input[type="range"] {
     width: 100%;
     margin-top: 5px;
@@ -90,7 +69,6 @@ input[type="range"] {
     outline: none;
     pointer-events: none;
 }
-
 input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
     width: 18px;
@@ -99,20 +77,10 @@ input[type="range"]::-webkit-slider-thumb {
     background: #fff;
     pointer-events: none;
 }
-
-p {
-    color: #ccc;
-    font-size: 130%; /* 30% 확대 */
-}
-
+p { color: #ccc; font-size: 130%; }
 @media (max-width: 700px) {
-    .radio-group {
-        flex-direction: column;
-    }
-    .select-inline {
-        flex-direction: column;
-        align-items: flex-start;
-    }
+    .radio-group { flex-direction: column; }
+    .select-inline { flex-direction: column; align-items: flex-start; }
 }
 </style>
 
@@ -133,87 +101,71 @@ function sendUpdate() {
             minTR: minTR,
             globalDfMod: globalDf
         })
-    }).then(response => response.json())
-      .then(data => console.log("Update response:", data))
-      .catch(err => console.error(err));
+    }).then(r => r.json()).then(d => console.log("Update response:", d)).catch(e => console.error(e));
 }
 
 // 운전자 성향 불러오기
 async function loadDriverStyle() {
     try {
-        const response = await fetch('/static/df_driver_style.json?ts=' + Date.now());
-        const data = await response.json();
-
+        const res = await fetch('/static/df_driver_style.json?ts=' + Date.now());
+        const data = await res.json();
         document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
         document.getElementById('accel_val').textContent = data.accel_bias.toFixed(2);
-
         const brakeSlider = document.getElementById('brake_slider');
         const accelSlider = document.getElementById('accel_slider');
         brakeSlider.value = data.brake_bias;
         accelSlider.value = data.accel_bias;
-
         brakeSlider.style.background = getBrakeSliderColor(data.brake_bias);
         accelSlider.style.background = getAccelSliderColor(data.accel_bias);
-
-    } catch (err) {
-        console.error('JSON 불러오기 실패:', err);
-    }
+    } catch (err) { console.error('JSON 불러오기 실패:', err); }
 }
 
 // 슬라이더 색상
 function getBrakeSliderColor(value) {
     const min = 0.8, max = 2.0;
-    const ratio = (value - min) / (max - min);
-    const red = Math.round(255 * (1 - ratio));
-    const green = Math.round(255 * ratio);
-    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
+    const ratio = (value - min)/(max-min);
+    const r = Math.round(255*(1-ratio)), g=Math.round(255*ratio);
+    return `linear-gradient(to right, rgb(${r},${g},0) 0%, rgb(${r},${g},0) 100%)`;
 }
-
 function getAccelSliderColor(value) {
     const min = 0.7, max = 1.2;
-    const ratio = (value - min) / (max - min);
-    const red = Math.round(255 * (1 - ratio));
-    const green = Math.round(255 * ratio);
-    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
+    const ratio = (value - min)/(max-min);
+    const r = Math.round(255*(1-ratio)), g=Math.round(255*ratio);
+    return `linear-gradient(to right, rgb(${r},${g},0) 0%, rgb(${r},${g},0) 100%)`;
 }
 
-// 아이폰 GPS 전송
+// GPS 전송
 function sendGPS() {
     if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(function(position) {
+        navigator.geolocation.getCurrentPosition(pos => {
             fetch("/gps_client", {
                 method: "POST",
                 headers: {"Content-Type": "application/json"},
                 body: JSON.stringify({
-                    latitude: position.coords.latitude,
-                    longitude: position.coords.longitude,
-                    speed: position.coords.speed,
-                    accuracy: position.coords.accuracy
+                    latitude: pos.coords.latitude,
+                    longitude: pos.coords.longitude,
+                    speed: pos.coords.speed,
+                    accuracy: pos.coords.accuracy
                 })
             });
         });
     }
 }
 
-// GPS + 차량 속도 화면 표시
+// GPS + 차량 속도 표시
 async function loadGPS() {
     try {
         const res = await fetch("/gps");
-        if (!res.ok) throw new Error("No GPS data");
+        if(!res.ok) throw new Error("No GPS data");
         const data = await res.json();
-
         document.getElementById("gps_lat").textContent = data.latitude.toFixed(6);
         document.getElementById("gps_lon").textContent = data.longitude.toFixed(6);
-        document.getElementById("gps_speed").textContent = data.speed != null ? data.speed.toFixed(2) : "-";
-        document.getElementById("gps_acc").textContent = data.accuracy != null ? data.accuracy.toFixed(1) : "-";
-        document.getElementById("vehicle_speed").textContent = data.vehicle_speed != null ? data.vehicle_speed.toFixed(1) : "-";
-    } catch (err) {
+        document.getElementById("gps_speed").textContent = data.speed!=null?data.speed.toFixed(2):"-";
+        document.getElementById("gps_acc").textContent = data.accuracy!=null?data.accuracy.toFixed(1):"-";
+        document.getElementById("vehicle_speed").textContent = data.vehicle_speed!=null?data.vehicle_speed.toFixed(1):"-";
+    } catch(err) {
         console.log("GPS load error:", err);
-        document.getElementById("gps_lat").textContent = "-";
-        document.getElementById("gps_lon").textContent = "-";
-        document.getElementById("gps_speed").textContent = "-";
-        document.getElementById("gps_acc").textContent = "-";
-        document.getElementById("vehicle_speed").textContent = "-";
+        ["gps_lat","gps_lon","gps_speed","gps_acc","vehicle_speed"].forEach(id=>document.getElementById(id).textContent="-");
     }
 }
 
@@ -229,14 +181,23 @@ window.onload = function() {
 <body>
 <div class="container">
 
-    <!-- 아이폰 GPS 위치 + 차량 속도 -->
+    <!-- 운전자 성향 카드 예시 -->
     <div class="card">
-        <h2>아이폰 위치 / 차량 속도</h2>
-        <p>위도: <span id="gps_lat" style="font-size:130%;">-</span></p>
-        <p>경도: <span id="gps_lon" style="font-size:130%;">-</span></p>
-        <p>아이폰 속도: <span id="gps_speed" style="font-size:130%;">-</span> km/h</p>
-        <p>정확도: <span id="gps_acc" style="font-size:130%;">-</span> m</p>
-        <p>차량 속도: <span id="vehicle_speed" style="font-size:130%;">-</span> km/h</p>
+        <h2>운전자 성향</h2>
+        <label style="color:#fff;">브레이크 민감도: <span id="brake_val">0</span></label>
+        <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
+        <label style="color:#fff;">가속 민감도: <span id="accel_val">0</span></label>
+        <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
+    </div>
+
+    <!-- 휴대폰 GPS + 차량 속도 -->
+    <div class="card">
+        <h2>휴대폰 위치 / 차량 속도</h2>
+        <p>위도: <span id="gps_lat">-</span></p>
+        <p>경도: <span id="gps_lon">-</span></p>
+        <p>휴대폰 속도: <span id="gps_speed">-</span> km/h</p>
+        <p>정확도: <span id="gps_acc">-</span> m</p>
+        <p>차량 속도: <span id="vehicle_speed">-</span> km/h</p>
     </div>
 
 </div>
