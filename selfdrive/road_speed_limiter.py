@@ -76,6 +76,7 @@ class RoadLimitSpeedServer:
       if self.remote_gps_addr is not None:
         self.gps_sm.update(0)
         print("===================== gps_timer location GET ========================= 1")
+        print("SubMaster keys:", self.gps_sm.rcv_frames)
         if self.gps_sm.updated['gpsLocationExternal']:
 
           print("===================== gps_timer location GET ========================= 2")
