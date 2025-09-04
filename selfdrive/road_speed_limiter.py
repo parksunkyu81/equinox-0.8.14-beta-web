@@ -75,9 +75,10 @@ class RoadLimitSpeedServer:
       print("===================== gps_timer START ========================= : ", self.remote_gps_addr)
       if self.remote_gps_addr is not None:
         self.gps_sm.update(0)
+        print("===================== gps_timer location GET ========================= 1")
         if self.gps_sm.updated['gpsLocationExternal']:
 
-          print("===================== gps_timer location GET =========================")
+          print("===================== gps_timer location GET ========================= 2")
           location = self.gps_sm['gpsLocationExternal']
 
           print("GPS 위치 데이터:")
@@ -188,7 +189,7 @@ class RoadLimitSpeedServer:
           except:
             pass
             """
-
+        # GPS 정보 요청 [PSK]
         try:
           self.remote_gps_addr = self.remote_addr
           ret = False
