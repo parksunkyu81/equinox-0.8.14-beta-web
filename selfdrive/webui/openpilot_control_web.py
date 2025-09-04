@@ -3,17 +3,12 @@ from common.params import Params
 import cereal.messaging as messaging
 from common.realtime import sec_since_boot
 
-import sys
-# 외부 모듈 경로 추가 (/data/openpilot/selfdrive/)
-sys.path.append("/data/openpilot/selfdrive/")
-
-# 외부 모듈 import
-from road_speed_limiter import RoadSpeedLimiter
-
-# 서버 인스턴스 생성
-road_server = RoadSpeedLimiter()
+from selfdrive.road_speed_limiter import road_speed_limiter_get_max_speed, road_speed_limiter_get_active, \
+    get_road_speed_limiter
 
 app = Flask(__name__, static_folder='static', template_folder='templates')
+
+sm = messaging.SubMaster(['roadLimitSpeed'])
 
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
 DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
@@ -71,16 +66,22 @@ def update():
 
 @app.route("/road_status")
 def road_status():
-    """실시간 roadLimitSpeed 정보 반환"""
-    road_limit_speed = road_server.get_limit_val("road_limit_speed", 0)
-    is_highway = road_server.get_limit_val("is_highway", False)
-    cam_type = road_server.get_limit_val("camType", 0)
-
-    return jsonify({
-        "road_limit_speed": road_limit_speed,
-        "is_highway": is_highway,
-        "cam_type": cam_type
-    })
+    sm.update(0)  # 최신 값 가져오기
+    if sm.updated['roadLimitSpeed']:
+        data = sm['roadLimitSpeed']
+        return jsonify({
+            "active": data.active,
+            "road_limit_speed": data.roadLimitSpeed,
+            "isHighway": data.isHighway,
+            "camType": data.camType,
+            "camLimitSpeedLeftDist": data.camLimitSpeedLeftDist,
+            "camLimitSpeed": data.camLimitSpeed,
+            "sectionLimitSpeed": data.sectionLimitSpeed,
+            "sectionLeftDist": data.sectionLeftDist,
+            "camSpeedFactor": data.camSpeedFactor
+        })
+    else:
+        return jsonify({"error": "No road limit data"}), 503
 
 # static 폴더에 있는 df_driver_style.json 서빙
 @app.route('/static/<path:filename>')
