@@ -68,6 +68,25 @@ async function loadDriverStyle() {
     } catch(err){ console.error(err); }
 }
 
+// ---------------- driver style 가져오기 ----------------
+async function getDriverStyle() {
+    try {
+        const res = await fetch('/static/df_driver_style.json?ts=' + Date.now());
+        if(!res.ok) throw "Failed to fetch driver style";
+        const data = await res.json();
+
+        // 필요한 값만 리턴
+        return {
+            brake_bias: parseFloat(data.brake_bias),
+            accel_bias: parseFloat(data.accel_bias)
+        };
+    } catch(err) {
+        console.error(err);
+        // 에러 시 기본값 리턴
+        return { brake_bias: 0.5, accel_bias: 0.5 };
+    }
+}
+
 // ---------------- 슬라이더 색상 ----------------
 function getBrakeSliderColor(value) {
     const min=0.8, max=2.0; const ratio=(value-min)/(max-min);
@@ -128,14 +147,10 @@ function startAutoMode(type) {
             const roadType = currentRoadType;
             //const driverAggressiveness = driver.aggressiveness || 1.0;
             // ---------------- driverAggressiveness 계산 ----------------
-            const res = await fetch('/static/df_driver_style.json?ts=' + Date.now());
-            const data = await res.json();
-
-            const brakeBias = parseFloat(data.brake_bias);
-            const accelBias = parseFloat(data.accel_bias);
+            const driver = await getDriverStyle();
             const driverAggressiveness = calculateDriverAggressiveness(
-                parseFloat(brakeBias),
-                parseFloat(accelBias)
+                driver.brake_bias,
+                driver.accel_bias
             );
 
             const roadCurve = road.curvature || 0.0;
@@ -214,7 +229,7 @@ function stopAutoMode(){
 // ---------------- 교통 버튼 선택 ----------------
 function selectTraffic(button){
     document.querySelectorAll('#trafficButtons button').forEach(btn => btn.classList.remove('selected'));
-    button.classList.add('selected');
+    button.classList.add('selected');const res = await fetch('/static/df_driver
     const type = button.getAttribute('data-type');
     const profile = trafficProfiles[type];
     if(profile){
