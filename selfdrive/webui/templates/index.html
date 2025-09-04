@@ -191,6 +191,9 @@ function startAutoMode(type) {
                 distanceScore += 0.1;
             } // 직선은 변화 없음
 
+            console.log('accelScore : ' + accelScore);
+            console.log('distanceScore : ' + distanceScore);
+
             // ---------------- 프로필 결정 ----------------
             let accel = "NORMAL";
             if(accelScore > 1.5) accel = "SPORT";
