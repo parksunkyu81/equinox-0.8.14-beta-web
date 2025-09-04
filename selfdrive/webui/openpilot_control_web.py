@@ -84,7 +84,7 @@ def publish_controlsState():
     print("Published controlsState:", cs)
 
 def get_vehicle_status():
-    gps_sm = road_server.gps_sm
+    """gps_sm = road_server.gps_sm
     gps_sm.update(0)
     if gps_sm.updated['gpsLocationExternal']:
         loc = gps_sm['gpsLocationExternal']
@@ -93,7 +93,7 @@ def get_vehicle_status():
             "lon": loc.longitude,
             "speed": loc.speed,
             "bearingDeg": loc.bearingDeg
-        }
+        }"""
     return None
 
 # -----------------------
