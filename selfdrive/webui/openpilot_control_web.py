@@ -20,12 +20,22 @@ client_gps = {}
 def gps_client():
     global client_gps
     data = request.json
+
+    speed_m_s = data.get("speed")  # 단위: m/s
+    speed_kmh = None
+    if speed_m_s is not None:
+        try:
+            speed_kmh = float(speed_m_s) * 3.6  # km/h 변환
+        except (ValueError, TypeError):
+            speed_kmh = None
+
     client_gps = {
         "latitude": data.get("latitude"),
         "longitude": data.get("longitude"),
-        "speed": data.get("speed"),
+        "speed": speed_kmh,   # ✅ 변환된 값
         "accuracy": data.get("accuracy")
     }
+    print("📍 클라이언트 GPS 업데이트:", client_gps)
     return jsonify({"status": "ok"})
 
 @app.route("/gps")

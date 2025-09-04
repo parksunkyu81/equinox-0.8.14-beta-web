@@ -218,7 +218,7 @@ window.onload = function() {
     loadDriverStyle();
     setInterval(loadDriverStyle, 10000);
     setInterval(sendGPS, 2000);
-    setInterval(loadGPS, 2000);
+    setInterval(loadGPS, 2000);  // 2초
 };
 </script>
 </head>
@@ -293,10 +293,10 @@ window.onload = function() {
     <!-- 아이폰 GPS 위치 -->
     <div class="card">
         <h2>아이폰 위치</h2>
-        <p>위도: <span id="gps_lat">-</span></p>
-        <p>경도: <span id="gps_lon">-</span></p>
-        <p>속도: <span id="gps_speed">-</span> m/s</p>
-        <p>정확도: <span id="gps_acc">-</span> m</p>
+            <p style="font-size: 130%;">위도: <span id="gps_lat" style="font-size:130%;">-</span></p>
+            <p style="font-size: 130%;">경도: <span id="gps_lon" style="font-size:130%;">-</span></p>
+            <p style="font-size: 130%;">속도: <span id="gps_speed" style="font-size:130%;">-</span> m/s</p>
+            <p style="font-size: 130%;">정확도: <span id="gps_acc" style="font-size:130%;">-</span> m</p>
     </div>
 
 </div>
