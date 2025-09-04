@@ -44,6 +44,7 @@ class RoadLimitSpeedServer:
     self.gps_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     self.gps_event = threading.Event()
+    print("========================= NDA INIT =================================")
     gps_thread = Thread(target=self.gps_thread, args=[])
     gps_thread.setDaemon(True)
     gps_thread.start()
