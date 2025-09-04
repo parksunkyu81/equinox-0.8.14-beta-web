@@ -6,12 +6,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <style>
 html, body {
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
-    font-family: Arial, sans-serif;
-    font-size: 90%;
+    margin: 0; padding: 0;
+    width: 100%; height: 100%;
+    font-family: Arial, sans-serif; font-size: 90%;
     background: #000;
     touch-action: pan-x pan-y;
     overscroll-behavior: none;
@@ -21,13 +18,9 @@ html, body {
 }
 
 .container {
-    width: 100%;
-    min-height: 100%;
-    padding: 20px;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    gap: 20px;
+    width: 100%; min-height: 100%;
+    padding: 20px; box-sizing: border-box;
+    display: flex; flex-direction: column; gap: 20px;
 }
 
 h1 { text-align: center; margin-bottom: 20px; }
@@ -39,72 +32,39 @@ h1 { text-align: center; margin-bottom: 20px; }
     padding: 10px 15px;
 }
 
-h2 {
-    margin-top: 0;
-    margin-bottom: 10px;
-    color: #32CD32;
-}
+h2 { margin-top: 0; margin-bottom: 10px; color: #32CD32; }
 
-.radio-group {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 15px;
-}
-
-.radio-group label {
-    display: flex;
-    align-items: center;
-    font-weight: bold;
-    color: #fff;
-}
-
-.radio-group input[type="radio"] {
-    margin-right: 10px;
-    transform: scale(1.2);
-}
-
-.select-inline {
-    display: flex;
-    align-items: center;
-    gap: 15px;
-}
-
-select {
-    padding: 8px 12px;
-    font-size: 1em;
-    border-radius: 6px;
-    border: 1px solid #ccc;
-    background: #444;
-}
+.radio-group { display: flex; flex-wrap: wrap; gap: 15px; }
+.radio-group label { display: flex; align-items: center; font-weight: bold; color: #fff; }
+.radio-group input[type="radio"] { margin-right: 10px; transform: scale(1.2); }
+.select-inline { display: flex; align-items: center; gap: 15px; }
+select { padding: 8px 12px; font-size: 1em; border-radius: 6px; border: 1px solid #ccc; background: #444; }
 
 input[type="range"] {
-    width: 100%;
-    margin-top: 5px;
-    -webkit-appearance: none;
-    height: 12px;
-    border-radius: 6px;
-    background: #444;
-    outline: none;
-    pointer-events: none;
+    width: 100%; margin-top: 5px;
+    -webkit-appearance: none; height: 12px;
+    border-radius: 6px; background: #444; outline: none; pointer-events: none;
 }
 
 input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: #fff;
-    pointer-events: none;
+    -webkit-appearance: none; width: 18px; height: 18px;
+    border-radius: 50%; background: #fff; pointer-events: none;
 }
 
 p { color: #ccc; font-size: 16px; }
+
+.radio-group button {
+    padding: 8px 12px; border-radius: 6px; border: none; margin-right: 10px;
+    cursor: pointer; font-weight: bold; background: #666; color: #fff;
+}
+.radio-group button.selected { background: #5C3A21; } /* 진한 갈색 */
+.radio-group button:disabled { opacity: 0.4; cursor: not-allowed; }
 
 @media (max-width: 700px) {
     .radio-group { flex-direction: column; }
     .select-inline { flex-direction: column; align-items: flex-start; }
 }
 </style>
-
 <script>
 // ---------------- 운전자 설정 전송 ----------------
 function sendUpdate() {
@@ -156,7 +116,6 @@ function getBrakeSliderColor(value) {
     const green = Math.round(255 * ratio);
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
-
 function getAccelSliderColor(value) {
     const min = 0.7, max = 1.2;
     const ratio = (value - min) / (max - min);
@@ -165,15 +124,51 @@ function getAccelSliderColor(value) {
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
 
-// ---------------- 도로 타입 표시 ----------------
+// ---------------- 교통 상태 버튼 ----------------
+const trafficProfiles = {
+    city_slow:   { accel: "ECO", distance: "SHORT", minTR: "1.0", globalDfMod: "1.0" },
+    city_fast:   { accel: "NORMAL", distance: "MEDIUM", minTR: "1.2", globalDfMod: "1.1" },
+    highway_slow:{ accel: "SPORT", distance: "LONG", minTR: "1.5", globalDfMod: "1.2" },
+    highway_fast:{ accel: "SPORT", distance: "LONG", minTR: "1.3", globalDfMod: "1.1" }
+};
+let currentRoadType = null;
+
+function updateTrafficButtons(isHighway) {
+    currentRoadType = isHighway;
+    const buttons = document.querySelectorAll('#trafficButtons button');
+    buttons.forEach(btn => {
+        const type = btn.getAttribute('data-type');
+        if ((isHighway && type.includes('highway')) || (!isHighway && type.includes('city'))) {
+            btn.disabled = false;
+        } else {
+            btn.disabled = true;
+            btn.classList.remove('selected');
+        }
+    });
+}
+
+function selectTraffic(button) {
+    const type = button.getAttribute('data-type');
+    document.querySelectorAll('#trafficButtons button').forEach(btn => btn.classList.remove('selected'));
+    button.classList.add('selected');
+
+    const profile = trafficProfiles[type];
+    document.querySelector(`input[name="accelProfile"][value="${profile.accel}"]`).checked = true;
+    document.querySelector(`input[name="distanceProfile"][value="${profile.distance}"]`).checked = true;
+    document.getElementById("minTRSelect").value = profile.minTR;
+    document.getElementById("globalDfSelect").value = profile.globalDfMod;
+
+    sendUpdate();
+}
+
+// ---------------- 도로 타입 로드 ----------------
 async function loadRoadType() {
     try {
         const res = await fetch("/road_status");
-        if (!res.ok) throw new Error("No road limit data");
         const data = await res.json();
-
         const typeText = data.isHighway ? "고속도로" : "일반도로/국도";
         document.getElementById("road_type").textContent = typeText;
+        updateTrafficButtons(data.isHighway);
     } catch (err) {
         console.error("도로 타입 로드 오류:", err);
         document.getElementById("road_type").textContent = "-";
@@ -266,6 +261,18 @@ window.onload = function() {
             현재 도로: <span id="road_type">-</span>
         </p>
     </div>
+
+    <!-- 교통 상태 버튼 -->
+    <div class="card">
+        <h2>도로/교통 상태</h2>
+        <div class="radio-group" id="trafficButtons">
+            <button data-type="city_slow" onclick="selectTraffic(this)">막히는 시내</button>
+            <button data-type="city_fast" onclick="selectTraffic(this)">안 막히는 시내</button>
+            <button data-type="highway_slow" onclick="selectTraffic(this)">막히는 고속도로</button>
+            <button data-type="highway_fast" onclick="selectTraffic(this)">안 막히는 고속도로</button>
+        </div>
+    </div>
+
 
 </div>
 </body>
