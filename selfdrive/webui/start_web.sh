@@ -6,7 +6,7 @@
 PYTHON=$(which python3)
 
 # Flask 서버 경로
-WEB_APP="/data/openpilot/selfdrive/webui/openpilot_control_web"
+WEB_APP="/data/openpilot/selfdrive/webui/openpilot_control_web.py"
 
 # 서버 실행 (백그라운드)
 $PYTHON $WEB_APP &
