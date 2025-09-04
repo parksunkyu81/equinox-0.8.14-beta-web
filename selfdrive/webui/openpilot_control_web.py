@@ -6,6 +6,8 @@ from common.realtime import sec_since_boot
 
 app = Flask(__name__, static_folder='static', template_folder='templates')
 
+sm = messaging.SubMaster(['radarState'])
+
 # ---------------- 기본 옵션 ----------------
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
 DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
@@ -61,6 +63,17 @@ def update():
 
     publish_controlsState()
     return jsonify({"status": "ok"})
+
+@app.route("/lead_status")
+def lead_status():
+    sm.update(0)
+    if sm['radarState'].leadOne.status:
+        speed = sm['radarState'].leadOne.vLeadK  # 상대속도
+        tr = sm['radarState'].leadOne.dRel / max(sm['radarState'].leadOne.vLead, 1e-3)
+        return jsonify({"speed": speed, "tr": tr})
+    else:
+        return jsonify({"speed": 0, "tr": 999})
+
 
 # ---------------- 도로 상태 ----------------
 @app.route("/road_status")
