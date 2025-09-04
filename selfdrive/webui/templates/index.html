@@ -97,7 +97,7 @@ function hideAutoInfo(){
 // ---------------- 자동 모드 시작 ----------------
 function startAutoMode(type) {
     if(autoInterval) clearInterval(autoInterval);
-    hideAutoInfo();  // 시작할 때 빈 박스는 숨김
+    hideAutoInfo();
 
     autoInterval = setInterval(async ()=>{
         try{
@@ -105,7 +105,6 @@ function startAutoMode(type) {
             if(!res.ok) throw "No lead data";
             const lead = await res.json();
 
-            // 초기값 설정 (앞차가 없거나 조건에 맞지 않을 때 기본 프로파일)
             let accel="NORMAL", distance="MEDIUM", minTR=1.2, globalDf=1.0;
 
             if(currentRoadType){  // 고속도로
@@ -122,7 +121,6 @@ function startAutoMode(type) {
                 }
             }
 
-            // UI 반영 + 소수점 1자리
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
             document.getElementById("minTRSelect").value = parseFloat(minTR).toFixed(1);
@@ -133,7 +131,7 @@ function startAutoMode(type) {
 
         }catch(err){
             console.error(err);
-            hideAutoInfo(); // 오류 시 박스 숨김
+            hideAutoInfo();
         }
     }, 1000);
 }
@@ -161,13 +159,25 @@ function selectTraffic(button){
     }else startAutoMode(type);
 }
 
-// ---------------- 도로 타입 로드 ----------------
+// ---------------- 도로 타입 로드 + 버튼 활성화 ----------------
 async function loadRoadType() {
     try{
         const res = await fetch("/road_status");
         const data = await res.json();
-        document.getElementById("road_type").textContent = data.isHighway?"고속도로":"일반도로/국도";
-        currentRoadType = data.isHighway;
+        const isHighway = data.isHighway;
+        document.getElementById("road_type").textContent = isHighway?"고속도로":"일반도로/국도";
+        currentRoadType = isHighway;
+
+        // 버튼 활성/비활성
+        document.querySelectorAll('#trafficButtons button').forEach(btn=>{
+            const type = btn.getAttribute('data-type');
+            if(isHighway){
+                btn.disabled = !type.startsWith("highway");
+            }else{
+                btn.disabled = !type.startsWith("city");
+            }
+        });
+
     }catch(err){ console.error(err); document.getElementById("road_type").textContent="-"; }
 }
 
