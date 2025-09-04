@@ -113,7 +113,7 @@ def static_files(filename):
 
 # ---------------- 엔트리포인트 ----------------
 def main():
-    app.run(host="0.0.0.0", port=8080, debug=False, threaded=True, ssl_context="adhoc")
-
+    #app.run(host="0.0.0.0", port=8080, debug=False, threaded=True, ssl_context="adhoc")
+    app.run(host="0.0.0.0", port=8080, debug=False, threaded=True)
 if __name__ == "__main__":
     main()
