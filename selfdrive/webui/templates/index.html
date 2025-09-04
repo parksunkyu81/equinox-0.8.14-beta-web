@@ -87,8 +87,8 @@ function showAutoInfo(accel, distance, minTR, globalDf){
     autoDiv.style.display = "block";
     document.getElementById("auto_accel").textContent = accel;
     document.getElementById("auto_distance").textContent = distance;
-    document.getElementById("auto_minTR").textContent = parseFloat(minTR).toFixed(2);
-    document.getElementById("auto_globalDf").textContent = parseFloat(globalDf).toFixed(2);
+    document.getElementById("auto_minTR").textContent = parseFloat(minTR).toFixed(1);
+    document.getElementById("auto_globalDf").textContent = parseFloat(globalDf).toFixed(1);
 }
 function hideAutoInfo(){
     document.getElementById("auto_info").style.display = "none";
@@ -122,11 +122,11 @@ function startAutoMode(type) {
                 }
             }
 
-            // UI 반영 + 소수점 2자리
+            // UI 반영 + 소수점 1자리
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
-            document.getElementById("minTRSelect").value = parseFloat(minTR).toFixed(2);
-            document.getElementById("globalDfSelect").value = parseFloat(globalDf).toFixed(2);
+            document.getElementById("minTRSelect").value = parseFloat(minTR).toFixed(1);
+            document.getElementById("globalDfSelect").value = parseFloat(globalDf).toFixed(1);
             sendUpdate();
 
             showAutoInfo(accel, distance, minTR, globalDf);
@@ -153,8 +153,8 @@ function selectTraffic(button){
     if(profile){
         document.querySelector(`input[name="accelProfile"][value="${profile.accel}"]`).checked=true;
         document.querySelector(`input[name="distanceProfile"][value="${profile.distance}"]`).checked=true;
-        document.getElementById("minTRSelect").value=parseFloat(profile.minTR).toFixed(2);
-        document.getElementById("globalDfSelect").value=parseFloat(profile.globalDfMod).toFixed(2);
+        document.getElementById("minTRSelect").value=parseFloat(profile.minTR).toFixed(1);
+        document.getElementById("globalDfSelect").value=parseFloat(profile.globalDfMod).toFixed(1);
 
         stopAutoMode();
         sendUpdate();
@@ -209,12 +209,12 @@ window.onload = function(){
     <div class="card">
         <h2>최소 안전거리
             <select id="minTRSelect" onchange="sendUpdate()">{% for val in minTR_options %}
-                <option value="{{val}}" {% if config.minTR==val %}selected{% endif %}>{{val}}</option>{% endfor %}
+                <option value="{{val}}" {% if config.minTR==val %}selected{% endif %}>{{val | float | round(1)}}</option>{% endfor %}
             </select>
         </h2>
         <h2>안전거리 배율
             <select id="globalDfSelect" onchange="sendUpdate()">{% for val in globalDfMod_options %}
-                <option value="{{val}}" {% if config.globalDfMod==val %}selected{% endif %}>{{val}}</option>{% endfor %}
+                <option value="{{val}}" {% if config.globalDfMod==val %}selected{% endif %}>{{val | float | round(1)}}</option>{% endfor %}
             </select>
         </h2>
     </div>
