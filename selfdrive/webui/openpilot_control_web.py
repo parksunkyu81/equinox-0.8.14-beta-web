@@ -99,14 +99,18 @@ def road_status():
 # ---------------- 차량 상태 ----------------
 @app.route("/vehicle_status")
 def vehicle_status():
-    cars.update(0)
-    if cars.updated['carState']:
-        data = cars['carState']
-        return jsonify({
-            "vEgo": data.vEgo
-        })
-    else:
-        return jsonify({"error": "No vehicle limit data"}), 503
+    try:
+        cars.update(0)  # 최신 데이터 갱신
+        if 'carState' in cars.updated and cars.updated['carState']:
+            data = cars['carState']
+            speed_kph = round(float(data.vEgo) * 3.6, 2)  # km/h 변환, 소수점 2자리
+            return jsonify({
+                "speed": speed_kph
+            })
+        else:
+            return jsonify({"error": "No vehicle data available"}), 503
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 # ---------------- static 파일 서빙 ----------------

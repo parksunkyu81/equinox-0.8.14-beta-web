@@ -140,7 +140,7 @@ function startAutoMode(type) {
             const road = await fetch('/road_status').then(r=>r.json());
 
             // ---------------- 입력 정보 ----------------
-            const speed = vehicle.speed * 3.6;         // km/h로 변환, 차량 속도
+            const speed = vehicle.speed;
             const leadSpeed = lead.speed;
             const leadDistance = lead.distance;
             const tr = lead.tr;
