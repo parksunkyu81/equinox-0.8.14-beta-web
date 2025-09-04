@@ -94,33 +94,79 @@ function hideAutoInfo(){
     document.getElementById("auto_info").style.display = "none";
 }
 
-// ---------------- 자동 모드 시작 ----------------
+// ---------------- 고도화 자동 모드 시작 (곡선도 세분화 적용) ----------------
 function startAutoMode(type) {
     if(autoInterval) clearInterval(autoInterval);
     hideAutoInfo();
 
-    autoInterval = setInterval(async ()=>{
-        try{
+    autoInterval = setInterval(async () => {
+        try {
             const res = await fetch('/lead_status');
             if(!res.ok) throw "No lead data";
             const lead = await res.json();
 
-            let accel="NORMAL", distance="MEDIUM", minTR=1.2, globalDf=1.0;
+            const vehicle = await fetch('/vehicle_status').then(r=>r.json());
+            const driver = await fetch('/driver_style').then(r=>r.json());
+            const road = await fetch('/road_status').then(r=>r.json());
 
-            if(currentRoadType){  // 고속도로
-                if(lead.speed < 60 || lead.tr > 1.5){
-                    accel="SPORT"; distance="LONG"; minTR=1.5; globalDf=1.2;
-                }else{
-                    accel="SPORT"; distance="LONG"; minTR=1.3; globalDf=1.1;
-                }
-            }else{   // 시내도로
-                if(lead.speed < 30 || lead.tr > 1.2){
-                    accel="ECO"; distance="SHORT"; minTR=1.0; globalDf=1.0;
-                }else{
-                    accel="NORMAL"; distance="MEDIUM"; minTR=1.2; globalDf=1.1;
-                }
-            }
+            // ---------------- 입력 정보 ----------------
+            const speed = vehicle.speed;
+            const leadSpeed = lead.speed;
+            const leadDistance = lead.distance;
+            const tr = lead.tr;
+            const roadType = currentRoadType;
+            const driverAggressiveness = driver.aggressiveness || 1.0;
+            const roadCurve = road.curvature || 0.0;
 
+            // ---------------- 점수 계산 ----------------
+            let accelScore = 1.0, distanceScore = 1.0;
+
+            // 1) 속도 차
+            const speedDiff = leadSpeed - speed;
+            if(speedDiff < -10) accelScore += 0.5;
+            if(speedDiff > 10) accelScore -= 0.5;
+
+            // 2) 앞차 거리
+            if(leadDistance < 20) distanceScore += 0.5;
+            else if(leadDistance > 50) distanceScore -= 0.3;
+
+            // 3) TR 기반
+            if(tr < 1.0) distanceScore += 0.5;
+            else if(tr > 1.5) distanceScore -= 0.3;
+
+            // 4) 운전자 성향
+            accelScore *= driverAggressiveness;
+            distanceScore *= driverAggressiveness;
+
+            // 5) 도로 타입
+            if(roadType) { accelScore += 0.2; distanceScore += 0.3; }
+            else { accelScore -= 0.2; distanceScore -= 0.2; }
+
+            // 6) 곡선도 세분화 가산점
+            if(roadCurve >= 0.1) { // 급커브
+                accelScore -= 0.5;
+                distanceScore += 0.5;
+            } else if(roadCurve >= 0.05) { // 중간 커브
+                accelScore -= 0.3;
+                distanceScore += 0.3;
+            } else if(roadCurve >= 0.02) { // 약한 커브
+                accelScore -= 0.1;
+                distanceScore += 0.1;
+            } // 직선은 변화 없음
+
+            // ---------------- 프로필 결정 ----------------
+            let accel = "NORMAL";
+            if(accelScore > 1.5) accel = "SPORT";
+            else if(accelScore < 0.8) accel = "ECO";
+
+            let distance = "MEDIUM";
+            if(distanceScore > 1.5) distance = "LONG";
+            else if(distanceScore < 0.8) distance = "SHORT";
+
+            const minTR = Math.max(1.0, Math.min(2.0, 1.2 * distanceScore));
+            const globalDf = Math.max(1.0, Math.min(1.5, 1.0 * accelScore));
+
+            // ---------------- UI 적용 ----------------
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
             document.getElementById("minTRSelect").value = parseFloat(minTR).toFixed(1);
@@ -129,12 +175,13 @@ function startAutoMode(type) {
 
             showAutoInfo(accel, distance, minTR, globalDf);
 
-        }catch(err){
+        } catch(err) {
             console.error(err);
             hideAutoInfo();
         }
     }, 1000);
 }
+
 
 // ---------------- 자동 모드 종료 ----------------
 function stopAutoMode(){
