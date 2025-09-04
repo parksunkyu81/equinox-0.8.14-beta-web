@@ -8,10 +8,10 @@ import sys
 sys.path.append("/data/openpilot/selfdrive/")
 
 # 외부 모듈 import
-from road_limit_speed_server import RoadLimitSpeedServer
+from road_speed_limiter import RoadSpeedLimiter
 
 # 서버 인스턴스 생성
-road_server = RoadLimitSpeedServer()
+road_server = RoadSpeedLimiter()
 
 app = Flask(__name__, static_folder='static', template_folder='templates')
 
