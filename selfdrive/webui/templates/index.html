@@ -54,11 +54,18 @@ input[type="range"]::-webkit-slider-thumb {
 p { color: #ccc; font-size: 16px; }
 
 .radio-group button {
-    padding: 8px 12px; border-radius: 6px; border: none; margin-right: 10px;
+    padding: 10px 12px; /* 기존보다 높이 20% 증가 */
+    border-radius: 6px; border: none; margin-right: 10px;
     cursor: pointer; font-weight: bold; background: #666; color: #fff;
+    height: 48px; /* 버튼 높이 기본값보다 20% 증가 */
 }
-.radio-group button.selected { background: #5C3A21; } /* 진한 갈색 */
-.radio-group button:disabled { opacity: 0.4; cursor: not-allowed; }
+.radio-group button.selected {
+    background: #FFD700; /* 노란색 */
+    color: #000; /* 글자색 검정으로 가독성 확보 */
+}
+.radio-group button:disabled {
+    opacity: 0.4; cursor: not-allowed;
+}
 
 @media (max-width: 700px) {
     .radio-group { flex-direction: column; }
