@@ -17,6 +17,7 @@ params = Params()
 pm = messaging.PubMaster(['controlsState'])
 sm = messaging.SubMaster(['roadLimitSpeed'])
 rs = messaging.SubMaster(['radarState'])
+cars = messaging.SubMaster(['carState'])
 
 # ---------------- controlsState 송신 ----------------
 def publish_controlsState():
@@ -94,6 +95,19 @@ def road_status():
         })
     else:
         return jsonify({"error": "No road limit data"}), 503
+
+# ---------------- 차량 상태 ----------------
+@app.route("/vehicle_status")
+def road_status():
+    cars.update(0)
+    if cars.updated['carState']:
+        data = cars['carState']
+        return jsonify({
+            "vEgo": data.vEgo
+        })
+    else:
+        return jsonify({"error": "No vehicle limit data"}), 503
+
 
 # ---------------- static 파일 서빙 ----------------
 @app.route('/static/<path:filename>')
