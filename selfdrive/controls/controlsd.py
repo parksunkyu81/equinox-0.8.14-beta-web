@@ -753,6 +753,31 @@ class Controls:
         # Check if openpilot is engaged
         self.enabled = self.active or self.state == State.preEnabled
 
+    def publish_logs(self, CS, start_time, actuators, lac_log):
+        # ---------------- controlsState ----------------
+        msg = messaging.new_message('controlsState')
+        cs = msg.controlsState
+
+        # 기존 제어 관련 필드 설정 (예: vEgo, curvature 등)
+        cs.longControlState = self.long_control.state
+        cs.vEgo = CS.vEgo
+        cs.steeringAngleDesiredDeg = actuators.steeringAngleDeg
+        # ... (원래 있던 값들 유지)
+
+        # ---------------- 사용자 Params 반영 ----------------
+        cs.accelProfile = self.params.get("AccelControl", encoding="utf8") or "NORMAL"
+        cs.dynamicTRMode = self.params.get("DynamicTRGap", encoding="utf8") or "MEDIUM"
+        cs.minTR = float(self.params.get("minTR", encoding="utf8") or 1.0)
+        cs.globalDfMod = float(self.params.get("globalDfMod", encoding="utf8") or 1.0)
+
+        cs.startMonoTime = int(sec_since_boot() * 1e9)
+
+        # 퍼블리시
+        try:
+            self.pm.send('controlsState', msg)
+        except Exception as e:
+            cloudlog.warning(f"[controlsd] controlsState publish error: {e}")
+
     def state_control(self, CS):
         """Given the state, this function returns an actuators packet"""
 
