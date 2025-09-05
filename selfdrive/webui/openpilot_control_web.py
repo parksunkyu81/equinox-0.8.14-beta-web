@@ -7,7 +7,7 @@ import socket
 import time
 import math
 import json
-import requests, Response
+import requests
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
@@ -139,7 +139,7 @@ def traffic_status():
         return jsonify({"error": "No GPS data"}), 503
 
     try:
-        data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)  # 동기 호출
+        data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -147,9 +147,7 @@ def traffic_status():
         return jsonify({"error": "No traffic data"}), 500
 
     nearby = filter_nearby_segments(lat, lon, data["features"])
-
-    # 한글 깨짐 방지
-    return Response(json.dumps({"traffic": nearby}, ensure_ascii=False), mimetype="application/json")
+    return jsonify(json.loads(json.dumps({"traffic": nearby}, ensure_ascii=False)))
 
 def gps_listener():
     global last_gps_status
