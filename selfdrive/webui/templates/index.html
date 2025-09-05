@@ -140,6 +140,12 @@ window.addEventListener('DOMContentLoaded', ()=>{
         defaultTrafficBtn.classList.add('selected');
         selectTraffic(defaultTrafficBtn);
     }
+    // **기본 도로 버튼 선택: 일반도로**
+    const defaultRoadBtn = document.querySelector('#roadTypeButtons button[data-type="city"]');
+    if(defaultRoadBtn){
+        defaultRoadBtn.classList.add('selected');
+        selectRoadType(defaultRoadBtn);
+    }
 });
 
 // ---------------- 운전자 설정 전송 ----------------
