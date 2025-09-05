@@ -148,20 +148,32 @@ function sendUpdate(isAuto=false, autoData=null) {
     if(isAuto && autoData){
         accel = autoData.accel;
         distance = autoData.distance;
-        minTR = autoData.minTR;
-        globalDf = autoData.globalDf;
+        minTR = parseFloat(autoData.minTR);       // 숫자로 변환
+        globalDf = parseFloat(autoData.globalDf); // 숫자로 변환
     } else {
         accel = document.querySelector('input[name="accelProfile"]:checked')?.value;
         distance = document.querySelector('input[name="distanceProfile"]:checked')?.value;
-        minTR = document.getElementById("minTRSelect")?.value;
-        globalDf = document.getElementById("globalDfSelect")?.value;
+        minTR = parseFloat(document.getElementById("minTRSelect")?.value);       // 숫자
+        globalDf = parseFloat(document.getElementById("globalDfSelect")?.value); // 숫자
     }
 
-    fetch("/update",{
+    // 숫자가 아닌 값이나 NaN 방지
+    if(isNaN(minTR)) minTR = 1.2;
+    if(isNaN(globalDf)) globalDf = 1.0;
+
+    fetch("/update", {
         method:"POST",
         headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ accelProfile:accel, distanceProfile:distance, minTR:minTR, globalDfMod:globalDf })
-    }).then(r=>r.json()).then(d=>console.log(d)).catch(e=>console.error(e));
+        body: JSON.stringify({
+            accelProfile: accel,
+            distanceProfile: distance,
+            minTR: minTR,
+            globalDfMod: globalDf
+        })
+    })
+    .then(r=>r.json())
+    .then(d=>console.log("Updated:", d))
+    .catch(e=>console.error(e));
 }
 
 // -------------------- loadDriverStyle --------------------
@@ -271,9 +283,9 @@ function startAutoMode(type){
 
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked=true;
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked=true;
-            updateMinTRGlobalDfUI(minTR, globalDf, true);
+            updateMinTRGlobalDfUI(Number(minTR), Number(globalDf), true);
+            sendUpdate(true, { accel: accel, distance: distance, minTR: Number(minTR), globalDf: Number(globalDf) });
 
-            sendUpdate(true, { accel: accel, distance: distance, minTR: minTR, globalDf: globalDf });
             showAutoInfo(accel,distance,minTR,globalDf);
         }catch(e){ console.error(e); hideAutoInfo(); }
     },1000);
