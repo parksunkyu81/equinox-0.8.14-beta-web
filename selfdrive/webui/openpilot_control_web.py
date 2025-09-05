@@ -6,8 +6,12 @@ from common.realtime import sec_since_boot
 import socket
 import time
 import threading
+import httpx
+import asyncio
 
 app = Flask(__name__, static_folder='static', template_folder='templates')
+
+TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"  # 발급 받은 AppKey로 교체
 
 # ---------------- 기본 옵션 ----------------
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
@@ -38,6 +42,42 @@ def nmea_to_decimal(coord, direction):
     if direction in ["S", "W"]:
         decimal = -decimal
     return decimal
+
+# ---------------- 비동기 트래픽 상태 ----------------
+@app.route("/traffic_status")
+async def traffic_status():
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        # 1. GPS 정보 가져오기
+        try:
+            gps_res = await client.get("http://127.0.0.1:8080/gps_status")
+            if gps_res.status_code != 200:
+                return jsonify({"error": "No GPS data"}), 503
+            gps_data = gps_res.json()
+            lat = gps_data.get("lat")
+            lon = gps_data.get("lon")
+            if lat is None or lon is None:
+                return jsonify({"error": "No GPS data"}), 503
+        except Exception as e:
+            return jsonify({"error": f"GPS fetch failed: {e}"}), 503
+
+        # 2. SK Tmap Traffic API 호출
+        tmap_url = (
+            f"https://apis.openapi.sk.com/tmap/traffic?"
+            f"version=1&centerLat={lat}&centerLon={lon}"
+            f"&trafficType=AUTO&radius=1&zoomLevel=10"
+        )
+        headers = {
+            "Accept": "application/json",
+            "appKey": TMAP_APP_KEY
+        }
+
+        try:
+            tmap_res = await client.get(tmap_url, headers=headers)
+            if tmap_res.status_code != 200:
+                return jsonify({"error": "Traffic API failed"}), 503
+            return jsonify(tmap_res.json())
+        except Exception as e:
+            return jsonify({"error": f"Traffic API fetch failed: {e}"}), 503
 
 def gps_listener():
     global last_gps_status
