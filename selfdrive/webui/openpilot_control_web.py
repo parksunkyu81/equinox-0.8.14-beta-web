@@ -44,33 +44,38 @@ def nmea_to_decimal(coord, direction):
 
 
 # ---------------- 교통 상태 (Tmap) ----------------
-traffic_cache = {}
+# 트래픽 API 캐시
+traffic_cache = {"data": None}
 
 def fetch_traffic(lat, lon, appKey):
-    """Thread에서 호출하는 SKT Tmap API"""
     try:
         url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel=10"
-        headers = {"Accept": "application/json", "appKey": appKey}
-        res = requests.get(url, headers=headers, timeout=5)
-        traffic_cache['data'] = res.json()
+        headers = {
+            "Accept": "application/json",
+            "appKey": appKey
+        }
+        resp = requests.get(url, headers=headers, timeout=5)
+        if resp.status_code == 200:
+            traffic_cache['data'] = resp.json()
+        else:
+            traffic_cache['data'] = {"error": f"API status {resp.status_code}"}
     except Exception as e:
         traffic_cache['data'] = {"error": str(e)}
 
 @app.route("/traffic_status")
 def traffic_status():
-    # GPS 정보 가져오기
-    gps = last_gps_status
+    gps = last_gps_status  # 기존 /gps_status에서 가져오는 데이터
     lat, lon = gps.get("lat"), gps.get("lon")
     if lat is None or lon is None:
         return jsonify({"error": "No GPS data"}), 503
 
-    appKey = TMAP_APP_KEY  # 여기에 실제 발급받은 appKey 입력
-    # Thread로 비동기 호출
-    t = threading.Thread(target=fetch_traffic, args=(lat, lon, appKey))
-    t.start()
-    t.join()  #
+    appKey = TMAP_APP_KEY  # 실제 발급받은 appKey
 
+    # 백그라운드에서 API 호출 (논블로킹)
+    threading.Thread(target=fetch_traffic, args=(lat, lon, appKey), daemon=True).start()
 
+    # 즉시 캐시 데이터 반환 (없으면 기본 메시지)
+    return jsonify(traffic_cache.get("data") or {"status": "Fetching..."})
 
 def gps_listener():
     global last_gps_status
