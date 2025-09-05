@@ -80,7 +80,7 @@ def sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL):
 
 # ---------------- TMap traffic API 호출 ----------------
 def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=5&zoomLevel=10"
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel=10"
     headers = {"appKey": TMAP_APPKEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=5)
     r.raise_for_status()
