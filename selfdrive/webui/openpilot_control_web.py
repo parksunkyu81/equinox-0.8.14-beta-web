@@ -158,9 +158,6 @@ def traffic_status():
     response_json = json.dumps({"traffic": nearby}, ensure_ascii=False)
     return Response(response_json, mimetype="application/json; charset=utf-8")
 
-# ---------------- 초기화 및 백그라운드 스레드 시작 ----------------
-initialize_traffic_data()
-threading.Thread(target=traffic_updater, daemon=True).start()
 
 def gps_listener():
     global last_gps_status
@@ -336,6 +333,10 @@ def static_files(filename):
 # ---------------- 엔트리포인트 ----------------
 def main():
     threading.Thread(target=gps_listener, daemon=True).start()
+    # ---------------- 초기화 및 백그라운드 스레드 시작 ----------------
+    initialize_traffic_data()
+    threading.Thread(target=traffic_updater, daemon=True).start()
+
     app.run(host="0.0.0.0", port=8080, debug=False, threaded=True)
 
 if __name__ == "__main__":
