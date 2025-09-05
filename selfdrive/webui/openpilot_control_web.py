@@ -53,6 +53,7 @@ def index():
 @app.route("/update", methods=["POST"])
 def update():
     data = request.json
+    print('update data =======', data)
     if "accelProfile" in data and data["accelProfile"] in ACCEL_OPTIONS:
         params.put("AccelControl", data["accelProfile"])
     if "distanceProfile" in data and data["distanceProfile"] in DIST_OPTIONS:
