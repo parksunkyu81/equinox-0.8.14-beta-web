@@ -5,12 +5,19 @@ import cereal.messaging as messaging
 from common.realtime import sec_since_boot
 import socket
 import time
-import threading
+import math
 import requests
+import threading
+from concurrent.futures import ThreadPoolExecutor
+import asyncio
 
 app = Flask(__name__, static_folder='static', template_folder='templates')
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"  # 발급 받은 AppKey로 교체
+SAMPLE_INTERVAL = 10  # 선분 샘플링 간격(m)
+SEARCH_RADIUS = 200   # GPS 주변 탐색 반경(m)
+
+executor = ThreadPoolExecutor(max_workers=2)  # HTTP 요청용 스레드 풀
 
 # ---------------- 기본 옵션 ----------------
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
@@ -42,40 +49,77 @@ def nmea_to_decimal(coord, direction):
         decimal = -decimal
     return decimal
 
+# ---------------- GPS 상태 가져오기 ----------------
+def get_current_gps():
+    if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
+        return last_gps_status["lat"], last_gps_status["lon"]
+    return None, None
 
-# ---------------- 교통 상태 (Tmap) ----------------
-# 트래픽 API 캐시
-traffic_cache = {"data": None}
+# ---------------- 거리 계산 ----------------
+def haversine(lat1, lon1, lat2, lon2):
+    R = 6371000
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi/2)**2 + math.cos(phi1)*math.cos(phi2)*math.sin(dlambda/2)**2
+    return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
-def fetch_traffic(lat, lon, appKey):
-    try:
-        url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel=10"
-        headers = {
-            "Accept": "application/json",
-            "appKey": appKey
-        }
-        resp = requests.get(url, headers=headers, timeout=5)
-        if resp.status_code == 200:
-            traffic_cache['data'] = resp.json()
-        else:
-            traffic_cache['data'] = {"error": f"API status {resp.status_code}"}
-    except Exception as e:
-        traffic_cache['data'] = {"error": str(e)}
+# ---------------- 선분 샘플링 ----------------
+def sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL):
+    distance = haversine(lat1, lon1, lat2, lon2)
+    n_points = max(1, int(distance / interval_m))
+    points = [
+        (lat1 + (lat2 - lat1) * i / n_points,
+         lon1 + (lon2 - lon1) * i / n_points)
+        for i in range(n_points+1)
+    ]
+    return points
 
+# ---------------- TMap traffic API 호출 (스레드 기반) ----------------
+def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=5&zoomLevel=10"
+    headers = {"appKey": TMAP_APPKEY, "Accept": "application/json"}
+    r = requests.get(url, headers=headers, timeout=5)
+    r.raise_for_status()
+    return r.json()
+
+async def fetch_traffic(lat, lon):
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(executor, fetch_traffic_sync, lat, lon, TMAP_APP_KEY)
+
+# ---------------- GPS 근처 선분 필터 ----------------
+def filter_nearby_segments(lat, lon, features, radius=SEARCH_RADIUS):
+    nearby_segments = []
+    for f in features:
+        coords = f["geometry"]["coordinates"]
+        properties = f["properties"]
+        for i in range(len(coords)-1):
+            lon1, lat1 = coords[i]
+            lon2, lat2 = coords[i+1]
+            points = sample_line(lat1, lon1, lat2, lon2)
+            for plat, plon in points:
+                if haversine(lat, lon, plat, plon) <= radius:
+                    nearby_segments.append(properties)
+                    break
+    return nearby_segments
+
+# ---------------- Flask 비동기 라우트 ----------------
 @app.route("/traffic_status")
-def traffic_status():
-    gps = last_gps_status  # 기존 /gps_status에서 가져오는 데이터
-    lat, lon = gps.get("lat"), gps.get("lon")
+async def traffic_status():
+    lat, lon = get_current_gps()
     if lat is None or lon is None:
         return jsonify({"error": "No GPS data"}), 503
 
-    appKey = TMAP_APP_KEY  # 실제 발급받은 appKey
+    try:
+        data = await fetch_traffic(lat, lon)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
-    # 백그라운드에서 API 호출 (논블로킹)
-    threading.Thread(target=fetch_traffic, args=(lat, lon, appKey), daemon=True).start()
+    if "features" not in data:
+        return jsonify({"error": "No traffic data"}), 500
 
-    # 즉시 캐시 데이터 반환 (없으면 기본 메시지)
-    return jsonify(traffic_cache.get("data") or {"status": "Fetching..."})
+    nearby = filter_nearby_segments(lat, lon, data["features"])
+    return jsonify({"traffic": nearby})
 
 def gps_listener():
     global last_gps_status
