@@ -120,7 +120,7 @@ def static_files(filename):
 
 # ---------------- 엔트리포인트 ----------------
 def main():
-    app.run(host="0.0.0.0", port=8080, debug=False, threaded=True, ssl_context=("certs/homr/cert.pem", "certs/homr/key.pem"))
+    app.run(host="0.0.0.0", port=8080, debug=False, threaded=True, ssl_context=("certs/home/cert.pem", "certs/home/key.pem"))
 
 if __name__ == "__main__":
     main()
