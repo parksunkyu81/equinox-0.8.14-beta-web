@@ -38,6 +38,20 @@ cars = messaging.SubMaster(['carState'])
 GPS_PORT = 11123
 last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
 
+def nmea_to_decimal(coord, direction):
+    """NMEA 좌표를 소수점 좌표로 변환"""
+    if not coord or coord == "0":
+        return None
+    if "." not in coord:
+        return None
+    parts = coord.split(".")
+    degrees_len = 2 if len(parts[0]) <= 4 else 3
+    degrees = float(coord[:degrees_len])
+    minutes = float(coord[degrees_len:])
+    decimal = degrees + minutes / 60.0
+    if direction in ["S", "W"]:
+        decimal = -decimal
+    return decimal
 
 # ---------------- GPS 상태 가져오기 ----------------
 def get_current_gps():
@@ -45,59 +59,55 @@ def get_current_gps():
         return last_gps_status["lat"], last_gps_status["lon"]
     return None, None
 
-# ---------------- 벡터 기반 거리 계산 ----------------
-def haversine_vector(lat, lon, lats, lons):
+# ---------------- 거리 계산 ----------------
+def haversine(lat1, lon1, lat2, lon2):
     R = 6371000
-    phi1 = math.radians(lat)
-    phi2 = np.radians(lats)
-    dphi = np.radians(lats - lat)
-    dlambda = np.radians(lons - lon)
-    a = np.sin(dphi/2)**2 + np.cos(math.radians(lat)) * np.cos(phi2) * np.sin(dlambda/2)**2
-    return 2 * R * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi/2)**2 + math.cos(phi1)*math.cos(phi2)*math.sin(dlambda/2)**2
+    return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 # ---------------- 선분 샘플링 ----------------
 def sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL):
-    distance = haversine_vector(lat1, lon1, np.array([lat2]), np.array([lon2]))[0]
+    distance = haversine(lat1, lon1, lat2, lon2)
     n_points = max(1, int(distance / interval_m))
-    lats = np.linspace(lat1, lat2, n_points+1)
-    lons = np.linspace(lon1, lon2, n_points+1)
-    return np.column_stack((lats, lons))
+    return [
+        (lat1 + (lat2 - lat1) * i / n_points,
+         lon1 + (lon2 - lon1) * i / n_points)
+        for i in range(n_points + 1)
+    ]
 
 # ---------------- TMap traffic API 호출 ----------------
-def fetch_traffic_sync(lat, lon, TMAP_APPKEY):
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=200&zoomLevel=10"
+def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=5&zoomLevel=10"
     headers = {"appKey": TMAP_APPKEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=5)
     r.raise_for_status()
     return r.json()
 
-# ---------------- GPS 근처 선분 필터 (벡터화) ----------------
+# ---------------- GPS 근처 선분 필터 ----------------
 def filter_nearby_segments(lat, lon, features, radius=SEARCH_RADIUS):
     nearby_segments = []
     for f in features:
         coords = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
-
         if len(coords) < 2:
             continue
 
-        # 좌표 변환
-        coords_array = np.array(coords)
-        if coords_array.ndim != 2 or coords_array.shape[1] < 2:
-            continue
+        for i in range(len(coords)-1):
+            start, end = coords[i], coords[i+1]
+            if not (isinstance(start, (list, tuple)) and isinstance(end, (list, tuple))):
+                continue
+            lon1, lat1 = start[:2]
+            lon2, lat2 = end[:2]
 
-        # 선분 중간점만 사용
-        starts = coords_array[:-1]
-        ends   = coords_array[1:]
-        mid_pts = (starts + ends) / 2
-        mid_lons = mid_pts[:, 0]
-        mid_lats = mid_pts[:, 1]
-
-        dists = haversine_vector(lat, lon, mid_lats, mid_lons)
-        if np.any(dists <= radius):
-            nearby_segments.append(props)
-
+            for plat, plon in sample_line(lat1, lon1, lat2, lon2):
+                if haversine(lat, lon, plat, plon) <= radius:
+                    nearby_segments.append(props)
+                    break
     return nearby_segments
+
 
 # ---------------- 백그라운드 갱신 ----------------
 def traffic_updater():
@@ -113,7 +123,15 @@ def traffic_updater():
                 print("[Traffic Updater] Error:", e)
         time.sleep(5)
 
-threading.Thread(target=traffic_updater, daemon=True).start()
+# ---------------- 서버 시작 시 초기 데이터 가져오기 ----------------
+def initialize_traffic_data():
+    global latest_traffic_data
+    lat, lon = get_current_gps()
+    if lat is not None and lon is not None:
+        try:
+            latest_traffic_data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
+        except Exception as e:
+            print("[Init] Traffic fetch failed:", e)
 
 # ---------------- Flask 라우트 ----------------
 @app.route("/traffic_status")
@@ -122,10 +140,12 @@ def traffic_status():
     if lat is None or lon is None:
         return jsonify({"error": "No GPS data"}), 503
 
+    # 최신 데이터 확인
     with traffic_lock:
         data = latest_traffic_data
 
     if not data or "features" not in data:
+        # 백업: 요청 시 바로 가져오기
         try:
             data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
         except Exception as e:
@@ -137,23 +157,6 @@ def traffic_status():
     response_json = json.dumps({"traffic": nearby}, ensure_ascii=False)
     return Response(response_json, mimetype="application/json; charset=utf-8")
 
-
-
-
-def nmea_to_decimal(coord, direction):
-    """NMEA 좌표를 소수점 좌표로 변환"""
-    if not coord or coord == "0":
-        return None
-    if "." not in coord:
-        return None
-    parts = coord.split(".")
-    degrees_len = 2 if len(parts[0]) <= 4 else 3
-    degrees = float(coord[:degrees_len])
-    minutes = float(coord[degrees_len:])
-    decimal = degrees + minutes / 60.0
-    if direction in ["S", "W"]:
-        decimal = -decimal
-    return decimal
 
 def gps_listener():
     global last_gps_status
