@@ -5,6 +5,7 @@ import cereal.messaging as messaging
 from common.realtime import sec_since_boot
 import socket
 import threading
+import json
 
 app = Flask(__name__, static_folder='static', template_folder='templates')
 
@@ -24,29 +25,31 @@ GPS_IP = "0.0.0.0"
 GPS_PORT = 11123
 gps_data = {"LAT": 0.0, "LON": 0.0, "ALT": 0.0, "SPEED": 0.0, "HEAD": 0.0}
 
-def udp_gps_listener():
+# ---------------- UDP 수신 설정 ----------------
+GPS_PORT = 11123
+gps_data = {}  # 전역 변수로 최신 GPS 저장
+
+def udp_listener():
+    global gps_data
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind((GPS_IP, GPS_PORT))
-    print(f"GPS UDP listener started on {GPS_IP}:{GPS_PORT}")
+    sock.bind(("", GPS_PORT))  # 모든 인터페이스에서 수신
+    print(f"Listening for GPS data on UDP port {GPS_PORT}...")
+
     while True:
         try:
-            data, addr = sock.recvfrom(1024)
-            # 예: CSV 문자열 "lat,lon,alt,speed,head"
+            data, addr = sock.recvfrom(1024)  # 최대 1KB 수신
+            data_str = data.decode("utf-8").strip()
+            # GPS2IP Lite는 JSON 문자열로 전송한다고 가정
             try:
-                print('GPS : ============ ', parts)
-                parts = data.decode().strip().split(",")
-                gps_data["LAT"] = float(parts[0])
-                gps_data["LON"] = float(parts[1])
-                gps_data["ALT"] = float(parts[2])
-                gps_data["SPEED"] = float(parts[3])
-                gps_data["HEAD"] = float(parts[4])
-            except Exception as e:
-                print("GPS parse error:", e)
+                gps_json = json.loads(data_str)
+                gps_data = gps_json
+            except json.JSONDecodeError:
+                print("Invalid GPS data:", data_str)
         except Exception as e:
-            print("UDP receive error:", e)
+            print("UDP listener error:", e)
 
 # 스레드 시작
-threading.Thread(target=udp_gps_listener, daemon=True).start()
+threading.Thread(target=udp_listener, daemon=True).start()
 
 # ---------------- controlsState 송신 ----------------
 def publish_controlsState():
