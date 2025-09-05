@@ -18,7 +18,7 @@ TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"  # 발급 받은 AppKe
 SAMPLE_INTERVAL = 10  # 선분 샘플링 간격(m)
 SEARCH_RADIUS = 200   # GPS 주변 탐색 반경(m)
 
-executor = ThreadPoolExecutor(max_workers=2)  # HTTP 요청용 스레드 풀
+executor = ThreadPoolExecutor(max_workers=8)  # 병렬 처리 스레드
 
 # ---------------- 기본 옵션 ----------------
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
@@ -84,71 +84,60 @@ def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
     r.raise_for_status()
     return r.json()
 
-async def fetch_traffic(lat, lon):
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(executor, fetch_traffic_sync, lat, lon, TMAP_APP_KEY)
+#async def fetch_traffic(lat, lon):
+#    loop = asyncio.get_running_loop()
+#    return await loop.run_in_executor(executor, fetch_traffic_sync, lat, lon, TMAP_APP_KEY)
 
 # ---------------- GPS 근처 선분 필터 ----------------
-# ---------------- GPS 근처 선분 필터 (안전 처리 버전) ----------------
-def filter_nearby_segments(lat, lon, features, radius=SEARCH_RADIUS):
-    """
-    TMap traffic API에서 가져온 features 중
-    GPS(lat, lon) 주변에 있는 선분 정보만 추출
-    """
+def filter_single_feature(lat, lon, f):
     nearby_segments = []
-
-    for f in features:
-        coords = f.get("geometry", {}).get("coordinates", [])
-        properties = f.get("properties", {})
-
-        if not coords or len(coords) < 2:
-            # 좌표 정보가 없거나 한 점만 있는 경우 skip
-            continue
-
-        # 선분 단위 샘플링
-        for i in range(len(coords)-1):
-            start = coords[i]
-            end = coords[i+1]
-
-            # 좌표가 [lon, lat] 형식인지 체크
-            if (
-                isinstance(start, (list, tuple)) and len(start) >= 2
-                and isinstance(end, (list, tuple)) and len(end) >= 2
-            ):
-                lon1, lat1 = start[:2]
-                lon2, lat2 = end[:2]
-
-                # 선분 샘플링
-                points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
-                for plat, plon in points:
-                    if haversine(lat, lon, plat, plon) <= radius:
-                        nearby_segments.append(properties)
-                        break  # 한 샘플이라도 반경 안에 들어오면 선분 포함
-            else:
-                # 좌표 형식이 이상하면 skip
-                continue
-
+    coords = f.get("geometry", {}).get("coordinates", [])
+    props = f.get("properties", {})
+    if not coords or len(coords) < 2:
+        return []
+    for i in range(len(coords)-1):
+        start, end = coords[i], coords[i+1]
+        if isinstance(start, (list, tuple)) and len(start) >= 2 and \
+           isinstance(end, (list, tuple)) and len(end) >= 2:
+            lon1, lat1 = start[:2]
+            lon2, lat2 = end[:2]
+            points = sample_line(lat1, lon1, lat2, lon2)
+            for plat, plon in points:
+                if haversine(lat, lon, plat, plon) <= SEARCH_RADIUS:
+                    nearby_segments.append(props)
+                    break
     return nearby_segments
 
+async def filter_nearby_segments_async(lat, lon, features):
+    loop = asyncio.get_running_loop()
+    tasks = [
+        loop.run_in_executor(executor, filter_single_feature, lat, lon, f)
+        for f in features
+    ]
+    results = await asyncio.gather(*tasks)
+    # 2차원 리스트 합치기
+    nearby = [item for sublist in results for item in sublist]
+    return nearby
 
-# ---------------- Flask 비동기 라우트 ----------------
+# ---------------- Flask 라우트 ----------------
 @app.route("/traffic_status")
-def traffic_status():
+async def traffic_status():
     lat, lon = get_current_gps()
     if lat is None or lon is None:
         return jsonify({"error": "No GPS data"}), 503
 
+    loop = asyncio.get_running_loop()
     try:
-        data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
+        # TMap API 호출도 스레드로 비동기 처리
+        data = await loop.run_in_executor(executor, fetch_traffic_sync, lat, lon)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
     if "features" not in data:
         return jsonify({"error": "No traffic data"}), 500
 
-    nearby = filter_nearby_segments(lat, lon, data["features"])
+    nearby = await filter_nearby_segments_async(lat, lon, data["features"])
 
-    # 한글 깨짐 없이 반환
     response_json = json.dumps({"traffic": nearby}, ensure_ascii=False)
     return Response(response_json, mimetype="application/json; charset=utf-8")
 
