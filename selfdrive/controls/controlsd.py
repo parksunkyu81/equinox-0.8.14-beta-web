@@ -753,31 +753,6 @@ class Controls:
         # Check if openpilot is engaged
         self.enabled = self.active or self.state == State.preEnabled
 
-    def publish_logs(self, CS, start_time, actuators, lac_log):
-        # ---------------- controlsState ----------------
-        msg = messaging.new_message('controlsState')
-        cs = msg.controlsState
-
-        # 기존 제어 관련 필드 설정 (예: vEgo, curvature 등)
-        cs.longControlState = self.long_control.state
-        cs.vEgo = CS.vEgo
-        cs.steeringAngleDesiredDeg = actuators.steeringAngleDeg
-        # ... (원래 있던 값들 유지)
-
-        # ---------------- 사용자 Params 반영 ----------------
-        cs.accelProfile = self.params.get("AccelControl", encoding="utf8") or "NORMAL"
-        cs.dynamicTRMode = self.params.get("DynamicTRGap", encoding="utf8") or "MEDIUM"
-        cs.minTR = float(self.params.get("minTR", encoding="utf8") or 1.0)
-        cs.globalDfMod = float(self.params.get("globalDfMod", encoding="utf8") or 1.0)
-
-        cs.startMonoTime = int(sec_since_boot() * 1e9)
-
-        # 퍼블리시
-        try:
-            self.pm.send('controlsState', msg)
-        except Exception as e:
-            cloudlog.warning(f"[controlsd] controlsState publish error: {e}")
-
     def state_control(self, CS):
         """Given the state, this function returns an actuators packet"""
 
@@ -1190,11 +1165,11 @@ class Controls:
         # Dynamic TR
         # controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
         controlsState.minTR = float(Params().get("minTR", encoding="utf8"))
-        #print("minTR ========= : ", float(Params().get("minTR", encoding="utf8")))
+        print("minTR ========= : ", float(Params().get("minTR", encoding="utf8")))
         # controlsState.dynamicTRMode = int(self.sm['longitudinalPlan'].dynamicTRMode)
         controlsState.dynamicTRMode = Params().get("DynamicTRGap", encoding="utf8")
         controlsState.globalDfMod = float(Params().get("globalDfMod", encoding="utf8"))
-        #print("globalDfMod ========= : ", float(Params().get("globalDfMod", encoding="utf8")))
+        print("globalDfMod ========= : ", float(Params().get("globalDfMod", encoding="utf8")))
         # self.sm['liveTorqueParameters']
         controlsState.dynamicTRValue = float(self.sm['dynamicFollowData'].mpcTR)
         # engine brake is active (20250819)
@@ -1204,7 +1179,7 @@ class Controls:
         controlsState.accelBias = float(self.sm['dynamicFollowData'].accelBias)
         # accel profile (20250830)
         controlsState.accelProfile = Params().get("AccelControl", encoding="utf8")
-        #print("accelProfile ============= : ", Params().get("AccelControl", encoding="utf8"))
+        print("accelProfile ============= : ", Params().get("AccelControl", encoding="utf8"))
 
         #print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
 
