@@ -105,13 +105,13 @@ def filter_nearby_segments(lat, lon, features, radius=SEARCH_RADIUS):
 
 # ---------------- Flask 비동기 라우트 ----------------
 @app.route("/traffic_status")
-async def traffic_status():
+def traffic_status():
     lat, lon = get_current_gps()
     if lat is None or lon is None:
         return jsonify({"error": "No GPS data"}), 503
 
     try:
-        data = await fetch_traffic(lat, lon)
+        data = fetch_traffic_sync(lat, lon)  # sync 호출
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
