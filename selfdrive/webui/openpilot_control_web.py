@@ -17,6 +17,8 @@ app = Flask(__name__, static_folder='static', template_folder='templates')
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"  # 발급 받은 AppKey로 교체
 SEARCH_RADIUS = 200   # GPS 주변 탐색 반경(m)
+SAMPLE_INTERVAL = 10  # 선분 샘플링 간격(m)
+
 latest_traffic_data = None
 
 # ---------------- 기본 옵션 ----------------
@@ -57,9 +59,6 @@ def get_current_gps():
 
 # ---------------- 거리 계산 (벡터화용) ----------------
 def haversine_vector(lat, lon, lat2, lon2):
-    """lat, lon : scalar GPS
-       lat2, lon2 : np.array of points
-    """
     R = 6371000
     phi1 = np.radians(lat)
     phi2 = np.radians(lat2)
@@ -67,6 +66,16 @@ def haversine_vector(lat, lon, lat2, lon2):
     dlambda = np.radians(lon2 - lon)
     a = np.sin(dphi/2)**2 + np.cos(phi1) * np.cos(phi2) * np.sin(dlambda/2)**2
     return 2 * R * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
+
+# ---------------- 선분 샘플링 ----------------
+def sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL):
+    distance = haversine_vector(lat1, lon1, lat2, lon2)
+    n_points = max(1, int(distance / interval_m))
+    return [
+        (lat1 + (lat2 - lat1) * i / n_points,
+         lon1 + (lon2 - lon1) * i / n_points)
+        for i in range(n_points+1)
+    ]
 
 # ---------------- TMap traffic API 호출 ----------------
 def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
@@ -76,42 +85,35 @@ def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
     r.raise_for_status()
     return r.json()
 
-# ---------------- GPS 근처 선분 필터 (Numpy 벡터화) ----------------
-import numpy as np
-
+# ---------------- GPS 근처 선분 필터 ----------------
 def filter_nearby_segments_vector(lat, lon, features, radius=SEARCH_RADIUS):
     nearby_segments = []
-
     for f in features:
         coords = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
 
-        # 좌표가 없거나 점이 하나뿐이면 스킵
         if len(coords) < 2:
             continue
 
-        coords_array = np.array(coords, dtype=float)
-
-        # coords_array가 2차원인지 확인
-        if coords_array.ndim != 2 or coords_array.shape[1] < 2:
+        try:
+            coords_array = np.array(coords, dtype=float)
+            if coords_array.ndim != 2 or coords_array.shape[1] < 2:
+                continue
+        except Exception as e:
+            print("[Filter] 좌표 변환 실패:", coords, e)
             continue
 
         start_pts = coords_array[:-1, :]
-        end_pts   = coords_array[1:, :]
-
-        # 선분 중간점 계산
+        end_pts = coords_array[1:, :]
         mid_pts = (start_pts + end_pts) / 2
         mid_lats = mid_pts[:, 1]
         mid_lons = mid_pts[:, 0]
 
-        # GPS와 중간점 거리 계산
         dists = haversine_vector(lat, lon, mid_lats, mid_lons)
         if np.any(dists <= radius):
             nearby_segments.append(props)
 
     return nearby_segments
-
-
 
 # ---------------- 백그라운드 트래픽 데이터 갱신 ----------------
 def traffic_updater():
@@ -121,9 +123,12 @@ def traffic_updater():
         if lat is not None and lon is not None:
             try:
                 latest_traffic_data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
+                print(f"[Traffic Updater] Traffic data updated at GPS({lat}, {lon})")
             except Exception as e:
-                print("[Traffic Updater] Error:", e)
+                print("[Traffic Updater] Error fetching traffic:", e)
                 latest_traffic_data = None
+        else:
+            print("[Traffic Updater] GPS data not available yet")
         time.sleep(5)  # 5초마다 갱신
 
 # ---------------- Flask 라우트 ----------------
@@ -134,9 +139,10 @@ def traffic_status():
         return jsonify({"error": "No GPS data"}), 503
 
     if not latest_traffic_data or "features" not in latest_traffic_data:
-        return jsonify({"error": "No traffic data"}), 500
+        return jsonify({"traffic": [], "warning": "No traffic data yet"}), 200
 
     nearby = filter_nearby_segments_vector(lat, lon, latest_traffic_data["features"])
+
     response_json = json.dumps({"traffic": nearby}, ensure_ascii=False)
     return Response(response_json, mimetype="application/json; charset=utf-8")
 
