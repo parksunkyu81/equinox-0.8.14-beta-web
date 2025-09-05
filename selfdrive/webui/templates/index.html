@@ -50,19 +50,11 @@ p { color:#ccc; font-size:16px; }
     <!-- minTR & globalDf -->
     <div class="card">
         <h2>최소 안전거리
-            <select id="minTRSelect" onchange="sendUpdate()">
-                <option value="1.0">1.0</option>
-                <option value="1.2" selected>1.2</option>
-                <option value="1.5">1.5</option>
-            </select>
+            <select id="minTRSelect" onchange="sendUpdate()"></select>
             <span id="minTRText" style="display:none;color:#FFD700;font-weight:bold;"></span>
         </h2>
         <h2>안전거리 배율
-            <select id="globalDfSelect" onchange="sendUpdate()">
-                <option value="1.0">1.0</option>
-                <option value="1.1" selected>1.1</option>
-                <option value="1.2">1.2</option>
-            </select>
+            <select id="globalDfSelect" onchange="sendUpdate()"></select>
             <span id="globalDfText" style="display:none;color:#FFD700;font-weight:bold;"></span>
         </h2>
     </div>
@@ -88,7 +80,7 @@ p { color:#ccc; font-size:16px; }
         </div>
     </div>
 
-    <!-- 도로 타입 (자동 수신) -->
+    <!-- 도로 타입 -->
     <div class="card">
         <h2>도로 타입</h2>
         <p style="font-size:18px;color:#fff;">현재 도로: <span id="road_type">-</span></p>
@@ -118,6 +110,7 @@ p { color:#ccc; font-size:16px; }
 
 <script>
 let currentRoadType=null, autoInterval=null;
+
 const trafficProfiles={
     city_slow:{accel:"ECO",distance:"SHORT",minTR:"1.0",globalDfMod:"1.0"},
     city_fast:{accel:"NORMAL",distance:"MEDIUM",minTR:"1.2",globalDfMod:"1.1"},
@@ -127,30 +120,40 @@ const trafficProfiles={
     highway_auto:null
 };
 
+// -------------------- minTR & globalDf 옵션 생성 --------------------
+const minTROptions = [], globalDfOptions = [];
+for(let v=0.6; v<=2.7; v+=0.1) minTROptions.push(v.toFixed(1));
+for(let v=1.0; v<=2.5; v+=0.1) globalDfOptions.push(v.toFixed(1));
+
+const minTRSelect = document.getElementById("minTRSelect");
+minTROptions.forEach(val => { const opt=document.createElement("option"); opt.value=val; opt.textContent=val; minTRSelect.appendChild(opt); });
+minTRSelect.value = "1.2";
+
+const globalDfSelect = document.getElementById("globalDfSelect");
+globalDfOptions.forEach(val => { const opt=document.createElement("option"); opt.value=val; opt.textContent=val; globalDfSelect.appendChild(opt); });
+globalDfSelect.value = "1.1";
+
+// -------------------- DOMContentLoaded --------------------
 window.addEventListener('DOMContentLoaded', ()=>{
     loadDriverStyle();
     loadRoadType();
     const defaultTrafficBtn = document.querySelector('#trafficButtons button[data-type="city_auto"]');
-    if(defaultTrafficBtn){
-        defaultTrafficBtn.classList.add('selected');
-        selectTraffic(defaultTrafficBtn);
-    }
+    if(defaultTrafficBtn){ defaultTrafficBtn.classList.add('selected'); selectTraffic(defaultTrafficBtn); }
 });
 
+// -------------------- sendUpdate --------------------
 function sendUpdate() {
     const accel = document.querySelector('input[name="accelProfile"]:checked')?.value;
     const distance = document.querySelector('input[name="distanceProfile"]:checked')?.value;
     const minTR = document.getElementById("minTRSelect")?.value;
     const globalDf = document.getElementById("globalDfSelect")?.value;
-    fetch("/update", {
-        method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({ accelProfile:accel, distanceProfile:distance, minTR:minTR, globalDfMod:globalDf })
-    }).then(r=>r.json()).then(d=>console.log(d)).catch(e=>console.error(e));
+    fetch("/update",{ method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ accelProfile:accel, distanceProfile:distance, minTR:minTR, globalDfMod:globalDf })})
+    .then(r=>r.json()).then(d=>console.log(d)).catch(e=>console.error(e));
 }
 
+// -------------------- loadDriverStyle --------------------
 async function loadDriverStyle(){
-    try {
+    try{
         const res = await fetch('/static/df_driver_style.json?ts='+Date.now());
         const data = await res.json();
         document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
@@ -159,36 +162,30 @@ async function loadDriverStyle(){
         document.getElementById('accel_slider').value = data.accel_bias;
         document.getElementById('brake_slider').style.background = getSliderColor(data.brake_bias,0.8,2.0);
         document.getElementById('accel_slider').style.background = getSliderColor(data.accel_bias,0.7,1.2);
-    } catch(e){ console.error(e); }
+    }catch(e){ console.error(e); }
 }
-
 function getSliderColor(value,min,max){
     const ratio = (value-min)/(max-min);
     const r = Math.round(255*(1-ratio)), g = Math.round(255*ratio);
     return `linear-gradient(to right,rgb(${r},${g},0) 0%, rgb(${r},${g},0) 100%)`;
 }
 
-// -------------------- minTR & globalDf UI 전환 --------------------
+// -------------------- updateMinTRGlobalDfUI --------------------
 function updateMinTRGlobalDfUI(minTR, globalDf, isAuto=false){
-    const minTRSelect = document.getElementById("minTRSelect");
-    const globalDfSelect = document.getElementById("globalDfSelect");
+    minTR = Math.min(Math.max(minTR,0.6),2.7);
+    globalDf = Math.min(Math.max(globalDf,1.0),2.5);
+
     const minTRText = document.getElementById("minTRText");
     const globalDfText = document.getElementById("globalDfText");
 
     if(isAuto){
-        minTRSelect.style.display="none";
-        globalDfSelect.style.display="none";
-        minTRText.style.display="inline";
-        globalDfText.style.display="inline";
-        minTRText.textContent = parseFloat(minTR).toFixed(1);
-        globalDfText.textContent = parseFloat(globalDf).toFixed(2);
-    } else {
-        minTRSelect.style.display="inline";
-        globalDfSelect.style.display="inline";
-        minTRText.style.display="none";
-        globalDfText.style.display="none";
-        minTRSelect.value = parseFloat(minTR).toFixed(1);
-        globalDfSelect.value = parseFloat(globalDf).toFixed(1);
+        minTRSelect.style.display="none"; globalDfSelect.style.display="none";
+        minTRText.style.display="inline"; globalDfText.style.display="inline";
+        minTRText.textContent = minTR.toFixed(1); globalDfText.textContent = globalDf.toFixed(2);
+    }else{
+        minTRSelect.style.display="inline"; globalDfSelect.style.display="inline";
+        minTRText.style.display="none"; globalDfText.style.display="none";
+        minTRSelect.value = minTR.toFixed(1); globalDfSelect.value = globalDf.toFixed(1);
     }
 }
 
@@ -204,7 +201,7 @@ async function selectTraffic(button){
         updateMinTRGlobalDfUI(profile.minTR, profile.globalDfMod, false);
         stopAutoMode();
         sendUpdate();
-    } else startAutoMode(type);
+    }else startAutoMode(type);
 }
 
 // -------------------- 자동 모드 --------------------
@@ -220,77 +217,57 @@ function showAutoInfo(accel,distance,minTR,globalDf){
 function hideAutoInfo(){ document.getElementById("auto_info").style.display="none"; }
 
 function calculateDriverAggressiveness(brake,accel){ return Math.max(0.5,Math.min(1.5, 1.0+(accel-brake))); }
+async function getDriverStyle(){ try{ const res = await fetch('/static/df_driver_style.json?ts='+Date.now()); const data=await res.json(); return { brake_bias:parseFloat(data.brake_bias), accel_bias:parseFloat(data.accel_bias) }; }catch(e){ return { brake_bias:0.5, accel_bias:0.5 }; } }
 
-async function getDriverStyle(){
-    try{
-        const res = await fetch('/static/df_driver_style.json?ts='+Date.now());
-        const data = await res.json();
-        return { brake_bias:parseFloat(data.brake_bias), accel_bias:parseFloat(data.accel_bias) };
-    } catch(e){ return { brake_bias:0.5, accel_bias:0.5 }; }
-}
+function startAutoMode(type){
+    if(autoInterval) clearInterval(autoInterval); hideAutoInfo();
+    autoInterval = setInterval(async ()=>{
+        try{
+            const lead = await fetch('/lead_status').then(r=>r.json());
+            const vehicle = await fetch('/vehicle_status').then(r=>r.json());
+            const road = await fetch('/road_status').then(r=>r.json());
 
-function startAutoMode(type) {
-    if (autoInterval) clearInterval(autoInterval);
-    hideAutoInfo();
-
-    autoInterval = setInterval(async () => {
-        try {
-            const lead = await fetch('/lead_status').then(r => r.json());
-            const vehicle = await fetch('/vehicle_status').then(r => r.json());
-            const road = await fetch('/road_status').then(r => r.json());
-
-            const speed = vehicle.speed,
-                  leadSpeed = lead.speed,
-                  leadDistance = lead.distance,
-                  tr = lead.tr;
-
-            const roadType = road?.isHighway || false;
-            currentRoadType = roadType;
+            const speed=vehicle.speed, leadSpeed=lead.speed, leadDistance=lead.distance, tr=lead.tr;
+            const roadType = road?.isHighway||false; currentRoadType = roadType;
 
             const driver = await getDriverStyle();
             const driverAgg = calculateDriverAggressiveness(driver.brake_bias, driver.accel_bias);
 
             let accelScore=1.0, distanceScore=1.0;
             const speedDiff = leadSpeed - speed;
-            if (speedDiff < -10) accelScore += 0.5;
-            if (speedDiff > 10) accelScore -= 0.5;
-            if (leadDistance < 20) distanceScore += 0.5;
-            else if (leadDistance > 50) distanceScore -= 0.3;
-            if (tr < 1.0) distanceScore += 0.5;
-            else if (tr > 1.5) distanceScore -= 0.3;
-            accelScore *= driverAgg;
-            distanceScore *= driverAgg;
-            if (roadType) { accelScore += 0.2; distanceScore += 0.3; }
-            else { accelScore -= 0.2; distanceScore -= 0.2; }
+            if(speedDiff < -10) accelScore += 0.5;
+            if(speedDiff > 10) accelScore -= 0.5;
+            if(leadDistance < 20) distanceScore += 0.5;
+            else if(leadDistance > 50) distanceScore -= 0.3;
+            if(tr < 1.0) distanceScore += 0.5;
+            else if(tr > 1.5) distanceScore -= 0.3;
+            accelScore *= driverAgg; distanceScore *= driverAgg;
+            if(roadType){ accelScore+=0.2; distanceScore+=0.3; }else{ accelScore-=0.2; distanceScore-=0.2; }
 
             let accel="NORMAL";
-            if (accelScore > 1.5) accel="SPORT";
-            else if (accelScore < 0.8) accel="ECO";
+            if(accelScore>1.5) accel="SPORT";
+            else if(accelScore<0.8) accel="ECO";
 
             let distance="MEDIUM";
-            if (distanceScore > 1.5) distance="LONG";
-            else if (distanceScore < 0.8) distance="SHORT";
+            if(distanceScore>1.5) distance="LONG";
+            else if(distanceScore<0.8) distance="SHORT";
 
-            const minTR = Math.max(1.0, Math.min(2.0, 1.2*distanceScore));
+            const minTR = Math.min(Math.max(0.6,Math.min(2.7,1.2*distanceScore)),2.7);
             const GlobalDfMod = 1.0/minTR;
-            const globalDf = Math.max(1.0, Math.min(1.5, accelScore*GlobalDfMod));
+            const globalDf = Math.min(Math.max(1.0,Math.min(2.5,accelScore*GlobalDfMod)),2.5);
 
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked=true;
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked=true;
             updateMinTRGlobalDfUI(minTR, globalDf, true);
 
             sendUpdate();
-            showAutoInfo(accel, distance, minTR, globalDf);
-
-        } catch (e) {
-            console.error(e);
-            hideAutoInfo();
-        }
-    }, 1000);
+            showAutoInfo(accel,distance,minTR,globalDf);
+        }catch(e){ console.error(e); hideAutoInfo(); }
+    },1000);
 }
-
 function stopAutoMode(){ if(autoInterval){ clearInterval(autoInterval); autoInterval=null; } hideAutoInfo(); }
 
+// -------------------- 도로 타입 로드 --------------------
 async function loadRoadType(){
     try{
         const res = await fetch("/road_status");
@@ -302,7 +279,7 @@ async function loadRoadType(){
             const type=btn.getAttribute('data-type');
             btn.disabled=isHighway?!type.startsWith("highway"):!type.startsWith("city");
         });
-    } catch(e){ console.error(e); document.getElementById("road_type").textContent="-"; }
+    }catch(e){ console.error(e); document.getElementById("road_type").textContent="-"; }
     setTimeout(loadRoadType,2000);
 }
 </script>
