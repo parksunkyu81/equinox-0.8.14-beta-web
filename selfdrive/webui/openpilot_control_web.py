@@ -119,16 +119,10 @@ def update():
 # ---------------- /gps_status ----------------
 @app.route("/gps_status")
 def gps_status():
-    try:
-        return jsonify({
-            "lat": gps_data["LAT"],
-            "lon": gps_data["LON"],
-            "alt": gps_data["ALT"],
-            "speed": gps_data["SPEED"],
-            "head": gps_data["HEAD"]
-        })
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    if gps_data:
+        return jsonify(gps_data)
+    else:
+        return jsonify({"error": "No GPS data received yet"}), 503
 
 # ---------------- /lead_status ----------------
 @app.route("/lead_status")
