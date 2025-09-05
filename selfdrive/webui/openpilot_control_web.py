@@ -53,25 +53,42 @@ def index():
         globalDfMod_options=GLOBAL_DF_OPTIONS
     )
 
-# ---------------- 설정 업데이트 ----------------
-# ---------------- 설정 업데이트 ----------------
+# 기존 ACCEL_OPTIONS, DIST_OPTIONS는 그대로 사용
+ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT"]
+DIST_OPTIONS = ["SHORT", "MEDIUM", "LONG"]
+MIN_TR_MIN, MIN_TR_MAX = 0.6, 2.7
+GLOBAL_DF_MIN, GLOBAL_DF_MAX = 1.0, 2.5
+
 @app.route("/update", methods=["POST"])
 def update():
     data = request.json
 
+    # accelProfile
     if "accelProfile" in data and data["accelProfile"] in ACCEL_OPTIONS:
         params.put("AccelControl", data["accelProfile"])
 
+    # distanceProfile
     if "distanceProfile" in data and data["distanceProfile"] in DIST_OPTIONS:
         params.put("DynamicTRGap", data["distanceProfile"])
 
-    if "minTR" in data and data["minTR"] in MIN_TR_OPTIONS:
-        params.put("minTR", data["minTR"])
+    # minTR (자동 모드일 때 float로 올 수 있음)
+    if "minTR" in data:
+        try:
+            minTR = float(data["minTR"])
+            minTR = max(MIN_TR_MIN, min(MIN_TR_MAX, minTR))
+            params.put("minTR", str(round(minTR, 2)))
+        except ValueError:
+            pass
 
-    if "globalDfMod" in data and data["globalDfMod"] in GLOBAL_DF_OPTIONS:
-        params.put("globalDfMod", data["globalDfMod"])
+    # globalDfMod (자동 모드일 때 float로 올 수 있음)
+    if "globalDfMod" in data:
+        try:
+            gdf = float(data["globalDfMod"])
+            gdf = max(GLOBAL_DF_MIN, min(GLOBAL_DF_MAX, gdf))
+            params.put("globalDfMod", str(round(gdf, 2)))
+        except ValueError:
+            pass
 
-    # controlsState publish는 여기서 제거됨 → controlsd에서 수행
     return jsonify({"status": "ok"})
 
 
