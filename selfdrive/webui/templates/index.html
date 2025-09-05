@@ -303,23 +303,24 @@ function startAutoMode(type){
 }
 function stopAutoMode(){ if(autoInterval){ clearInterval(autoInterval); autoInterval=null; } hideAutoInfo(); }
 
-async function fetchGPS() {
-try {
-  const res = await fetch("/gps_status");
-  if (!res.ok) throw new Error("네트워크 오류");
-  const data = await res.json();
+let gpsInterval = null;
 
-  document.getElementById("gps-data").textContent =
-    `"lat": ${data.lat}, "lon": ${data.lon}, "speed": ${data.speed}`;
-} catch (e) {
-  console.error(e);
-  document.getElementById("gps-data").textContent =
-    "GPS 데이터를 불러올 수 없습니다.";
+// -------------------- GPS 1초 갱신 --------------------
+function startGPSAutoUpdate() {
+  if(gpsInterval) clearInterval(gpsInterval);
+  gpsInterval = setInterval(async () => {
+    try {
+      const res = await fetch("/gps_status");
+      const data = await res.json();
+      document.getElementById("gps-data").textContent =
+        `"lat": ${data.lat}, "lon": ${data.lon}, "speed": ${data.speed}`;
+    } catch (e) {
+      console.error(e);
+      document.getElementById("gps-data").textContent =
+        "GPS 데이터를 불러올 수 없습니다.";
+    }
+  }, 1000); // 1초 주기
 }
-}
-
-setInterval(fetchGPS, 1000); // 1초마다 갱신
-window.onload = fetchGPS;
 </script>
 </body>
 </html>
