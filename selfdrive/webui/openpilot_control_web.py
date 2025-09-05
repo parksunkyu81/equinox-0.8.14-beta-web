@@ -89,14 +89,14 @@ def road_status():
         data = sm['roadLimitSpeed']
         return jsonify({
             "active": data.active,
-            "road_limit_speed": data.roadLimitSpeed,
+            #"road_limit_speed": data.roadLimitSpeed,
             "isHighway": data.isHighway,
-            "camType": data.camType,
-            "camLimitSpeedLeftDist": data.camLimitSpeedLeftDist,
-            "camLimitSpeed": data.camLimitSpeed,
-            "sectionLimitSpeed": data.sectionLimitSpeed,
-            "sectionLeftDist": data.sectionLeftDist,
-            "camSpeedFactor": data.camSpeedFactor
+            #"camType": data.camType,
+            #"camLimitSpeedLeftDist": data.camLimitSpeedLeftDist,
+            #"camLimitSpeed": data.camLimitSpeed,
+            #"sectionLimitSpeed": data.sectionLimitSpeed,
+            #"sectionLeftDist": data.sectionLeftDist,
+            #"camSpeedFactor": data.camSpeedFactor
         })
     else:
         return jsonify({"error": "No road limit data"}), 503
