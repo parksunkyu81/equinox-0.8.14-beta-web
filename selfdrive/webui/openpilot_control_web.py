@@ -21,7 +21,7 @@ rs = messaging.SubMaster(['radarState'])
 cars = messaging.SubMaster(['carState'])
 
 # ---------------- GPS UDP 수신 ----------------
-GPS_IP = "172.30.1.11"
+GPS_IP = "0.0.0.0"
 
 # ---------------- UDP 수신 설정 ----------------
 GPS_PORT = 11123
@@ -30,7 +30,7 @@ gps_data = {}  # 전역 변수로 최신 GPS 저장
 def udp_listener():
     global gps_data
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind((GPS_IP, GPS_PORT))  # 모든 인터페이스에서 수신
+    sock.bind(("", GPS_PORT))  # 모든 인터페이스에서 수신
     print(f"Listening for GPS data on UDP port {GPS_PORT}...")
 
     while True:
