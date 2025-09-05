@@ -106,6 +106,15 @@ p { color:#ccc; font-size:16px; }
         </div>
     </div>
 
+    <!-- GPS 상태 -->
+    <div class="card">
+        <h2>GPS 상태</h2>
+        <pre id="gps-data">Loading...</pre>
+    </div>
+
+
+
+
 </div>
 
 <script>
@@ -292,10 +301,36 @@ function startAutoMode(type){
             sendUpdate(true, { accel: accel, distance: distance, minTR: Number(minTR), globalDf: Number(globalDf) });
 
             showAutoInfo(accel,distance,minTR,globalDf);
+            startGPSAutoUpdate();   // GPS 1초 갱신 시작
         }catch(e){ console.error(e); hideAutoInfo(); }
     },1000);
 }
-function stopAutoMode(){ if(autoInterval){ clearInterval(autoInterval); autoInterval=null; } hideAutoInfo(); }
+
+let gpsInterval = null;
+
+// -------------------- GPS 1초 갱신 --------------------
+function startGPSAutoUpdate() {
+    if(gpsInterval) clearInterval(gpsInterval);
+    gpsInterval = setInterval(async () => {
+        try {
+            const res = await fetch("/gps_status");
+            const data = await res.json();
+            // 소수점 4자리로 표시
+            document.getElementById("gps-data").textContent =
+                `"lat": ${data.lat.toFixed(4)}, "lon": ${data.lon.toFixed(4)}, "speed": ${data.speed.toFixed(2)}`;
+        } catch (e) {
+            console.error(e);
+            document.getElementById("gps-data").textContent =
+                "GPS 데이터를 불러올 수 없습니다.";
+        }
+    }, 1000); // 1초 주기
+}
+
+function stopAutoMode(){
+    if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
+    hideAutoInfo();
+    if(gpsInterval){ clearInterval(gpsInterval); gpsInterval=null; }
+}
 
 // -------------------- 도로 타입 로드 --------------------
 async function loadRoadType(){
