@@ -87,24 +87,22 @@ def lead_status():
 
 
 # ---------------- 도로 상태 ----------------
+last_road_status = {"active": False, "isHighway": False}
+
 @app.route("/road_status")
 def road_status():
-    sm.update(0)
+    global last_road_status
+    sm.update(100)  # 100ms 기다려서 데이터 들어올 확률 높임
     if sm.updated['roadLimitSpeed']:
         data = sm['roadLimitSpeed']
-        return jsonify({
+        last_road_status = {
             "active": data.active,
-            #"road_limit_speed": data.roadLimitSpeed,
-            "isHighway": data.isHighway,
-            #"camType": data.camType,
-            #"camLimitSpeedLeftDist": data.camLimitSpeedLeftDist,
-            #"camLimitSpeed": data.camLimitSpeed,
-            #"sectionLimitSpeed": data.sectionLimitSpeed,
-            #"sectionLeftDist": data.sectionLeftDist,
-            #"camSpeedFactor": data.camSpeedFactor
-        })
+            "isHighway": data.isHighway
+        }
+        return jsonify(last_road_status)
     else:
-        return jsonify({"error": "No road limit data"}), 503
+        # 이전 값이라도 반환 → 503 방지
+        return jsonify(last_road_status)
 
 # ---------------- 차량 상태 ----------------
 @app.route("/vehicle_status")
