@@ -1165,11 +1165,11 @@ class Controls:
         # Dynamic TR
         # controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
         controlsState.minTR = float(Params().get("minTR", encoding="utf8"))
-        print("minTR ========= : ", float(Params().get("minTR", encoding="utf8")))
+        #print("minTR ========= : ", float(Params().get("minTR", encoding="utf8")))
         # controlsState.dynamicTRMode = int(self.sm['longitudinalPlan'].dynamicTRMode)
         controlsState.dynamicTRMode = Params().get("DynamicTRGap", encoding="utf8")
         controlsState.globalDfMod = float(Params().get("globalDfMod", encoding="utf8"))
-        print("globalDfMod ========= : ", float(Params().get("globalDfMod", encoding="utf8")))
+        #print("globalDfMod ========= : ", float(Params().get("globalDfMod", encoding="utf8")))
         # self.sm['liveTorqueParameters']
         controlsState.dynamicTRValue = float(self.sm['dynamicFollowData'].mpcTR)
         # engine brake is active (20250819)
@@ -1179,7 +1179,7 @@ class Controls:
         controlsState.accelBias = float(self.sm['dynamicFollowData'].accelBias)
         # accel profile (20250830)
         controlsState.accelProfile = Params().get("AccelControl", encoding="utf8")
-        print("accelProfile ============= : ", Params().get("AccelControl", encoding="utf8"))
+        #print("accelProfile ============= : ", Params().get("AccelControl", encoding="utf8"))
 
         #print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
 

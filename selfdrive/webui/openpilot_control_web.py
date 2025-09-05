@@ -71,25 +71,25 @@ def update():
     if "distanceProfile" in data and data["distanceProfile"] in DIST_OPTIONS:
         params.put("DynamicTRGap", data["distanceProfile"])
 
-    # minTR (자동 모드일 때 float로 올 수 있음)
+    # minTR (자동 모드 float 허용)
     if "minTR" in data:
         try:
-            minTR = float(data["minTR"])
+            minTR = float(data["minTR"])  # float로 변환
             minTR = max(MIN_TR_MIN, min(MIN_TR_MAX, minTR))
-            params.put("minTR", str(round(minTR, 2)))
-            #print("minTR : ===== ", str(round(minTR, 2)))
-        except ValueError:
-            pass
+            params.put("minTR", f"{minTR:.2f}")
+            print("minTR updated:", f"{minTR:.2f}")
+        except (ValueError, TypeError):
+            print("minTR update failed:", data.get("minTR"))
 
-    # globalDfMod (자동 모드일 때 float로 올 수 있음)
+    # globalDfMod (자동 모드 float 허용)
     if "globalDfMod" in data:
         try:
             gdf = float(data["globalDfMod"])
             gdf = max(GLOBAL_DF_MIN, min(GLOBAL_DF_MAX, gdf))
-            params.put("globalDfMod", str(round(gdf, 2)))
-            #print("globalDfMod : ===== ", str(round(gdf, 2)))
-        except ValueError:
-            pass
+            params.put("globalDfMod", f"{gdf:.2f}")
+            print("globalDfMod updated:", f"{gdf:.2f}")
+        except (ValueError, TypeError):
+            print("globalDfMod update failed:", data.get("globalDfMod"))
 
     return jsonify({"status": "ok"})
 
