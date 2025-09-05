@@ -160,7 +160,7 @@ function sendUpdate(isAuto=false, autoData=null) {
 
     console.log(`[sendUpdate] isAuto: ${isAuto}, accel: ${accel}, distance: ${distance}, minTR: ${minTR}, globalDf: ${globalDf}`);
     if(isNaN(minTR)) {
-        console.log(`[minTR] is not float')
+        console.log("[minTR] is not float")
     }
     // 숫자가 아닌 값이나 NaN 방지
     if(isNaN(minTR)) minTR = 1.2;
