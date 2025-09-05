@@ -22,19 +22,125 @@ p { color:#ccc; font-size:16px; }
 .radio-group button.selected { background:#FFD700; color:#000; }
 .radio-group button:disabled { opacity:0.4; cursor:not-allowed; }
 @media (max-width:700px) { .radio-group { flex-direction:column; } .select-inline { flex-direction:column; align-items:flex-start; } }
-/* 선택된 버튼 노란색 표시 */
 #roadTypeButtons button.selected { background:#FFD700; color:#000; }
 </style>
+</head>
+<body>
+<div class="container">
+
+    <!-- Accel Profile -->
+    <div class="card">
+        <h2>콤마페달 모드</h2>
+        <div class="radio-group">
+            <label><input type="radio" name="accelProfile" value="ECO" onclick="sendUpdate()">ECO</label>
+            <label><input type="radio" name="accelProfile" value="NORMAL" onclick="sendUpdate()" checked>NORMAL</label>
+            <label><input type="radio" name="accelProfile" value="SPORT" onclick="sendUpdate()">SPORT</label>
+        </div>
+    </div>
+
+    <!-- 앞차 간격 -->
+    <div class="card">
+        <h2>앞차 간격 레벨</h2>
+        <div class="radio-group">
+            <label><input type="radio" name="distanceProfile" value="SHORT" onclick="sendUpdate()">SHORT</label>
+            <label><input type="radio" name="distanceProfile" value="MEDIUM" onclick="sendUpdate()" checked>MEDIUM</label>
+            <label><input type="radio" name="distanceProfile" value="LONG" onclick="sendUpdate()">LONG</label>
+        </div>
+    </div>
+
+    <!-- minTR & globalDf -->
+    <div class="card">
+        <h2>최소 안전거리
+            <select id="minTRSelect" onchange="sendUpdate()">
+                <option value="1.0">1.0</option>
+                <option value="1.2" selected>1.2</option>
+                <option value="1.5">1.5</option>
+            </select>
+        </h2>
+        <h2>안전거리 배율
+            <select id="globalDfSelect" onchange="sendUpdate()">
+                <option value="1.0">1.0</option>
+                <option value="1.1" selected>1.1</option>
+                <option value="1.2">1.2</option>
+            </select>
+        </h2>
+    </div>
+
+    <!-- 운전자 성향 -->
+    <div class="card">
+        <h2>운전자 성향</h2>
+        <div>
+            <label style="color:#fff;font-size:18px;">브레이크 민감도: <span id="brake_val">0</span></label>
+            <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
+            <p style="font-size:16px;display:flex;justify-content:space-between;">
+                <span style="color:red;">0.8: 매우 타이트</span>
+                <span style="color:green;">2.0: 매우 보수적</span>
+            </p>
+        </div>
+        <div>
+            <label style="color:#fff;font-size:18px;">가속 민감도: <span id="accel_val">0</span></label>
+            <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
+            <p style="font-size:16px;display:flex;justify-content:space-between;">
+                <span style="color:red;">0.7: 매우 공격적</span>
+                <span style="color:green;">1.2: 매우 여유</span>
+            </p>
+        </div>
+    </div>
+
+    <!-- 도로 타입 및 자동 모드 -->
+    <div class="card">
+        <h2>도로 타입</h2>
+        <p style="font-size:18px;color:#fff;">현재 도로: <span id="road_type">-</span></p>
+        <div class="radio-group" id="roadTypeButtons" style="margin-top:10px;">
+            <button data-type="city" onclick="selectRoadType(this)">일반도로</button>
+            <button data-type="highway" onclick="selectRoadType(this)">고속도로</button>
+        </div>
+        <div id="auto_info" style="display:none; margin-top:10px; background:#222; padding:10px; border-radius:8px; color:#fff;">
+            <p>콤마페달: <span id="auto_accel">-</span></p>
+            <p>앞차 간격: <span id="auto_distance">-</span></p>
+            <p>minTR: <span id="auto_minTR">-</span></p>
+            <p>GlobalDf: <span id="auto_globalDf">-</span></p>
+        </div>
+    </div>
+
+    <!-- 교통 상태 버튼 -->
+    <div class="card">
+        <h2>도로/교통 상태</h2>
+        <div class="radio-group" id="trafficButtons">
+            <button data-type="city_slow" onclick="selectTraffic(this)">막히는 시내</button>
+            <button data-type="city_fast" onclick="selectTraffic(this)">안 막히는 시내</button>
+            <button data-type="city_auto" onclick="selectTraffic(this)">시내 자동화</button>
+            <button data-type="highway_slow" onclick="selectTraffic(this)">막히는 고속도로</button>
+            <button data-type="highway_fast" onclick="selectTraffic(this)">안 막히는 고속도로</button>
+            <button data-type="highway_auto" onclick="selectTraffic(this)">고속도로 자동화</button>
+        </div>
+    </div>
+
+</div>
+
 <script>
 // ---------------- 전역 변수 ----------------
 let currentRoadType=null, autoInterval=null;
+const trafficProfiles={
+    city_slow:{accel:"ECO",distance:"SHORT",minTR:"1.0",globalDfMod:"1.0"},
+    city_fast:{accel:"NORMAL",distance:"MEDIUM",minTR:"1.2",globalDfMod:"1.1"},
+    city_auto:null,
+    highway_slow:{accel:"SPORT",distance:"LONG",minTR:"1.5",globalDfMod:"1.2"},
+    highway_fast:{accel:"SPORT",distance:"LONG",minTR:"1.3",globalDfMod:"1.1"},
+    highway_auto:null
+};
 
-// ---------------- 슬라이더 색상 ----------------
-function getSliderColor(value,min,max){
-    const ratio = (value-min)/(max-min);
-    const r = Math.round(255*(1-ratio)), g = Math.round(255*ratio);
-    return `linear-gradient(to right,rgb(${r},${g},0) 0%, rgb(${r},${g},0) 100%)`;
-}
+// ---------------- DOM 로드 후 초기화 ----------------
+window.addEventListener('DOMContentLoaded', ()=>{
+    loadDriverStyle();
+    loadRoadType();
+    // 기본 교통 버튼 선택
+    const defaultTrafficBtn = document.querySelector('#trafficButtons button[data-type="city_auto"]');
+    if(defaultTrafficBtn){
+        defaultTrafficBtn.classList.add('selected');
+        selectTraffic(defaultTrafficBtn);
+    }
+});
 
 // ---------------- 운전자 설정 전송 ----------------
 function sendUpdate() {
@@ -55,37 +161,31 @@ async function loadDriverStyle(){
     try {
         const res = await fetch('/static/df_driver_style.json?ts='+Date.now());
         const data = await res.json();
-        document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
-        document.getElementById('accel_val').textContent = data.accel_bias.toFixed(2);
-        document.getElementById('brake_slider').value = data.brake_bias;
-        document.getElementById('accel_slider').value = data.accel_bias;
-        document.getElementById('brake_slider').style.background = getSliderColor(data.brake_bias,0.8,2.0);
-        document.getElementById('accel_slider').style.background = getSliderColor(data.accel_bias,0.7,1.2);
+        if(document.getElementById('brake_val')) document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
+        if(document.getElementById('accel_val')) document.getElementById('accel_val').textContent = data.accel_bias.toFixed(2);
+        if(document.getElementById('brake_slider')) document.getElementById('brake_slider').value = data.brake_bias;
+        if(document.getElementById('accel_slider')) document.getElementById('accel_slider').value = data.accel_bias;
+        if(document.getElementById('brake_slider')) document.getElementById('brake_slider').style.background = getSliderColor(data.brake_bias,0.8,2.0);
+        if(document.getElementById('accel_slider')) document.getElementById('accel_slider').style.background = getSliderColor(data.accel_bias,0.7,1.2);
     } catch(e){ console.error(e); }
 }
 
-// ---------------- 수동 도로 타입 선택 ----------------
-function selectRoadType(button){
-    document.querySelectorAll('#roadTypeButtons button').forEach(btn=>{
-        btn.classList.remove('selected');
-    });
-    button.classList.add('selected');
-
-    const type = button.getAttribute('data-type');
-    document.getElementById('road_type').textContent = type === 'highway' ? '고속도로' : '일반도로';
-    currentRoadType = (type === 'highway');
+function getSliderColor(value,min,max){
+    const ratio = (value-min)/(max-min);
+    const r = Math.round(255*(1-ratio)), g = Math.round(255*ratio);
+    return `linear-gradient(to right,rgb(${r},${g},0) 0%, rgb(${r},${g},0) 100%)`;
 }
 
-// ---------------- 교통 상태 버튼 ----------------
-const trafficProfiles={
-    city_slow:{accel:"ECO",distance:"SHORT",minTR:"1.0",globalDfMod:"1.0"},
-    city_fast:{accel:"NORMAL",distance:"MEDIUM",minTR:"1.2",globalDfMod:"1.1"},
-    city_auto:null,
-    highway_slow:{accel:"SPORT",distance:"LONG",minTR:"1.5",globalDfMod:"1.2"},
-    highway_fast:{accel:"SPORT",distance:"LONG",minTR:"1.3",globalDfMod:"1.1"},
-    highway_auto:null
-};
+// ---------------- 도로 타입 선택 ----------------
+function selectRoadType(button){
+    document.querySelectorAll('#roadTypeButtons button').forEach(btn=> btn.classList.remove('selected'));
+    button.classList.add('selected');
+    const type = button.getAttribute('data-type');
+    document.getElementById('road_type').textContent = type==='highway' ? '고속도로' : '일반도로';
+    currentRoadType = (type==='highway');
+}
 
+// ---------------- 교통 버튼 ----------------
 async function selectTraffic(button){
     document.querySelectorAll('#trafficButtons button').forEach(b=>b.classList.remove('selected'));
     button.classList.add('selected');
@@ -111,6 +211,17 @@ function showAutoInfo(accel,distance,minTR,globalDf){
     document.getElementById("auto_globalDf").textContent=parseFloat(globalDf).toFixed(1);
 }
 function hideAutoInfo(){ document.getElementById("auto_info").style.display="none"; }
+
+function calculateDriverAggressiveness(brake,accel){ let score=1.0+(accel-brake); return Math.max(0.5,Math.min(1.5,score)); }
+
+async function getDriverStyle(){
+    try{
+        const res = await fetch('/static/df_driver_style.json?ts='+Date.now());
+        const data = await res.json();
+        return { brake_bias:parseFloat(data.brake_bias), accel_bias:parseFloat(data.accel_bias) };
+    } catch(e){ return { brake_bias:0.5, accel_bias:0.5 }; }
+}
+
 function startAutoMode(type){
     if(autoInterval) clearInterval(autoInterval);
     hideAutoInfo();
@@ -121,15 +232,23 @@ function startAutoMode(type){
             const road = await fetch('/road_status').then(r=>r.json());
             const speed = vehicle.speed, leadSpeed=lead.speed, leadDistance=lead.distance, tr=lead.tr;
             const roadType=currentRoadType;
-            const driverAgg = 1.0; // 간단 예시
-            let accelScore=1.0, distanceScore=1.0;
+            const driver=await getDriverStyle();
+            const driverAgg = calculateDriverAggressiveness(driver.brake_bias,driver.accel_bias);
+            const roadCurve=road?.curvature||0.0;
+
+            let accelScore=1.0,distanceScore=1.0;
             const speedDiff=leadSpeed-speed;
             if(speedDiff<-10) accelScore+=0.5;
             if(speedDiff>10) accelScore-=0.5;
             if(leadDistance<20) distanceScore+=0.5;
             else if(leadDistance>50) distanceScore-=0.3;
+            if(tr<1.0) distanceScore+=0.5;
+            else if(tr>1.5) distanceScore-=0.3;
             accelScore*=driverAgg; distanceScore*=driverAgg;
             if(roadType){ accelScore+=0.2; distanceScore+=0.3; } else { accelScore-=0.2; distanceScore-=0.2; }
+            if(roadCurve>=0.1){ accelScore-=0.5; distanceScore+=0.5; }
+            else if(roadCurve>=0.05){ accelScore-=0.3; distanceScore+=0.3; }
+            else if(roadCurve>=0.02){ accelScore-=0.1; distanceScore+=0.1; }
 
             let accel="NORMAL";
             if(accelScore>1.5) accel="SPORT";
@@ -146,40 +265,27 @@ function startAutoMode(type){
             document.getElementById("globalDfSelect").value=parseFloat(globalDf).toFixed(1);
             sendUpdate();
             showAutoInfo(accel,distance,minTR,globalDf);
+
         } catch(e){ console.error(e); hideAutoInfo(); }
     },1000);
 }
 function stopAutoMode(){ if(autoInterval){ clearInterval(autoInterval); autoInterval=null; } hideAutoInfo(); }
 
-// ---------------- 초기 로딩 ----------------
-window.addEventListener('load', ()=>{
-    loadDriverStyle();
-    setInterval(loadDriverStyle, 10000);
-    loadRoadType();
-
-    // 기본 도로 타입 버튼 선택
-    const roadBtn = document.querySelector('#roadTypeButtons button[data-type="city"]');
-    if(roadBtn) selectRoadType(roadBtn);
-
-    // 기본 교통 버튼 선택
-    const trafficBtn = document.querySelector('#trafficButtons button[data-type="city_auto"]');
-    if(trafficBtn) selectTraffic(trafficBtn);
-
-    // 이벤트 리스너 등록
-    document.querySelectorAll('#roadTypeButtons button').forEach(btn=>{
-        btn.addEventListener('click', ()=>selectRoadType(btn));
-    });
-    document.querySelectorAll('#trafficButtons button').forEach(btn=>{
-        btn.addEventListener('click', ()=>selectTraffic(btn));
-    });
-});
+// ---------------- 도로 상태 로드 ----------------
+async function loadRoadType(){
+    try{
+        const res = await fetch("/road_status");
+        const data = await res.json();
+        const isHighway = data?.isHighway||false;
+        const roadElem = document.getElementById("road_type");
+        if(roadElem) roadElem.textContent = isHighway?"고속도로":"일반도로/국도";
+        currentRoadType=isHighway;
+        document.querySelectorAll('#trafficButtons button').forEach(btn=>{
+            const type=btn.getAttribute('data-type');
+            btn.disabled=isHighway?!type.startsWith("highway"):!type.startsWith("city");
+        });
+    } catch(e){ console.error(e); const roadElem = document.getElementById("road_type"); if(roadElem) roadElem.textContent="-"; }
+}
 </script>
-</head>
-<body>
-<div class="container">
-
-    <!-- 기존 카드 HTML 유지 -->
-
-</div>
 </body>
 </html>
