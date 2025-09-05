@@ -109,13 +109,11 @@ p { color:#ccc; font-size:16px; }
     <!-- GPS 상태 -->
     <div class="card">
         <h2>GPS 상태</h2>
-        <div id="map" style="height:300px; border-radius:12px;"></div>
+        <pre id="gps-data">Loading...</pre>
     </div>
 
 </div>
 
-<!-- Leaflet 지도 JS -->
-<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
 <script>
 let currentRoadType=null, autoInterval=null;
 
@@ -305,52 +303,23 @@ function startAutoMode(type){
 }
 function stopAutoMode(){ if(autoInterval){ clearInterval(autoInterval); autoInterval=null; } hideAutoInfo(); }
 
-// -------------------- 도로 타입 로드 --------------------
-async function loadRoadType(){
-    try{
-        const res = await fetch("/road_status");
-        const data = await res.json();
-        const isHighway = data?.isHighway||false;
-        document.getElementById("road_type").textContent = isHighway?"고속도로":"일반도로/국도";
-        currentRoadType = isHighway;
-        document.querySelectorAll('#trafficButtons button').forEach(btn=>{
-            const type=btn.getAttribute('data-type');
-            btn.disabled=isHighway?!type.startsWith("highway"):!type.startsWith("city");
-        });
-    }catch(e){ console.error(e); document.getElementById("road_type").textContent="-"; }
-    setTimeout(loadRoadType,2000);
+async function fetchGPS() {
+try {
+  const res = await fetch("/gps_status");
+  if (!res.ok) throw new Error("네트워크 오류");
+  const data = await res.json();
+
+  document.getElementById("gps-data").textContent =
+    `"lat": ${data.lat}, "lon": ${data.lon}, "speed": ${data.speed}`;
+} catch (e) {
+  console.error(e);
+  document.getElementById("gps-data").textContent =
+    "GPS 데이터를 불러올 수 없습니다.";
+}
 }
 
-/* ==================== 기존 JS 코드 (생략 부분 동일) ==================== */
-/* ... (위에서 작성하신 sendUpdate, selectTraffic, startAutoMode 등 그대로 유지) ... */
-
-/* ==================== GPS 지도 ==================== */
-let map = L.map('map').setView([37.5665, 126.9780], 15); // 초기 서울
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
-let gpsMarker = L.marker([37.5665, 126.9780]).addTo(map);
-
-async function loadGPSStatus(){
-    try{
-        const res = await fetch("/gps_status");
-        const data = await res.json();
-        if(!data.error && data.lat && data.lon){
-            const lat = data.lat;
-            const lon = data.lon;
-            const speed = data.speed?.toFixed(2) || "0.00";
-
-            gpsMarker.setLatLng([lat, lon]);
-            map.setView([lat, lon], map.getZoom());
-
-            gpsMarker.bindPopup(
-                `위도: ${lat.toFixed(6)}<br>경도: ${lon.toFixed(6)}<br>속도: ${speed} km/h`
-            ).openPopup();
-        }
-    }catch(e){
-        console.error("GPS fetch error:", e);
-    }
-    setTimeout(loadGPSStatus, 1000);
-}
-loadGPSStatus();
+setInterval(fetchGPS, 1000); // 1초마다 갱신
+window.onload = fetchGPS;
 </script>
 </body>
 </html>
