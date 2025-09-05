@@ -142,13 +142,26 @@ window.addEventListener('DOMContentLoaded', ()=>{
 });
 
 // -------------------- sendUpdate --------------------
-function sendUpdate() {
-    const accel = document.querySelector('input[name="accelProfile"]:checked')?.value;
-    const distance = document.querySelector('input[name="distanceProfile"]:checked')?.value;
-    const minTR = document.getElementById("minTRSelect")?.value;
-    const globalDf = document.getElementById("globalDfSelect")?.value;
-    fetch("/update",{ method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ accelProfile:accel, distanceProfile:distance, minTR:minTR, globalDfMod:globalDf })})
-    .then(r=>r.json()).then(d=>console.log(d)).catch(e=>console.error(e));
+function sendUpdate(isAuto=false, autoData=null) {
+    let accel, distance, minTR, globalDf;
+
+    if(isAuto && autoData){
+        accel = autoData.accel;
+        distance = autoData.distance;
+        minTR = autoData.minTR;
+        globalDf = autoData.globalDf;
+    } else {
+        accel = document.querySelector('input[name="accelProfile"]:checked')?.value;
+        distance = document.querySelector('input[name="distanceProfile"]:checked')?.value;
+        minTR = document.getElementById("minTRSelect")?.value;
+        globalDf = document.getElementById("globalDfSelect")?.value;
+    }
+
+    fetch("/update",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ accelProfile:accel, distanceProfile:distance, minTR:minTR, globalDfMod:globalDf })
+    }).then(r=>r.json()).then(d=>console.log(d)).catch(e=>console.error(e));
 }
 
 // -------------------- loadDriverStyle --------------------
@@ -260,7 +273,7 @@ function startAutoMode(type){
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked=true;
             updateMinTRGlobalDfUI(minTR, globalDf, true);
 
-            sendUpdate();
+            sendUpdate(true, { accel: accel, distance: distance, minTR: minTR, globalDf: globalDf });
             showAutoInfo(accel,distance,minTR,globalDf);
         }catch(e){ console.error(e); hideAutoInfo(); }
     },1000);
