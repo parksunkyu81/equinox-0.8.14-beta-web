@@ -28,8 +28,12 @@ def publish_controlsState():
     cs.minTR = float(params.get("minTR", encoding="utf8") or 1.0)
     cs.globalDfMod = float(params.get("globalDfMod", encoding="utf8") or 1.0)
     cs.startMonoTime = int(sec_since_boot() * 1e9)
-    pm.send('controlsState', msg)
-    print("Published controlsState:", cs)
+    try:
+        pm.send('controlsState', msg)
+        print("Published controlsState:", cs)
+    except messaging.messaging_pyx.MultiplePublishersError:
+        print("PubMaster already publishing 'controlsState', skipping.")
+    #print("Published controlsState:", cs)
 
 # ---------------- 웹 페이지 ----------------
 @app.route("/")
