@@ -158,6 +158,10 @@ function sendUpdate(isAuto=false, autoData=null) {
         globalDf = parseFloat(document.getElementById("globalDfSelect")?.value); // 숫자
     }
 
+    console.log(`[sendUpdate] isAuto: ${isAuto}, accel: ${accel}, distance: ${distance}, minTR: ${minTR}, globalDf: ${globalDf}`);
+    if(isNaN(minTR)) {
+        console.log(`[minTR] is not float')
+    }
     // 숫자가 아닌 값이나 NaN 방지
     if(isNaN(minTR)) minTR = 1.2;
     if(isNaN(globalDf)) globalDf = 1.0;
