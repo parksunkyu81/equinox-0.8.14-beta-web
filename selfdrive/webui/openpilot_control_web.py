@@ -102,6 +102,7 @@ def road_status():
         return jsonify(last_road_status)
     else:
         # 이전 값이라도 반환 → 503 방지
+        print('road_status =========== : 503')
         return jsonify(last_road_status)
 
 # ---------------- 차량 상태 ----------------
