@@ -105,6 +105,7 @@ def vehicle_status():
         if 'carState' in cars.updated and cars.updated['carState']:
             data = cars['carState']
             speed_kph = round(float(data.vEgo) * 3.6, 2)  # km/h 변환, 소수점 2자리
+            print('speed_kph =========== : ', speed_kph)
             return jsonify({
                 "speed": speed_kph
             })
