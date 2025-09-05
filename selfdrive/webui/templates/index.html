@@ -106,8 +106,16 @@ p { color:#ccc; font-size:16px; }
         </div>
     </div>
 
+    <!-- GPS 상태 -->
+    <div class="card">
+        <h2>GPS 상태</h2>
+        <div id="map" style="height:300px; border-radius:12px;"></div>
+    </div>
+
 </div>
 
+<!-- Leaflet 지도 JS -->
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
 <script>
 let currentRoadType=null, autoInterval=null;
 
@@ -312,6 +320,37 @@ async function loadRoadType(){
     }catch(e){ console.error(e); document.getElementById("road_type").textContent="-"; }
     setTimeout(loadRoadType,2000);
 }
+
+/* ==================== 기존 JS 코드 (생략 부분 동일) ==================== */
+/* ... (위에서 작성하신 sendUpdate, selectTraffic, startAutoMode 등 그대로 유지) ... */
+
+/* ==================== GPS 지도 ==================== */
+let map = L.map('map').setView([37.5665, 126.9780], 15); // 초기 서울
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+let gpsMarker = L.marker([37.5665, 126.9780]).addTo(map);
+
+async function loadGPSStatus(){
+    try{
+        const res = await fetch("/gps_status");
+        const data = await res.json();
+        if(!data.error && data.lat && data.lon){
+            const lat = data.lat;
+            const lon = data.lon;
+            const speed = data.speed?.toFixed(2) || "0.00";
+
+            gpsMarker.setLatLng([lat, lon]);
+            map.setView([lat, lon], map.getZoom());
+
+            gpsMarker.bindPopup(
+                `위도: ${lat.toFixed(6)}<br>경도: ${lon.toFixed(6)}<br>속도: ${speed} km/h`
+            ).openPopup();
+        }
+    }catch(e){
+        console.error("GPS fetch error:", e);
+    }
+    setTimeout(loadGPSStatus, 1000);
+}
+loadGPSStatus();
 </script>
 </body>
 </html>
