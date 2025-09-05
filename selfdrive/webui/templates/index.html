@@ -15,7 +15,7 @@ h2 { margin-top:0; margin-bottom:10px; color:#32CD32; }
 .radio-group label { display:flex; align-items:center; font-weight:bold; color:#fff; }
 .radio-group input[type="radio"] { margin-right:10px; transform:scale(1.2); }
 .select-inline { display:flex; align-items:center; gap:15px; }
-select { padding:8px 12px; font-size:1em; border-radius:6px; border:1px solid #ccc; background:#444; }
+select { padding:8px 12px; font-size:1em; border-radius:6px; border:1px solid #ccc; background:#444; color:#fff; }
 input[type="range"] { width:100%; margin-top:5px; -webkit-appearance:none; height:12px; border-radius:6px; background:#444; outline:none; pointer-events:none; }
 input[type="range"]::-webkit-slider-thumb { -webkit-appearance:none; width:18px; height:18px; border-radius:50%; background:#fff; pointer-events:none; }
 p { color:#ccc; font-size:16px; }
@@ -41,18 +41,13 @@ function sendUpdate() {
       .catch(err => console.error(err));
 }
 
-// ---------------- driverAggressiveness 계산 함수 ----------------
+// ---------------- driverAggressiveness 계산 ----------------
 function calculateDriverAggressiveness(brakeBias, accelBias) {
-    // brakeBias가 높으면 보수적 → 점수 낮춤
-    // accelBias가 높으면 공격적 → 점수 높임
-    // 결과를 0.5 ~ 1.5 범위로 제한
     let score = 1.0 + (accelBias - brakeBias);
-    score = Math.max(0.5, Math.min(1.5, score));
-    return score;
+    return Math.max(0.5, Math.min(1.5, score));
 }
 
-
-// ---------------- 운전자 성향 불러오기 ----------------
+// ---------------- 운전자 성향 로딩 ----------------
 async function loadDriverStyle() {
     try {
         const res = await fetch('/static/df_driver_style.json?ts=' + Date.now());
@@ -74,15 +69,9 @@ async function getDriverStyle() {
         const res = await fetch('/static/df_driver_style.json?ts=' + Date.now());
         if(!res.ok) throw "Failed to fetch driver style";
         const data = await res.json();
-
-        // 필요한 값만 리턴
-        return {
-            brake_bias: parseFloat(data.brake_bias),
-            accel_bias: parseFloat(data.accel_bias)
-        };
+        return { brake_bias: parseFloat(data.brake_bias), accel_bias: parseFloat(data.accel_bias) };
     } catch(err) {
         console.error(err);
-        // 에러 시 기본값 리턴
         return { brake_bias: 0.5, accel_bias: 0.5 };
     }
 }
@@ -111,7 +100,7 @@ const trafficProfiles = {
 let currentRoadType=null;
 let autoInterval=null;
 
-// ---------------- 자동 모드 정보 표시 ----------------
+// ---------------- 자동 모드 UI ----------------
 function showAutoInfo(accel, distance, minTR, globalDf){
     const autoDiv = document.getElementById("auto_info");
     autoDiv.style.display = "block";
@@ -120,85 +109,47 @@ function showAutoInfo(accel, distance, minTR, globalDf){
     document.getElementById("auto_minTR").textContent = parseFloat(minTR).toFixed(1);
     document.getElementById("auto_globalDf").textContent = parseFloat(globalDf).toFixed(1);
 }
-function hideAutoInfo(){
-    document.getElementById("auto_info").style.display = "none";
-}
+function hideAutoInfo(){ document.getElementById("auto_info").style.display = "none"; }
 
-// ---------------- 고도화 자동 모드 시작 (곡선도 세분화 적용) ----------------
+// ---------------- 고도화 자동 모드 시작 ----------------
 function startAutoMode(type) {
     if(autoInterval) clearInterval(autoInterval);
     hideAutoInfo();
 
     autoInterval = setInterval(async () => {
         try {
-            const res = await fetch('/lead_status');
-            if(!res.ok) throw "No lead data";
-            const lead = await res.json();
-
+            const lead = await fetch('/lead_status').then(r=>r.json());
             const vehicle = await fetch('/vehicle_status').then(r=>r.json());
-            //const driver = await fetch('/driver_style').then(r=>r.json());
-            const road = await fetch('/road_status').then(r=>r.json());
+            //const road = await fetch('/road_status').then(r=>r.json());
 
-            // ---------------- 입력 정보 ----------------
             const speed = vehicle.speed;
             const leadSpeed = lead.speed;
             const leadDistance = lead.distance;
             const tr = lead.tr;
             const roadType = currentRoadType;
-            //const driverAggressiveness = driver.aggressiveness || 1.0;
-            // ---------------- driverAggressiveness 계산 ----------------
             const driver = await getDriverStyle();
-            const driverAggressiveness = calculateDriverAggressiveness(
-                driver.brake_bias,
-                driver.accel_bias
-            );
-
+            const driverAggressiveness = calculateDriverAggressiveness(driver.brake_bias, driver.accel_bias);
             const roadCurve = road.curvature || 0.0;
 
-            // ---------------- 점수 계산 ----------------
             let accelScore = 1.0, distanceScore = 1.0;
-
-            // 1) 속도 차
             const speedDiff = leadSpeed - speed;
             if(speedDiff < -10) accelScore += 0.5;
             if(speedDiff > 10) accelScore -= 0.5;
-
-            // 2) 앞차 거리
             if(leadDistance < 20) distanceScore += 0.5;
             else if(leadDistance > 50) distanceScore -= 0.3;
-
-            // 3) TR 기반
             if(tr < 1.0) distanceScore += 0.5;
             else if(tr > 1.5) distanceScore -= 0.3;
-
-            // 4) 운전자 성향
             accelScore *= driverAggressiveness;
             distanceScore *= driverAggressiveness;
-
-            // 5) 도로 타입
             if(roadType) { accelScore += 0.2; distanceScore += 0.3; }
             else { accelScore -= 0.2; distanceScore -= 0.2; }
+            if(roadCurve >= 0.1) { accelScore -= 0.5; distanceScore += 0.5; }
+            else if(roadCurve >= 0.05) { accelScore -= 0.3; distanceScore += 0.3; }
+            else if(roadCurve >= 0.02) { accelScore -= 0.1; distanceScore += 0.1; }
 
-            // 6) 곡선도 세분화 가산점
-            if(roadCurve >= 0.1) { // 급커브
-                accelScore -= 0.5;
-                distanceScore += 0.5;
-            } else if(roadCurve >= 0.05) { // 중간 커브
-                accelScore -= 0.3;
-                distanceScore += 0.3;
-            } else if(roadCurve >= 0.02) { // 약한 커브
-                accelScore -= 0.1;
-                distanceScore += 0.1;
-            } // 직선은 변화 없음
-
-            console.log('accelScore : ' + accelScore);
-            console.log('distanceScore : ' + distanceScore);
-
-            // ---------------- 프로필 결정 ----------------
             let accel = "NORMAL";
             if(accelScore > 1.5) accel = "SPORT";
             else if(accelScore < 0.8) accel = "ECO";
-
             let distance = "MEDIUM";
             if(distanceScore > 1.5) distance = "LONG";
             else if(distanceScore < 0.8) distance = "SHORT";
@@ -206,39 +157,24 @@ function startAutoMode(type) {
             const minTR = Math.max(1.0, Math.min(2.0, 1.2 * distanceScore));
             const globalDf = Math.max(1.0, Math.min(1.5, 1.0 * accelScore));
 
-            // ---------------- UI 적용 ----------------
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
             document.getElementById("minTRSelect").value = parseFloat(minTR).toFixed(1);
             document.getElementById("globalDfSelect").value = parseFloat(globalDf).toFixed(1);
             sendUpdate();
-
             showAutoInfo(accel, distance, minTR, globalDf);
 
-        } catch(err) {
-            console.error(err);
-            hideAutoInfo();
-        }
+        } catch(err) { console.error(err); hideAutoInfo(); }
     }, 1000);
 }
 
-
 // ---------------- 자동 모드 종료 ----------------
-function stopAutoMode(){
-    if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
-    hideAutoInfo();
-}
+function stopAutoMode(){ if(autoInterval){ clearInterval(autoInterval); autoInterval=null; } hideAutoInfo(); }
 
 // ---------------- 교통 버튼 선택 ----------------
 async function selectTraffic(button) {
-    // 버튼 UI 처리
     document.querySelectorAll('#trafficButtons button').forEach(btn => btn.classList.remove('selected'));
     button.classList.add('selected');
-
-    // await 사용 가능
-    const res = await fetch('/static/df_driver_style.json?ts=' + Date.now());
-    const data = await res.json();
-    console.log(data); // 필요시 확인
 
     const type = button.getAttribute('data-type');
     const profile = trafficProfiles[type];
@@ -248,14 +184,10 @@ async function selectTraffic(button) {
         document.querySelector(`input[name="distanceProfile"][value="${profile.distance}"]`).checked=true;
         document.getElementById("minTRSelect").value=parseFloat(profile.minTR).toFixed(1);
         document.getElementById("globalDfSelect").value=parseFloat(profile.globalDfMod).toFixed(1);
-
         stopAutoMode();
         sendUpdate();
-    } else {
-        startAutoMode(type);
-    }
+    } else { startAutoMode(type); }
 }
-
 
 // ---------------- 도로 타입 로드 + 버튼 활성화 ----------------
 async function loadRoadType() {
@@ -266,14 +198,9 @@ async function loadRoadType() {
         document.getElementById("road_type").textContent = isHighway?"고속도로":"일반도로/국도";
         currentRoadType = isHighway;
 
-        // 버튼 활성/비활성
         document.querySelectorAll('#trafficButtons button').forEach(btn=>{
             const type = btn.getAttribute('data-type');
-            if(isHighway){
-                btn.disabled = !type.startsWith("highway");
-            }else{
-                btn.disabled = !type.startsWith("city");
-            }
+            btn.disabled = isHighway ? !type.startsWith("highway") : !type.startsWith("city");
         });
 
     }catch(err){ console.error(err); document.getElementById("road_type").textContent="-"; }
@@ -282,7 +209,7 @@ async function loadRoadType() {
 // ---------------- 초기 로딩 ----------------
 window.onload = function(){
     loadDriverStyle(); setInterval(loadDriverStyle,10000);
-    loadRoadType(); setInterval(loadRoadType,10000);
+    //loadRoadType(); setInterval(loadRoadType,10000);
 };
 </script>
 </head>
