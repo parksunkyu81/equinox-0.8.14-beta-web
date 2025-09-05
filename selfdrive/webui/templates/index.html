@@ -55,6 +55,7 @@ p { color:#ccc; font-size:16px; }
                 <option value="1.2" selected>1.2</option>
                 <option value="1.5">1.5</option>
             </select>
+            <span id="minTRText" style="display:none;color:#FFD700;font-weight:bold;"></span>
         </h2>
         <h2>안전거리 배율
             <select id="globalDfSelect" onchange="sendUpdate()">
@@ -62,6 +63,7 @@ p { color:#ccc; font-size:16px; }
                 <option value="1.1" selected>1.1</option>
                 <option value="1.2">1.2</option>
             </select>
+            <span id="globalDfText" style="display:none;color:#FFD700;font-weight:bold;"></span>
         </h2>
     </div>
 
@@ -140,7 +142,6 @@ function sendUpdate() {
     const distance = document.querySelector('input[name="distanceProfile"]:checked')?.value;
     const minTR = document.getElementById("minTRSelect")?.value;
     const globalDf = document.getElementById("globalDfSelect")?.value;
-
     fetch("/update", {
         method:"POST",
         headers:{"Content-Type":"application/json"},
@@ -167,6 +168,31 @@ function getSliderColor(value,min,max){
     return `linear-gradient(to right,rgb(${r},${g},0) 0%, rgb(${r},${g},0) 100%)`;
 }
 
+// -------------------- minTR & globalDf UI 전환 --------------------
+function updateMinTRGlobalDfUI(minTR, globalDf, isAuto=false){
+    const minTRSelect = document.getElementById("minTRSelect");
+    const globalDfSelect = document.getElementById("globalDfSelect");
+    const minTRText = document.getElementById("minTRText");
+    const globalDfText = document.getElementById("globalDfText");
+
+    if(isAuto){
+        minTRSelect.style.display="none";
+        globalDfSelect.style.display="none";
+        minTRText.style.display="inline";
+        globalDfText.style.display="inline";
+        minTRText.textContent = parseFloat(minTR).toFixed(1);
+        globalDfText.textContent = parseFloat(globalDf).toFixed(2);
+    } else {
+        minTRSelect.style.display="inline";
+        globalDfSelect.style.display="inline";
+        minTRText.style.display="none";
+        globalDfText.style.display="none";
+        minTRSelect.value = parseFloat(minTR).toFixed(1);
+        globalDfSelect.value = parseFloat(globalDf).toFixed(1);
+    }
+}
+
+// -------------------- 교통 버튼 선택 --------------------
 async function selectTraffic(button){
     document.querySelectorAll('#trafficButtons button').forEach(b=>b.classList.remove('selected'));
     button.classList.add('selected');
@@ -175,13 +201,13 @@ async function selectTraffic(button){
     if(profile){
         document.querySelector(`input[name="accelProfile"][value="${profile.accel}"]`).checked=true;
         document.querySelector(`input[name="distanceProfile"][value="${profile.distance}"]`).checked=true;
-        document.getElementById("minTRSelect").value=parseFloat(profile.minTR).toFixed(1);
-        document.getElementById("globalDfSelect").value=parseFloat(profile.globalDfMod).toFixed(1);
+        updateMinTRGlobalDfUI(profile.minTR, profile.globalDfMod, false);
         stopAutoMode();
         sendUpdate();
     } else startAutoMode(type);
 }
 
+// -------------------- 자동 모드 --------------------
 function showAutoInfo(accel,distance,minTR,globalDf){
     const div=document.getElementById("auto_info");
     div.style.display="block";
@@ -249,11 +275,9 @@ function startAutoMode(type) {
             const GlobalDfMod = 1.0/minTR;
             const globalDf = Math.max(1.0, Math.min(1.5, accelScore*GlobalDfMod));
 
-            // UI 항상 반영
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked=true;
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked=true;
-            document.getElementById("minTRSelect").value=parseFloat(minTR).toFixed(1);
-            document.getElementById("globalDfSelect").value=parseFloat(globalDf).toFixed(2);
+            updateMinTRGlobalDfUI(minTR, globalDf, true);
 
             sendUpdate();
             showAutoInfo(accel, distance, minTR, globalDf);
