@@ -57,18 +57,24 @@ def get_current_gps():
         return last_gps_status["lat"], last_gps_status["lon"]
     return None, None
 
-# ---------------- 벡터화된 거리 계산 ----------------
-def haversine_vector(lat, lon, lat2, lon2):
-    """lat, lon : scalar GPS
-       lat2, lon2 : np.array of points (중간점 lat/lon)
-    """
+# ---------------- 거리 계산 ----------------
+def haversine(lat1, lon1, lat2, lon2):
     R = 6371000
-    phi1 = math.radians(lat)
-    phi2 = np.radians(lat2)
-    dphi = np.radians(lat2 - lat)
-    dlambda = np.radians(lon2 - lon)
-    a = np.sin(dphi/2)**2 + np.cos(phi1) * np.cos(phi2) * np.sin(dlambda/2)**2
-    return 2 * R * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi/2)**2 + math.cos(phi1)*math.cos(phi2)*math.sin(dlambda/2)**2
+    return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+# ---------------- 선분 샘플링 ----------------
+def sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL):
+    distance = haversine(lat1, lon1, lat2, lon2)
+    n_points = max(1, int(distance / interval_m))
+    return [
+        (lat1 + (lat2 - lat1) * i / n_points,
+         lon1 + (lon2 - lon1) * i / n_points)
+        for i in range(n_points + 1)
+    ]
 
 # ---------------- TMap traffic API 호출 ----------------
 def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
@@ -78,36 +84,26 @@ def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
     r.raise_for_status()
     return r.json()
 
-# ---------------- GPS 근처 선분 필터 (Numpy 벡터화) ----------------
-def filter_nearby_segments_vector(lat, lon, features, radius=SEARCH_RADIUS):
+# ---------------- GPS 근처 선분 필터 ----------------
+def filter_nearby_segments(lat, lon, features, radius=SEARCH_RADIUS):
     nearby_segments = []
-
     for f in features:
         coords = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
-
         if len(coords) < 2:
             continue
 
-        coords_array = np.array(coords, dtype=float)
+        for i in range(len(coords)-1):
+            start, end = coords[i], coords[i+1]
+            if not (isinstance(start, (list, tuple)) and isinstance(end, (list, tuple))):
+                continue
+            lon1, lat1 = start[:2]
+            lon2, lat2 = end[:2]
 
-        if coords_array.ndim != 2 or coords_array.shape[1] < 2:
-            continue
-
-        # 선분 시작/끝점
-        start_pts = coords_array[:-1, :]
-        end_pts   = coords_array[1:, :]
-
-        # 중간점 계산
-        mid_pts = (start_pts + end_pts) / 2
-        mid_lons = mid_pts[:, 0]
-        mid_lats = mid_pts[:, 1]
-
-        # GPS와 거리 계산
-        dists = haversine_vector(lat, lon, mid_lats, mid_lons)
-        if np.any(dists <= radius):
-            nearby_segments.append(props)
-
+            for plat, plon in sample_line(lat1, lon1, lat2, lon2):
+                if haversine(lat, lon, plat, plon) <= radius:
+                    nearby_segments.append(props)
+                    break
     return nearby_segments
 
 # ---------------- 전역 트래픽 캐시 ----------------
@@ -128,7 +124,7 @@ def traffic_updater():
                 print("[Traffic Updater] Error:", e)
         time.sleep(5)
 
-# ---------------- 초기 데이터 ----------------
+# ---------------- 서버 시작 시 초기 데이터 가져오기 ----------------
 def initialize_traffic_data():
     global latest_traffic_data
     lat, lon = get_current_gps()
@@ -145,10 +141,12 @@ def traffic_status():
     if lat is None or lon is None:
         return jsonify({"error": "No GPS data"}), 503
 
+    # 최신 데이터 확인
     with traffic_lock:
         data = latest_traffic_data
 
     if not data or "features" not in data:
+        # 백업: 요청 시 바로 가져오기
         try:
             data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
         except Exception as e:
@@ -156,13 +154,9 @@ def traffic_status():
         if "features" not in data:
             return jsonify({"error": "No traffic data"}), 500
 
-    nearby = filter_nearby_segments_vector(lat, lon, data["features"])
+    nearby = filter_nearby_segments(lat, lon, data["features"])
     response_json = json.dumps({"traffic": nearby}, ensure_ascii=False)
     return Response(response_json, mimetype="application/json; charset=utf-8")
-
-# ---------------- 초기화 및 백그라운드 시작 ----------------
-initialize_traffic_data()
-threading.Thread(target=traffic_updater, daemon=True).start()
 
 
 def gps_listener():
