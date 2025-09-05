@@ -77,6 +77,8 @@ def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
     return r.json()
 
 # ---------------- GPS 근처 선분 필터 (Numpy 벡터화) ----------------
+import numpy as np
+
 def filter_nearby_segments_vector(lat, lon, features, radius=SEARCH_RADIUS):
     nearby_segments = []
 
@@ -84,31 +86,31 @@ def filter_nearby_segments_vector(lat, lon, features, radius=SEARCH_RADIUS):
         coords = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
 
+        # 좌표가 없거나 점이 하나뿐이면 스킵
         if len(coords) < 2:
-            continue  # 선분이 없는 경우
-
-        # coords를 2차원 numpy 배열로 변환
-        coords_array = np.array(coords, dtype=float)
-        if coords_array.ndim == 1:
-            # 단일 점이 들어오면 스킵
             continue
-        if coords_array.shape[1] < 2:
-            # 좌표값이 2개 이상이 아니면 스킵
+
+        coords_array = np.array(coords, dtype=float)
+
+        # coords_array가 2차원인지 확인
+        if coords_array.ndim != 2 or coords_array.shape[1] < 2:
             continue
 
         start_pts = coords_array[:-1, :]
         end_pts   = coords_array[1:, :]
 
-        # 선분 중간점
+        # 선분 중간점 계산
         mid_pts = (start_pts + end_pts) / 2
         mid_lats = mid_pts[:, 1]
         mid_lons = mid_pts[:, 0]
 
+        # GPS와 중간점 거리 계산
         dists = haversine_vector(lat, lon, mid_lats, mid_lons)
         if np.any(dists <= radius):
             nearby_segments.append(props)
 
     return nearby_segments
+
 
 
 # ---------------- 백그라운드 트래픽 데이터 갱신 ----------------
