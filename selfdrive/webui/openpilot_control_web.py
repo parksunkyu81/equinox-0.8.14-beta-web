@@ -80,7 +80,7 @@ def gps_listener():
             print(f"[GPS] Error: {e}, resetting to None")
 
         # 마지막 수신 5초 경과 시 초기화
-        if time.time() - last_received_time > 5:
+        if time.time() - last_received_time > 3:
             last_gps_status = {"lat": None, "lon": None, "speed": None}
 
         time.sleep(0.1)  # CPU 부담 줄이기
