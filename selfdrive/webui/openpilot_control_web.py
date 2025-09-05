@@ -121,7 +121,6 @@ def road_status():
         return jsonify(last_road_status)
     else:
         # 이전 값이라도 반환 → 503 방지
-        print('road_status =========== : 503')
         return jsonify(last_road_status)
 
 # ---------------- 차량 상태 ----------------
@@ -131,9 +130,9 @@ def vehicle_status():
         cars.update(0)  # 최신 데이터 갱신
         if 'carState' in cars.updated and cars.updated['carState']:
             data = cars['carState']
-            print('carState =========== : ', float(data.vEgo))
+            #print('carState =========== : ', float(data.vEgo))
             speed_kph = round(float(data.vEgo) * 3.6, 2)  # km/h 변환, 소수점 2자리
-            print('speed_kph =========== : ', speed_kph)
+            #print('speed_kph =========== : ', speed_kph)
             return jsonify({
                 "speed": speed_kph
             })
