@@ -14,6 +14,9 @@ MIN_TR_OPTIONS = [str(round(0.6 + i*0.1, 1)) for i in range(22)]  # 0.6~2.7
 GLOBAL_DF_OPTIONS = [str(round(1.0 + i*0.1, 1)) for i in range(16)]  # 1.0~2.5
 
 params = Params()
+sm = messaging.SubMaster(['roadLimitSpeed'])
+rs = messaging.SubMaster(['radarState'])
+cars = messaging.SubMaster(['carState'])
 
 # ---------------- controlsState 송신 ----------------
 def publish_controlsState():
@@ -74,7 +77,6 @@ def update():
 
 @app.route("/lead_status")
 def lead_status():
-    rs = messaging.SubMaster(['radarState'])
     rs.update(0)
     if rs['radarState'].leadOne.status:
         speed = rs['radarState'].leadOne.vLeadK  # 상대속도
@@ -87,7 +89,6 @@ def lead_status():
 # ---------------- 도로 상태 ----------------
 @app.route("/road_status")
 def road_status():
-    sm = messaging.SubMaster(['roadLimitSpeed'])
     sm.update(0)
     if sm.updated['roadLimitSpeed']:
         data = sm['roadLimitSpeed']
@@ -109,7 +110,6 @@ def road_status():
 @app.route("/vehicle_status")
 def vehicle_status():
     try:
-        cars = messaging.SubMaster(['carState'])
         cars.update(0)  # 최신 데이터 갱신
         if 'carState' in cars.updated and cars.updated['carState']:
             data = cars['carState']
