@@ -57,17 +57,26 @@ def index():
 @app.route("/update", methods=["POST"])
 def update():
     data = request.json
-    print('update data =======', data)
+
+    # accelProfile 업데이트
     if "accelProfile" in data and data["accelProfile"] in ACCEL_OPTIONS:
         params.put("AccelControl", data["accelProfile"])
+
+    # distanceProfile 업데이트
     if "distanceProfile" in data and data["distanceProfile"] in DIST_OPTIONS:
         params.put("DynamicTRGap", data["distanceProfile"])
+
+    # minTR 업데이트
     if "minTR" in data and data["minTR"] in MIN_TR_OPTIONS:
         params.put("minTR", data["minTR"])
+
+    # globalDfMod 업데이트
     if "globalDfMod" in data and data["globalDfMod"] in GLOBAL_DF_OPTIONS:
         params.put("globalDfMod", data["globalDfMod"])
 
-    publish_controlsState()
+    # 더 이상 Flask에서 직접 publish하지 않음
+    # controlsd가 주기적으로 Params를 읽어서 controlsState를 publish
+
     return jsonify({"status": "ok"})
 
 @app.route("/lead_status")
