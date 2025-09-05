@@ -86,28 +86,59 @@ def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
     r.raise_for_status()
     return r.json()
 
-# ---------------- GPS 근처 선분 필터 ----------------
-def filter_nearby_segments(lat, lon, features, radius=SEARCH_RADIUS):
+def filter_nearby_segments(lat, lon, features, radius=SEARCH_RADIUS, max_samples=10):
+    """
+    GPS(lat, lon) 주변에 있는 TMap traffic 선분만 추출
+    - features : TMap traffic API 결과 features
+    - radius : GPS 반경 (m)
+    - max_samples : 선분 샘플링 최대 점 개수
+    """
     nearby_segments = []
+
     for f in features:
         coords = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
+
         if len(coords) < 2:
             continue
 
-        for i in range(len(coords)-1):
-            start, end = coords[i], coords[i+1]
-            if not (isinstance(start, (list, tuple)) and isinstance(end, (list, tuple))):
-                continue
-            lon1, lat1 = start[:2]
-            lon2, lat2 = end[:2]
+        # coords를 NumPy 배열로 변환
+        coords_array = np.array(coords, dtype=float)
 
-            for plat, plon in sample_line(lat1, lon1, lat2, lon2):
-                if haversine(lat, lon, plat, plon) <= radius:
-                    nearby_segments.append(props)
-                    break
+        if coords_array.ndim != 2 or coords_array.shape[1] < 2:
+            continue
+
+        # 선분 단위 처리
+        start_pts = coords_array[:-1, :]
+        end_pts   = coords_array[1:, :]
+
+        # 각 선분 길이 계산
+        segment_distances = np.sqrt(np.sum((end_pts - start_pts)**2, axis=1))
+        n_samples = np.minimum(max_samples, np.maximum(1, (segment_distances / SAMPLE_INTERVAL).astype(int)))
+
+        # 선분 샘플링 (선형보간)
+        for idx, ns in enumerate(n_samples):
+            start, end = start_pts[idx], end_pts[idx]
+            lons = np.linspace(start[0], end[0], ns+1)
+            lats = np.linspace(start[1], end[1], ns+1)
+
+            # 벡터화 distance 계산
+            dists = haversine_vector(lat, lon, lats, lons)
+            if np.any(dists <= radius):
+                nearby_segments.append(props)
+                break  # 선분 하나라도 반경 안에 들어오면 추가
+
     return nearby_segments
 
+def haversine_vector(lat1, lon1, lat2_array, lon2_array):
+    """벡터화된 haversine 거리 계산 (lat1/lon1 : scalar, lat2_array/lon2_array : np.array)"""
+    R = 6371000
+    phi1 = np.radians(lat1)
+    phi2 = np.radians(lat2_array)
+    dphi = np.radians(lat2_array - lat1)
+    dlambda = np.radians(lon2_array - lon1)
+    a = np.sin(dphi/2)**2 + np.cos(phi1) * np.cos(phi2) * np.sin(dlambda/2)**2
+    return 2 * R * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
 
 # ---------------- 백그라운드 갱신 ----------------
 def traffic_updater():
