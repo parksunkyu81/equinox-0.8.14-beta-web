@@ -60,6 +60,10 @@ def gps_listener():
                     "speed": round(speed_kmh, 2)
                 }
                 print("[GPS] Updated:", last_gps_status)
+            else:
+                # GPS 신호 없음 처리
+                last_gps_status = {"lat": None, "lon": None, "speed": None}
+                print("[GPS] Invalid GPS signal, set to None")
 
 # ---------------- controlsState 송신 ----------------
 def publish_controlsState():
