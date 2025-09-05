@@ -1,5 +1,5 @@
 # app.py
-from flask import Flask, render_template, request, jsonify, send_from_directory
+from flask import Flask, render_template, request, jsonify, send_from_directory, Response
 from common.params import Params
 import cereal.messaging as messaging
 from common.realtime import sec_since_boot
@@ -147,7 +147,10 @@ def traffic_status():
         return jsonify({"error": "No traffic data"}), 500
 
     nearby = filter_nearby_segments(lat, lon, data["features"])
-    return jsonify(json.loads(json.dumps({"traffic": nearby}, ensure_ascii=False)))
+
+    # 한글 깨짐 없이 반환
+    response_json = json.dumps({"traffic": nearby}, ensure_ascii=False)
+    return Response(response_json, mimetype="application/json; charset=utf-8")
 
 def gps_listener():
     global last_gps_status
