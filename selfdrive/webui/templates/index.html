@@ -37,6 +37,14 @@ window.onload = function(){
 
     const defaultBtn = document.querySelector('#trafficButtons button[data-type="city_fast"]');
     if(defaultBtn){ defaultBtn.classList.add('selected'); selectTraffic(defaultBtn); }
+
+     // 기본 도로타입: 일반도로 선택
+    const defaultRoadBtn = document.querySelector('#roadTypeButtons button[data-type="city"]');
+    if(defaultRoadBtn){
+        defaultRoadBtn.classList.add('selected');
+        document.getElementById('road_type').textContent = '일반도로';
+        currentRoadType = false;  // 일반도로 = false
+    }
 };
 
 // ---------------- 운전자 설정 전송 ----------------
