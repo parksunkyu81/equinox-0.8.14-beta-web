@@ -33,6 +33,7 @@ def udp_gps_listener():
             data, addr = sock.recvfrom(1024)
             # 예: CSV 문자열 "lat,lon,alt,speed,head"
             try:
+                print('GPS : ============ ', parts)
                 parts = data.decode().strip().split(",")
                 gps_data["LAT"] = float(parts[0])
                 gps_data["LON"] = float(parts[1])
