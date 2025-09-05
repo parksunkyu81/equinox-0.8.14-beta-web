@@ -35,17 +35,43 @@ window.onload = function(){
     setInterval(loadDriverStyle, 10000);
     loadRoadType();
 
-    const defaultBtn = document.querySelector('#trafficButtons button[data-type="city_fast"]');
+    const defaultBtn = document.querySelector('#trafficButtons button[data-type="city_auto"]');
     if(defaultBtn){ defaultBtn.classList.add('selected'); selectTraffic(defaultBtn); }
 
-     // 기본 도로타입: 일반도로 선택
-    const defaultRoadBtn = document.querySelector('#roadTypeButtons button[data-type="city"]');
-    if(defaultRoadBtn){
-        defaultRoadBtn.classList.add('selected');
-        document.getElementById('road_type').textContent = '일반도로';
-        currentRoadType = false;  // 일반도로 = false
+    // 기본 교통 버튼 선택
+    const defaultBtn = document.querySelector('#trafficButtons button[data-type="city_auto"]');
+    if(defaultBtn){
+        defaultBtn.classList.add('selected');
+        selectTraffic(defaultBtn);
     }
+
+    // 서버에서 실제 도로타입 받아오기 (없으면 덮어쓰지 않음)
+    loadRoadType(true);  // 매개변수 추가
 };
+
+// ---------------- loadRoadType 수정 ----------------
+async function loadRoadType(skipIfDefault=false){
+    try{
+        const res = await fetch("/road_status");
+        const data = await res.json();
+        const isHighway = data?.isHighway || false;
+
+        // 기본값이 이미 선택되어 있으면 덮어쓰지 않음
+        if(!skipIfDefault){
+            document.getElementById("road_type").textContent = isHighway ? "고속도로" : "일반도로/국도";
+            currentRoadType = isHighway;
+        }
+
+        // 교통 버튼 활성/비활성
+        document.querySelectorAll('#trafficButtons button').forEach(btn=>{
+            const type = btn.getAttribute('data-type');
+            btn.disabled = isHighway ? !type.startsWith("highway") : !type.startsWith("city");
+        });
+    } catch(e){
+        console.error(e);
+        if(!skipIfDefault) document.getElementById("road_type").textContent="-";
+    }
+}
 
 // ---------------- 운전자 설정 전송 ----------------
 function sendUpdate() {
