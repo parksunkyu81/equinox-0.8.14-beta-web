@@ -22,6 +22,11 @@ p { color:#ccc; font-size:16px; }
 .radio-group button.selected { background:#FFD700; color:#000; }
 .radio-group button:disabled { opacity:0.4; cursor:not-allowed; }
 @media (max-width:700px) { .radio-group { flex-direction:column; } .select-inline { flex-direction:column; align-items:flex-start; } }
+/* 선택된 버튼 노란색 표시 */
+#roadTypeButtons button.selected {
+    background:#FFD700;
+    color:#000;
+}
 </style>
 <script>
 // ---------------- 초기 로딩 ----------------
@@ -60,6 +65,18 @@ async function loadDriverStyle(){
         document.getElementById('brake_slider').style.background = getSliderColor(data.brake_bias,0.8,2.0);
         document.getElementById('accel_slider').style.background = getSliderColor(data.accel_bias,0.7,1.2);
     } catch(e){ console.error(e); }
+}
+
+// ---------------- 수동 도로 타입 선택 ----------------
+function selectRoadType(button){
+    document.querySelectorAll('#roadTypeButtons button').forEach(btn=>{
+        btn.classList.remove('selected');
+    });
+    button.classList.add('selected');
+
+    const type = button.getAttribute('data-type');
+    document.getElementById('road_type').textContent = type === 'highway' ? '고속도로' : '일반도로';
+    currentRoadType = (type === 'highway');  // 기존 JS에서 사용하는 변수
 }
 
 function getSliderColor(value,min,max){
@@ -246,6 +263,13 @@ async function loadRoadType(){
     <div class="card">
         <h2>도로 타입</h2>
         <p style="font-size:18px;color:#fff;">현재 도로: <span id="road_type">-</span></p>
+
+        <!-- 도로 타입 수동 선택 버튼 -->
+        <div class="radio-group" id="roadTypeButtons" style="margin-top:10px;">
+            <button data-type="city" onclick="selectRoadType(this)">일반도로</button>
+            <button data-type="highway" onclick="selectRoadType(this)">고속도로</button>
+        </div>
+
         <div id="auto_info" style="display:none; margin-top:10px; background:#222; padding:10px; border-radius:8px; color:#fff;">
             <p>콤마페달: <span id="auto_accel">-</span></p>
             <p>앞차 간격: <span id="auto_distance">-</span></p>
@@ -253,6 +277,8 @@ async function loadRoadType(){
             <p>GlobalDf: <span id="auto_globalDf">-</span></p>
         </div>
     </div>
+
+
 
     <!-- 교통 상태 버튼 -->
     <div class="card">
