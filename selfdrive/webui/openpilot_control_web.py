@@ -1,5 +1,5 @@
 # app.py
-from flask import Flask, render_template, request, jsonify, send_from_directory
+from flask import Flask, render_template, request, jsonify, send_from_directory, Response
 from common.params import Params
 import cereal.messaging as messaging
 from common.realtime import sec_since_boot
@@ -7,7 +7,7 @@ import socket
 import time
 import math
 import json
-import requests, Response
+import requests
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
