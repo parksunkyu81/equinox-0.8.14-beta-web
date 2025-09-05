@@ -111,7 +111,7 @@ def traffic_status():
         return jsonify({"error": "No GPS data"}), 503
 
     try:
-        data = fetch_traffic_sync(lat, lon)  # sync 호출
+        data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)  # sync 호출
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
