@@ -59,7 +59,7 @@ def gps_listener():
                     "lon": round(lon, 6) if lon else None,
                     "speed": round(speed_kmh, 2)
                 }
-                print("[GPS] Updated:", last_gps_status)
+                #print("[GPS] Updated:", last_gps_status)
 
 # ---------------- controlsState 송신 ----------------
 def publish_controlsState():
