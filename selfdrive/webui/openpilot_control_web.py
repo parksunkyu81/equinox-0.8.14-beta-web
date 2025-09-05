@@ -77,7 +77,7 @@ def update():
             minTR = float(data["minTR"])
             minTR = max(MIN_TR_MIN, min(MIN_TR_MAX, minTR))
             params.put("minTR", str(round(minTR, 2)))
-            print("minTR : ===== ", str(round(minTR, 2)))
+            #print("minTR : ===== ", str(round(minTR, 2)))
         except ValueError:
             pass
 
@@ -87,7 +87,7 @@ def update():
             gdf = float(data["globalDfMod"])
             gdf = max(GLOBAL_DF_MIN, min(GLOBAL_DF_MAX, gdf))
             params.put("globalDfMod", str(round(gdf, 2)))
-            print("globalDfMod : ===== ", str(round(gdf, 2)))
+            #print("globalDfMod : ===== ", str(round(gdf, 2)))
         except ValueError:
             pass
 

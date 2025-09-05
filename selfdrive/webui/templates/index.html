@@ -150,7 +150,7 @@ function sendUpdate(isAuto=false, autoData=null) {
         distance = autoData.distance;
         minTR = parseFloat(autoData.minTR);       // 숫자로 변환
         globalDf = parseFloat(autoData.globalDf); // 숫자로 변환
-        console.log(`[sendUpdate] isAuto: ${isAuto}, accel: ${accel}, distance: ${distance}, minTR: ${minTR}, globalDf: ${globalDf}`);
+        //console.log(`[sendUpdate] isAuto: ${isAuto}, accel: ${accel}, distance: ${distance}, minTR: ${minTR}, globalDf: ${globalDf}`);
     } else {
         accel = document.querySelector('input[name="accelProfile"]:checked')?.value;
         distance = document.querySelector('input[name="distanceProfile"]:checked')?.value;
