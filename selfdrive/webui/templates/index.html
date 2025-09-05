@@ -106,12 +106,6 @@ p { color:#ccc; font-size:16px; }
         </div>
     </div>
 
-    <!-- GPS 상태 -->
-    <div class="card">
-        <h2>GPS 상태</h2>
-        <pre id="gps-data">Loading...</pre>
-    </div>
-
 </div>
 
 <script>
@@ -183,7 +177,7 @@ function sendUpdate(isAuto=false, autoData=null) {
         })
     })
     .then(r=>r.json())
-    //.then(d=>console.log("Updated:", d))
+    .then(d=>console.log("Updated:", d))
     .catch(e=>console.error(e));
 }
 
@@ -303,6 +297,21 @@ function startAutoMode(type){
 }
 function stopAutoMode(){ if(autoInterval){ clearInterval(autoInterval); autoInterval=null; } hideAutoInfo(); }
 
+// -------------------- 도로 타입 로드 --------------------
+async function loadRoadType(){
+    try{
+        const res = await fetch("/road_status");
+        const data = await res.json();
+        const isHighway = data?.isHighway||false;
+        document.getElementById("road_type").textContent = isHighway?"고속도로":"일반도로/국도";
+        currentRoadType = isHighway;
+        document.querySelectorAll('#trafficButtons button').forEach(btn=>{
+            const type=btn.getAttribute('data-type');
+            btn.disabled=isHighway?!type.startsWith("highway"):!type.startsWith("city");
+        });
+    }catch(e){ console.error(e); document.getElementById("road_type").textContent="-"; }
+    setTimeout(loadRoadType,2000);
+}
 </script>
 </body>
 </html>
