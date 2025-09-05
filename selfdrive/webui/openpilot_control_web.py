@@ -6,8 +6,7 @@ from common.realtime import sec_since_boot
 import socket
 import time
 import threading
-import httpx
-import asyncio
+import requests
 
 app = Flask(__name__, static_folder='static', template_folder='templates')
 
@@ -43,41 +42,35 @@ def nmea_to_decimal(coord, direction):
         decimal = -decimal
     return decimal
 
-# ---------------- 비동기 트래픽 상태 ----------------
+
+# ---------------- 교통 상태 (Tmap) ----------------
+traffic_cache = {}
+
+def fetch_traffic(lat, lon, appKey):
+    """Thread에서 호출하는 SKT Tmap API"""
+    try:
+        url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel=10"
+        headers = {"Accept": "application/json", "appKey": appKey}
+        res = requests.get(url, headers=headers, timeout=5)
+        traffic_cache['data'] = res.json()
+    except Exception as e:
+        traffic_cache['data'] = {"error": str(e)}
+
 @app.route("/traffic_status")
-async def traffic_status():
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        # 1. GPS 정보 가져오기
-        try:
-            gps_res = await client.get("http://127.0.0.1:8080/gps_status")
-            if gps_res.status_code != 200:
-                return jsonify({"error": "No GPS data"}), 503
-            gps_data = gps_res.json()
-            lat = gps_data.get("lat")
-            lon = gps_data.get("lon")
-            if lat is None or lon is None:
-                return jsonify({"error": "No GPS data"}), 503
-        except Exception as e:
-            return jsonify({"error": f"GPS fetch failed: {e}"}), 503
+def traffic_status():
+    # GPS 정보 가져오기
+    gps = last_gps_status
+    lat, lon = gps.get("lat"), gps.get("lon")
+    if lat is None or lon is None:
+        return jsonify({"error": "No GPS data"}), 503
 
-        # 2. SK Tmap Traffic API 호출
-        tmap_url = (
-            f"https://apis.openapi.sk.com/tmap/traffic?"
-            f"version=1&centerLat={lat}&centerLon={lon}"
-            f"&trafficType=AUTO&radius=1&zoomLevel=10"
-        )
-        headers = {
-            "Accept": "application/json",
-            "appKey": TMAP_APP_KEY
-        }
+    appKey = TMAP_APP_KEY  # 여기에 실제 발급받은 appKey 입력
+    # Thread로 비동기 호출
+    t = threading.Thread(target=fetch_traffic, args=(lat, lon, appKey))
+    t.start()
+    t.join()  #
 
-        try:
-            tmap_res = await client.get(tmap_url, headers=headers)
-            if tmap_res.status_code != 200:
-                return jsonify({"error": "Traffic API failed"}), 503
-            return jsonify(tmap_res.json())
-        except Exception as e:
-            return jsonify({"error": f"Traffic API fetch failed: {e}"}), 503
+
 
 def gps_listener():
     global last_gps_status
