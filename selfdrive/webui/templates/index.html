@@ -25,6 +25,24 @@ p { color:#ccc; font-size:16px; }
 @media (max-width:700px) { .radio-group { flex-direction:column; } .select-inline { flex-direction:column; align-items:flex-start; } }
 </style>
 <script>
+
+// 초기 로딩
+window.onload = function(){
+    loadDriverStyle();
+    setInterval(loadDriverStyle, 10000);
+
+    // 도로 타입 로드 활성화
+    loadRoadType();
+    //setInterval(loadRoadType, 10000);
+
+    // 기본 일반도로 선택 (city_fast)
+    const defaultBtn = document.querySelector('#trafficButtons button[data-type="city_fast"]');
+    if(defaultBtn){
+        defaultBtn.classList.add('selected');
+        selectTraffic(defaultBtn);
+    }
+};
+
 // ---------------- 운전자 설정 전송 ----------------
 function sendUpdate() {
     const accel = document.querySelector('input[name="accelProfile"]:checked').value;
@@ -206,11 +224,6 @@ async function loadRoadType() {
     }catch(err){ console.error(err); document.getElementById("road_type").textContent="-"; }
 }
 
-// ---------------- 초기 로딩 ----------------
-window.onload = function(){
-    loadDriverStyle(); setInterval(loadDriverStyle,10000);
-    //loadRoadType(); setInterval(loadRoadType,10000);
-};
 </script>
 </head>
 <body>
