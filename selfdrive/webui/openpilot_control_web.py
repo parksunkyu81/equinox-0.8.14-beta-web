@@ -20,7 +20,7 @@ rs = messaging.SubMaster(['radarState'])
 cars = messaging.SubMaster(['carState'])
 
 # ---------------- GPS UDP 수신 ----------------
-GPS_IP = "172.30.1.11"
+GPS_IP = "0.0.0.0"
 GPS_PORT = 11123
 gps_data = {"LAT": 0.0, "LON": 0.0, "ALT": 0.0, "SPEED": 0.0, "HEAD": 0.0}
 
