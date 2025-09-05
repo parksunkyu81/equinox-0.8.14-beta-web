@@ -100,6 +100,7 @@ p { color:#ccc; font-size:16px; }
             <p>앞차 간격: <span id="auto_distance">-</span></p>
             <p>minTR: <span id="auto_minTR">-</span></p>
             <p>GlobalDf: <span id="auto_globalDf">-</span></p>
+            <p>최종 TR: <span id="auto_finalTR">-</span></p>
         </div>
     </div>
 
@@ -215,6 +216,9 @@ function showAutoInfo(accel,distance,minTR,globalDf){
     document.getElementById("auto_distance").textContent=distance;
     document.getElementById("auto_minTR").textContent=parseFloat(minTR).toFixed(1);
     document.getElementById("auto_globalDf").textContent=parseFloat(globalDf).toFixed(1);
+    // 최종 TR = minTR * globalDf
+    const finalTR = (parseFloat(minTR) * parseFloat(globalDf)).toFixed(2);
+    document.getElementById("auto_finalTR").textContent = finalTR;
 }
 function hideAutoInfo(){ document.getElementById("auto_info").style.display="none"; }
 
@@ -228,53 +232,89 @@ async function getDriverStyle(){
     } catch(e){ return { brake_bias:0.5, accel_bias:0.5 }; }
 }
 
-function startAutoMode(type){
-    if(autoInterval) clearInterval(autoInterval);
+function startAutoMode(type) {
+    if (autoInterval) clearInterval(autoInterval);
     hideAutoInfo();
-    autoInterval=setInterval(async()=>{
-        try{
-            const lead = await fetch('/lead_status').then(r=>r.json());
-            const vehicle = await fetch('/vehicle_status').then(r=>r.json());
-            const road = await fetch('/road_status').then(r=>r.json());
-            const speed = vehicle.speed, leadSpeed=lead.speed, leadDistance=lead.distance, tr=lead.tr;
-            const roadType=currentRoadType;
-            const driver=await getDriverStyle();
-            const driverAgg = calculateDriverAggressiveness(driver.brake_bias,driver.accel_bias);
-            const roadCurve=road?.curvature||0.0;
 
-            let accelScore=1.0,distanceScore=1.0;
-            const speedDiff=leadSpeed-speed;
-            if(speedDiff<-10) accelScore+=0.5;
-            if(speedDiff>10) accelScore-=0.5;
-            if(leadDistance<20) distanceScore+=0.5;
-            else if(leadDistance>50) distanceScore-=0.3;
-            if(tr<1.0) distanceScore+=0.5;
-            else if(tr>1.5) distanceScore-=0.3;
-            accelScore*=driverAgg; distanceScore*=driverAgg;
-            if(roadType){ accelScore+=0.2; distanceScore+=0.3; } else { accelScore-=0.2; distanceScore-=0.2; }
-            if(roadCurve>=0.1){ accelScore-=0.5; distanceScore+=0.5; }
-            else if(roadCurve>=0.05){ accelScore-=0.3; distanceScore+=0.3; }
-            else if(roadCurve>=0.02){ accelScore-=0.1; distanceScore+=0.1; }
+    autoInterval = setInterval(async () => {
+        try {
+            const lead = await fetch('/lead_status').then(r => r.json());
+            const vehicle = await fetch('/vehicle_status').then(r => r.json());
+            const road = await fetch('/road_status').then(r => r.json());
 
-            let accel="NORMAL";
-            if(accelScore>1.5) accel="SPORT";
-            else if(accelScore<0.8) accel="ECO";
-            let distance="MEDIUM";
-            if(distanceScore>1.5) distance="LONG";
-            else if(distanceScore<0.8) distance="SHORT";
-            const minTR=Math.max(1.0,Math.min(2.0,1.2*distanceScore));
-            const globalDf=Math.max(1.0,Math.min(1.5,1.0*accelScore));
+            const speed = vehicle.speed,
+                  leadSpeed = lead.speed,
+                  leadDistance = lead.distance,
+                  tr = lead.tr;
 
-            document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked=true;
-            document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked=true;
-            document.getElementById("minTRSelect").value=parseFloat(minTR).toFixed(1);
-            document.getElementById("globalDfSelect").value=parseFloat(globalDf).toFixed(1);
+            const roadType = currentRoadType;
+            const driver = await getDriverStyle();
+            const driverAgg = calculateDriverAggressiveness(driver.brake_bias, driver.accel_bias);
+            const roadCurve = road?.curvature || 0.0;
+
+            // ---------------- 점수 계산 ----------------
+            let accelScore = 1.0, distanceScore = 1.0;
+            const speedDiff = leadSpeed - speed;
+
+            if (speedDiff < -10) accelScore += 0.5;
+            if (speedDiff > 10) accelScore -= 0.5;
+
+            if (leadDistance < 20) distanceScore += 0.5;
+            else if (leadDistance > 50) distanceScore -= 0.3;
+
+            if (tr < 1.0) distanceScore += 0.5;
+            else if (tr > 1.5) distanceScore -= 0.3;
+
+            accelScore *= driverAgg;
+            distanceScore *= driverAgg;
+
+            if (roadType) { // 고속도로
+                accelScore += 0.2;
+                distanceScore += 0.3;
+            } else { // 일반도로
+                accelScore -= 0.2;
+                distanceScore -= 0.2;
+            }
+
+            if (roadCurve >= 0.1) { accelScore -= 0.5; distanceScore += 0.5; }
+            else if (roadCurve >= 0.05) { accelScore -= 0.3; distanceScore += 0.3; }
+            else if (roadCurve >= 0.02) { accelScore -= 0.1; distanceScore += 0.1; }
+
+            // ---------------- 최종 값 산출 ----------------
+            let accel = "NORMAL";
+            if (accelScore > 1.5) accel = "SPORT";
+            else if (accelScore < 0.8) accel = "ECO";
+
+            let distance = "MEDIUM";
+            if (distanceScore > 1.5) distance = "LONG";
+            else if (distanceScore < 0.8) distance = "SHORT";
+
+            // minTR 계산
+            const minTR = Math.max(1.0, Math.min(2.0, 1.2 * distanceScore));
+
+            // GlobalDfMod = TR 에 따른 보정 계수
+            const GlobalDfMod = 1.0 / minTR;
+
+            // globalDf = accelScore * GlobalDfMod
+            const globalDf = Math.max(1.0, Math.min(1.5, accelScore * GlobalDfMod));
+
+            // ---------------- UI 반영 ----------------
+            document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
+            document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
+            document.getElementById("minTRSelect").value = parseFloat(minTR).toFixed(1);
+            document.getElementById("globalDfSelect").value = parseFloat(globalDf).toFixed(2);
+
             sendUpdate();
-            showAutoInfo(accel,distance,minTR,globalDf);
+            showAutoInfo(accel, distance, minTR, globalDf);
 
-        } catch(e){ console.error(e); hideAutoInfo(); }
-    },1000);
+        } catch (e) {
+            console.error(e);
+            hideAutoInfo();
+        }
+    }, 1000);
 }
+
+
 function stopAutoMode(){ if(autoInterval){ clearInterval(autoInterval); autoInterval=null; } hideAutoInfo(); }
 
 // ---------------- 도로 상태 로드 ----------------

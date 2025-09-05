@@ -19,11 +19,11 @@ from common.data_collector import DataCollector
 from bisect import bisect
 
 travis = False
-DEFAULT_TR = 1.45   # 기본 TR
+DEFAULT_TR = float(Params().get("minTR", encoding="utf8"))  # 기본 TR
 STYLE_FILE = "/data/df_driver_style.json"  # 운전자 성향 저장 파일
 WEB_STYLE_FILE = "/data/openpilot/selfdrive/webui/static/df_driver_style.json"  # 운전자 성향 저장 파일
 
-DEFAULT_TR_SAFETY_SCALE = 1.5  # 안전 버퍼 보간 (“최종 TR”에 항상 ×1.5)
+DEFAULT_TR_SAFETY_SCALE = float(Params().get("globalDfMod", encoding="utf8"))  # 안전 버퍼 보간 (“최종 TR”에 항상 ×1.5)
 
 """
 요약 적용 포인트
