@@ -134,21 +134,33 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
 def current_road_status():
     lat, lon = get_current_gps()
     if lat is None or lon is None:
-        return jsonify({"error": "No GPS data"}), 503
+        return Response(
+            json.dumps({"error": "No GPS data"}, ensure_ascii=False),
+            mimetype="application/json"
+        ), 503
 
     try:
         data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return Response(
+            json.dumps({"error": str(e)}, ensure_ascii=False),
+            mimetype="application/json"
+        ), 500
 
     if "features" not in data:
-        return jsonify({"error": "No traffic data"}), 500
+        return Response(
+            json.dumps({"error": "No traffic data"}, ensure_ascii=False),
+            mimetype="application/json"
+        ), 500
 
     road = get_current_road_status(lat, lon, data["features"])
     if road is None:
-        return jsonify({"error": "No nearby road found"}), 404
+        return Response(
+            json.dumps({"error": "No nearby road found"}, ensure_ascii=False),
+            mimetype="application/json"
+        ), 404
 
-    # 🔹 여기서 Response + ensure_ascii=False 로 반환
+    # 🔹 한글 깨짐 방지
     return Response(
         json.dumps(road, ensure_ascii=False),
         mimetype="application/json"
