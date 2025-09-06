@@ -264,7 +264,27 @@ function showAutoInfo(accel,distance,minTR,globalDf, congestion){
     document.getElementById("auto_finalTR").textContent = (parseFloat(minTR) * parseFloat(globalDf)).toFixed(2);
     document.getElementById("auto_congestion").textContent = congestion || "-"; // 새 항목
 }
-function hideAutoInfo(){ document.getElementById("auto_info").style.display="none"; }
+//function hideAutoInfo(){ document.getElementById("auto_info").style.display="none"; }
+function hideAutoInfo(){
+    const div = document.getElementById("auto_info");
+    if(!div) return;
+
+    // 반복적으로 강제 숨김 처리
+    div.style.display = "none";
+
+    // 내부 텍스트도 초기화
+    ['auto_accel','auto_distance','auto_minTR','auto_globalDf','auto_finalTR','auto_congestion'].forEach(id=>{
+        const el = document.getElementById(id);
+        if(el) el.textContent = "-";
+    });
+
+    // 자동 모드 interval이 살아 있으면 종료
+    if(autoInterval){ clearInterval(autoInterval); autoInterval = null; }
+
+    // 방어 코드: 짧은 지연 후 한 번 더 숨김 (interval로 덮어쓰는 경우 대비)
+    setTimeout(()=>{ if(div) div.style.display="none"; }, 50);
+    setTimeout(()=>{ if(div) div.style.display="none"; }, 200);
+}
 
 function calculateDriverAggressiveness(brake,accel){ return Math.max(0.5,Math.min(1.5, 1.0+(accel-brake))); }
 async function getDriverStyle(){ try{ const res = await fetch('/static/df_driver_style.json?ts='+Date.now()); const data=await res.json(); return { brake_bias:parseFloat(data.brake_bias), accel_bias:parseFloat(data.accel_bias) }; }catch(e){ return { brake_bias:0.5, accel_bias:0.5 }; } }
