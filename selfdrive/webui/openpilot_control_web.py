@@ -1,5 +1,5 @@
 import json
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 from common.params import Params
 import os
 
@@ -32,6 +32,12 @@ def save_params(data):
             json.dump(data, f)
     except Exception as e:
         print("Error saving params:", e)
+
+@app.route("/")
+def index():
+    # index.html이 Flask 파일과 같은 폴더에 있어야 함
+    return send_from_directory(".", "index.html")
+
 
 # ---------------- 현재 파라미터 반환 ----------------
 @app.route("/get_params", methods=["GET"])
