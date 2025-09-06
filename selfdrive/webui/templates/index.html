@@ -266,24 +266,54 @@ function showAutoInfo(accel,distance,minTR,globalDf, congestion){
 }
 //function hideAutoInfo(){ document.getElementById("auto_info").style.display="none"; }
 function hideAutoInfo(){
+    // 1. 자동화 정보 숨기기
     const div = document.getElementById("auto_info");
-    if(!div) return;
+    if(div){
+        div.style.display = "none";
+    }
 
-    // 반복적으로 강제 숨김 처리
-    div.style.display = "none";
-
-    // 내부 텍스트도 초기화
+    // 2. 내부 텍스트 초기화
     ['auto_accel','auto_distance','auto_minTR','auto_globalDf','auto_finalTR','auto_congestion'].forEach(id=>{
         const el = document.getElementById(id);
         if(el) el.textContent = "-";
     });
 
-    // 자동 모드 interval이 살아 있으면 종료
-    if(autoInterval){ clearInterval(autoInterval); autoInterval = null; }
 
-    // 방어 코드: 짧은 지연 후 한 번 더 숨김 (interval로 덮어쓰는 경우 대비)
-    setTimeout(()=>{ if(div) div.style.display="none"; }, 50);
-    setTimeout(()=>{ if(div) div.style.display="none"; }, 200);
+    // 3. 자동 모드 interval이 살아 있으면 종료
+    if(autoInterval){ clearInterval(autoInterval); autoInterval = null; }
+    if(trafficInterval){ clearInterval(trafficInterval); trafficInterval = null; }
+
+    // 4. 최소 안전거리 & 안전거리 배율 select 박스 강제 표시
+    const minTRSelect = document.getElementById("minTRSelect");
+    const globalDfSelect = document.getElementById("globalDfSelect");
+    const minTRText = document.getElementById("minTRText");
+    const globalDfText = document.getElementById("globalDfText");
+
+    if(minTRSelect) {
+        minTRSelect.style.display = "inline";
+        // 기본값 방어
+        minTRSelect.value = minTRSelect.value || "1.2";
+    }
+    if(globalDfSelect) {
+        globalDfSelect.style.display = "inline";
+        globalDfSelect.value = globalDfSelect.value || "1.0";
+    }
+    if(minTRText) minTRText.style.display = "none";
+    if(globalDfText) globalDfText.style.display = "none";
+
+    // 5. 방어용 setTimeout 반복
+    [50, 200, 400].forEach(delay=>{
+        setTimeout(()=>{
+            if(minTRSelect) minTRSelect.style.display="inline";
+            if(globalDfSelect) globalDfSelect.style.display="inline";
+            if(minTRText) minTRText.style.display="none";
+            if(globalDfText) globalDfText.style.display="none";
+        }, delay);
+    });
+
+    // 6. select 값 강제 초기화 (방어)
+    if(minTRSelect) minTRSelect.value = parseFloat(minTRSelect.value||1.2).toFixed(1);
+    if(globalDfSelect) globalDfSelect.value = parseFloat(globalDfSelect.value||1.0).toFixed(2);
 }
 
 function calculateDriverAggressiveness(brake,accel){ return Math.max(0.5,Math.min(1.5, 1.0+(accel-brake))); }
