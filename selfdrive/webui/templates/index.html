@@ -195,7 +195,7 @@ function sendUpdate(isAuto=false, autoData=null) {
         })
     })
     .then(r=>r.json())
-    .then(d=>console.log("Updated:", d))
+    //.then(d=>console.log("Updated:", d))
     .catch(e=>console.error(e));
 }
 
