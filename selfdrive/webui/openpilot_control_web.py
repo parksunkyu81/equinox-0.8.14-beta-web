@@ -117,10 +117,17 @@ def traffic_updater():
         if lat and lon:
             try:
                 data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
-                latest_traffic = data
+                if "features" in data:
+                    latest_traffic = data
+                    print(f"[Traffic update] features={len(data['features'])} items")  # 로그 추가
+                else:
+                    print(f"[Traffic update] No features in data: {data}")
             except Exception as e:
                 print("Traffic update error:", e)
-        time.sleep(2)  # 2초마다 갱신
+        else:
+            print("Traffic update skipped: no GPS")
+        time.sleep(2)
+
 
 # ---------------- Flask 라우트 ----------------
 @app.route("/current_road_status")
