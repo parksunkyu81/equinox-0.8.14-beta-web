@@ -4,84 +4,76 @@
 <meta charset="UTF-8">
 <title>OpenPilot Control Web</title>
 <style>
-body { font-family: Arial, sans-serif; background:#222; color:#fff; padding:20px; }
-h2 { margin-bottom: 10px; }
-.button-group button {
-    background: #444; color: #fff; border: none; padding: 10px 15px; margin: 3px; cursor: pointer;
-    border-radius: 5px; transition: background 0.2s, color 0.2s;
-}
-.button-group button.selected { background: yellow; color: #000; }
-select { padding: 5px 10px; border-radius: 5px; border: none; margin: 3px; }
+button { margin:2px; padding:8px 12px; }
+button.selected { background: yellow; }
 </style>
 </head>
 <body onload="onLoad()">
 
 <h2>Distance Profile</h2>
-<div class="button-group" id="distanceButtons"></div>
+<div id="dist_buttons"></div>
 
 <h2>Accel Profile</h2>
-<div class="button-group" id="accelButtons"></div>
+<div id="accel_buttons"></div>
 
 <h2>Min TR</h2>
-<select id="minTRSelect"></select>
+<select id="minTR_select"></select>
 
 <h2>Global DF Mod</h2>
-<select id="globalDfSelect"></select>
+<select id="globalDF_select"></select>
 
 <script>
-const DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"];
-const ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"];
-const MIN_TR_OPTIONS = Array.from({length:22}, (_,i)=> (0.6+i*0.1).toFixed(1));
-const GLOBAL_DF_OPTIONS = Array.from({length:16}, (_,i)=> (1.0+i*0.1).toFixed(1));
+const DIST_OPTIONS = {{ dist_options|tojson }};
+const ACCEL_OPTIONS = {{ accel_options|tojson }};
+const MIN_TR_OPTIONS = {{ min_tr_options|tojson }};
+const GLOBAL_DF_OPTIONS = {{ global_df_options|tojson }};
 
-async function onLoad() {
-    const paramsRes = await fetch("/get_params");
-    const paramsData = await paramsRes.json();
-
-    createButtons("distanceButtons", DIST_OPTIONS, paramsData.DynamicTRGap, "distanceProfile");
-    createButtons("accelButtons", ACCEL_OPTIONS, paramsData.AccelControl, "accelProfile");
-
-    createSelect("minTRSelect", MIN_TR_OPTIONS, paramsData.minTR, "minTR");
-    createSelect("globalDfSelect", GLOBAL_DF_OPTIONS, paramsData.globalDfMod, "globalDfMod");
-}
-
-function createButtons(containerId, options, currentValue, key) {
+function createButtons(containerId, options, selectedValue, keyName) {
     const container = document.getElementById(containerId);
     container.innerHTML = "";
     options.forEach(opt => {
         const btn = document.createElement("button");
-        btn.innerText = opt;
-        if (opt === currentValue) btn.classList.add("selected");
-        btn.onclick = async () => {
-            await fetch("/update", {
-                method: "POST",
-                headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({[key]: opt})
-            });
-            Array.from(container.children).forEach(b => b.classList.remove("selected"));
-            btn.classList.add("selected");
+        btn.textContent = opt;
+        if(opt === selectedValue) btn.classList.add("selected");
+        btn.onclick = () => {
+            fetch("/update", {
+                method:"POST",
+                headers: {"Content-Type":"application/json"},
+                body: JSON.stringify({[keyName]: opt})
+            }).then(()=>onLoad());  // reload to update selected
         };
         container.appendChild(btn);
     });
 }
 
-function createSelect(selectId, options, currentValue, key) {
-    const sel = document.getElementById(selectId);
-    sel.innerHTML = "";
+function createSelect(containerId, options, selectedValue, keyName) {
+    const select = document.getElementById(containerId);
+    select.innerHTML = "";
     options.forEach(opt => {
-        const el = document.createElement("option");
-        el.value = opt; el.innerText = opt;
-        if (opt === currentValue) el.selected = true;
-        sel.appendChild(el);
+        const option = document.createElement("option");
+        option.value = opt;
+        option.textContent = opt;
+        if(opt === selectedValue) option.selected = true;
+        select.appendChild(option);
     });
-    sel.onchange = async () => {
-        await fetch("/update", {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({[key]: sel.value})
+    select.onchange = () => {
+        fetch("/update", {
+            method:"POST",
+            headers: {"Content-Type":"application/json"},
+            body: JSON.stringify({[keyName]: select.value})
         });
     };
 }
+
+function onLoad() {
+    fetch("/get_params").then(r=>r.json()).then(data=>{
+        createButtons("dist_buttons", DIST_OPTIONS, data.DynamicTRGap, "distanceProfile");
+        createButtons("accel_buttons", ACCEL_OPTIONS, data.AccelControl, "accelProfile");
+        createSelect("minTR_select", MIN_TR_OPTIONS, data.minTR, "minTR");
+        createSelect("globalDF_select", GLOBAL_DF_OPTIONS, data.globalDfMod, "globalDfMod");
+    });
+}
 </script>
+
 </body>
 </html>
