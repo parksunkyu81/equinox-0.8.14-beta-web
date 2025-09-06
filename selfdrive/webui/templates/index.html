@@ -114,6 +114,13 @@ p { color:#ccc; font-size:16px; }
         </div>
     </div>
 
+    <!-- 교통 상태 카드 (독립) -->
+    <div class="card">
+        <h2>실시간 교통 상태</h2>
+        <div id="traffic-status-box" style="margin-top:10px; padding:10px; background:#222; border-radius:8px; color:#fff; font-size:16px;">
+            로딩 중...
+        </div>
+    </div>
 
 
 
@@ -304,6 +311,7 @@ function startAutoMode(type){
 
             showAutoInfo(accel,distance,minTR,globalDf);
             startGPSAutoUpdate();   // GPS 1초 갱신 시작
+            startTrafficAutoUpdate();  // 교통체증 정보 시작
         }catch(e){ console.error(e); hideAutoInfo(); }
     },1000);
 }
@@ -332,6 +340,10 @@ function stopAutoMode(){
     if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
     hideAutoInfo();
     if(gpsInterval){ clearInterval(gpsInterval); gpsInterval=null; }
+    if(trafficInterval){ clearInterval(trafficInterval); trafficInterval=null; }
+
+    document.getElementById("traffic-status-box").textContent = "로딩 중...";
+    document.getElementById("gps-data").textContent = "로딩 중...";
 }
 
 // -------------------- 도로 타입 로드 --------------------
@@ -348,6 +360,48 @@ async function loadRoadType(){
         });
     }catch(e){ console.error(e); document.getElementById("road_type").textContent="-"; }
     setTimeout(loadRoadType,2000);
+}
+
+let trafficInterval = null;
+
+// -------------------- 교통 상태 갱신 --------------------
+async function updateTrafficStatus(){
+    try{
+        const res = await fetch("/current_road_status");
+        const data = await res.json();
+        const box = document.getElementById("traffic-status-box");
+        if(data.congestion && data.speed !== null){
+            box.textContent = `속도: ${data.speed} km/h, 상태: ${data.congestion}`;
+        } else {
+            box.textContent = "도로/교통 상태 정보를 불러올 수 없습니다.";
+        }
+    } catch(e){
+        console.error(e);
+        document.getElementById("traffic-status-box").textContent = "도로/교통 상태 로드 실패";
+    }
+}
+
+// -------------------- GPS 1초 갱신 --------------------
+function startGPSAutoUpdate() {
+    if(gpsInterval) clearInterval(gpsInterval);
+    gpsInterval = setInterval(async () => {
+        try {
+            const res = await fetch("/gps_status");
+            const data = await res.json();
+            document.getElementById("gps-data").textContent =
+                `"lat": ${data.lat.toFixed(4)}, "lon": ${data.lon.toFixed(4)}, "speed": ${data.speed.toFixed(2)}`;
+        } catch (e) {
+            console.error(e);
+            document.getElementById("gps-data").textContent = "GPS 데이터를 불러올 수 없습니다.";
+        }
+    }, 1000);
+}
+
+// -------------------- 교통 상태 자동 갱신 --------------------
+function startTrafficAutoUpdate() {
+    if(trafficInterval) clearInterval(trafficInterval);
+    trafficInterval = setInterval(updateTrafficStatus, 2000);
+    updateTrafficStatus();
 }
 </script>
 </body>
