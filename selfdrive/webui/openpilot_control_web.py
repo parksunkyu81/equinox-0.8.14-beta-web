@@ -16,8 +16,8 @@ import sys
 app = Flask(__name__, static_folder='static', template_folder='templates')
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"  # 발급 받은 AppKey로 교체
-SAMPLE_INTERVAL = 10  # 선분 샘플링 간격(m)
-SEARCH_RADIUS = 200   # GPS 주변 탐색 반경(m)
+SAMPLE_INTERVAL = 5  # 선분 샘플링 간격(m)
+SEARCH_RADIUS = 50   # GPS 주변 탐색 반경(m)
 
 executor = ThreadPoolExecutor(max_workers=2)  # HTTP 요청용 스레드 풀
 
@@ -35,27 +35,6 @@ cars = messaging.SubMaster(['carState'])
 # ---------------- GPS 수신 관련 ----------------
 GPS_PORT = 11123
 last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
-
-def nmea_to_decimal(coord, direction):
-    """NMEA 좌표를 소수점 좌표로 변환"""
-    if not coord or coord == "0":
-        return None
-    if "." not in coord:
-        return None
-    parts = coord.split(".")
-    degrees_len = 2 if len(parts[0]) <= 4 else 3
-    degrees = float(coord[:degrees_len])
-    minutes = float(coord[degrees_len:])
-    decimal = degrees + minutes / 60.0
-    if direction in ["S", "W"]:
-        decimal = -decimal
-    return decimal
-
-# ---------------- GPS 상태 가져오기 ----------------
-def get_current_gps():
-    if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
-        return last_gps_status["lat"], last_gps_status["lon"]
-    return None, None
 
 # ---------------- 거리 계산 ----------------
 def haversine(lat1, lon1, lat2, lon2):
@@ -77,111 +56,37 @@ def sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL):
     ]
     return points
 
-# ---------------- TMap traffic API 호출 (스레드 기반) ----------------
+# ---------------- TMap traffic API 호출 ----------------
 def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
-    #url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel=10"
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat=37.56656541&centerLon=126.98452047&trafficType=AUTO&radius=1&zoomLevel=10"
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel=10"
     headers = {"appKey": TMAP_APPKEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=5)
     r.raise_for_status()
     return r.json()
 
-async def fetch_traffic(lat, lon):
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(executor, fetch_traffic_sync, lat, lon, TMAP_APP_KEY)
-
-# ---------------- GPS 근처 선분 필터 ----------------
-# ---------------- GPS 근처 선분 필터 (안전 처리 버전) ----------------
-def filter_nearby_segments(lat, lon, features, radius=SEARCH_RADIUS):
-    """
-    TMap traffic API에서 가져온 features 중
-    GPS(lat, lon) 주변에 있는 선분 정보만 추출
-    """
-    nearby_segments = []
-
-    for f in features:
-        coords = f.get("geometry", {}).get("coordinates", [])
-        properties = f.get("properties", {})
-
-        if not coords or len(coords) < 2:
-            # 좌표 정보가 없거나 한 점만 있는 경우 skip
-            continue
-
-        # 선분 단위 샘플링
-        for i in range(len(coords)-1):
-            start = coords[i]
-            end = coords[i+1]
-
-            # 좌표가 [lon, lat] 형식인지 체크
-            if (
-                isinstance(start, (list, tuple)) and len(start) >= 2
-                and isinstance(end, (list, tuple)) and len(end) >= 2
-            ):
-                lon1, lat1 = start[:2]
-                lon2, lat2 = end[:2]
-
-                # 선분 샘플링
-                points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
-                for plat, plon in points:
-                    if haversine(lat, lon, plat, plon) <= radius:
-                        nearby_segments.append(properties)
-                        break  # 한 샘플이라도 반경 안에 들어오면 선분 포함
-            else:
-                # 좌표 형식이 이상하면 skip
-                continue
-
-    return nearby_segments
-
-
-# ---------------- Flask 비동기 라우트 ----------------
-@app.route("/traffic_status")
-def traffic_status():
-    lat, lon = get_current_gps()
-    if lat is None or lon is None:
-        return jsonify({"error": "No GPS data"}), 503
-
-    try:
-        data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)  # 동기 호출
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-    if "features" not in data:
-        return jsonify({"error": "No traffic data"}), 500
-
-    nearby = filter_nearby_segments(lat, lon, data["features"])
-
-    # 한글 깨짐 방지
-    return Response(json.dumps({"traffic": nearby}, ensure_ascii=False), mimetype="application/json")
-
-
+# ---------------- 좌표 구조 안전 처리 ----------------
 def normalize_coords(coords, debug=False):
-    """
-    Tmap geometry.coordinates 구조를 표준화
-    LineString -> [[lon, lat], ...]
-    MultiLineString -> [[lon, lat], ...] (첫 번째 라인만)
-    Point -> [[lon, lat]]
-    """
     if debug:
         print("coords_raw =", json.dumps(coords, ensure_ascii=False), file=sys.stderr)
 
     if not coords:
         return []
 
-    # coords = [lon, lat] (Point)
+    # Point
     if isinstance(coords[0], (int, float)):
         return [coords]
 
-    # coords = [[lon, lat], [lon, lat], ...] (LineString)
+    # LineString
     if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (int, float)):
         return coords
 
-    # coords = [[[lon, lat], [lon, lat], ...]] (MultiLineString)
+    # MultiLineString
     if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (list, tuple)):
         return coords[0]
 
     return []
 
-
+# ---------------- 현재 주행 도로 상태 가져오기 ----------------
 def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     nearest = None
     min_dist = float("inf")
@@ -193,9 +98,7 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
         # 🔹 디버깅용: props 전체 출력
         print("props =", json.dumps(props, ensure_ascii=False), file=sys.stderr)
 
-        # 디버깅 로그 추가
         coords = normalize_coords(coords_raw, debug=True)
-
         if len(coords) < 2:
             continue
 
@@ -203,7 +106,6 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
             lon1, lat1 = coords[i][:2]
             lon2, lat2 = coords[i + 1][:2]
 
-            # 선분 샘플링
             points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
             for plat, plon in points:
                 dist = haversine(lat, lon, plat, plon)
@@ -214,9 +116,11 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     if nearest is None:
         return None
 
+    # congestion 숫자를 문자열로 변환
+    congestion_map = {1: "원활", 2: "서행", 3: "정체"}
     return {
-        "speed": nearest.get("tmap:speed"),
-        "congestion": nearest.get("tmap:congestion")
+        "speed": nearest.get("speed"),
+        "congestion": congestion_map.get(nearest.get("congestion"), "알수없음")
     }
 
 # ---------------- Flask 라우트: 현재 주행 도로 상태 ----------------
@@ -239,6 +143,28 @@ def current_road_status():
         return jsonify({"error": "No nearby road found"}), 404
 
     return jsonify(road)
+
+def nmea_to_decimal(coord, direction):
+    """NMEA 좌표를 소수점 좌표로 변환"""
+    if not coord or coord == "0":
+        return None
+    if "." not in coord:
+        return None
+    parts = coord.split(".")
+    degrees_len = 2 if len(parts[0]) <= 4 else 3
+    degrees = float(coord[:degrees_len])
+    minutes = float(coord[degrees_len:])
+    decimal = degrees + minutes / 60.0
+    if direction in ["S", "W"]:
+        decimal = -decimal
+    return decimal
+
+# ---------------- GPS 상태 가져오기 ----------------
+def get_current_gps():
+    if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
+        return last_gps_status["lat"], last_gps_status["lon"]
+    return None, None
+
 
 def gps_listener():
     global last_gps_status
