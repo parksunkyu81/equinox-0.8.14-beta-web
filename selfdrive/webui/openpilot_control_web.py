@@ -55,10 +55,10 @@ def update_params():
             val = new_data[key]
             if key == "accelProfile":
                 data["AccelControl"] = val
-                params.put("AccelControl", val)
+                params.put("AccelControl", str(val))
             elif key == "distanceProfile":
                 data["DynamicTRGap"] = val
-                params.put("DynamicTRGap", val)
+                params.put("DynamicTRGap", str(val))
             elif key == "minTR":
                 try:
                     minTR = float(val)
@@ -77,7 +77,6 @@ def update_params():
     save_params(data)
     return jsonify({"status": "ok"})
 
-# ---------------- 전체 JSON 업데이트 ----------------
 # ---------------- 전체 JSON 업데이트 ----------------
 @app.route("/update_json", methods=["POST"])
 def update_json():
