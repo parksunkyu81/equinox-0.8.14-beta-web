@@ -87,26 +87,24 @@ def normalize_coords(coords, debug=False):
     return []
 
 # ---------------- 현재 주행 도로 상태 가져오기 ----------------
+# get_current_road_status: dict만 반환
 def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     nearest = None
     min_dist = float("inf")
+    congestion_map = {1: "원활", 2: "서행", 3: "정체"}
 
     for f in features:
         coords_raw = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
 
-        # 🔹 디버깅용: props 전체 출력
-        print("props =", json.dumps(props, ensure_ascii=False), file=sys.stderr)
-
-        coords = normalize_coords(coords_raw, debug=True)
+        coords = normalize_coords(coords_raw)
         if len(coords) < 2:
             continue
 
         for i in range(len(coords) - 1):
             lon1, lat1 = coords[i][:2]
             lon2, lat2 = coords[i + 1][:2]
-
-            points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
+            points = sample_line(lat1, lon1, lat2, lon2)
             for plat, plon in points:
                 dist = haversine(lat, lon, plat, plon)
                 if dist < min_dist and dist <= radius:
@@ -116,55 +114,34 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     if nearest is None:
         return None
 
-    # congestion 숫자를 문자열로 변환
-    congestion_map = {1: "원활", 2: "서행", 3: "정체"}
-    road_info = {
+    return {
         "speed": nearest.get("speed"),
         "congestion": congestion_map.get(nearest.get("congestion"), "알수없음")
     }
 
-    # 한글 깨짐 방지
-    return Response(
-        json.dumps(road_info, ensure_ascii=False),  # ensure_ascii=False -> 한글 그대로 출력
-        mimetype="application/json"
-    )
 
-# ---------------- Flask 라우트: 현재 주행 도로 상태 ----------------
+# Flask 라우트: 여기서만 Response 생성
 @app.route("/current_road_status")
 def current_road_status():
     lat, lon = get_current_gps()
     if lat is None or lon is None:
-        return Response(
-            json.dumps({"error": "No GPS data"}, ensure_ascii=False),
-            mimetype="application/json"
-        ), 503
+        return Response(json.dumps({"error": "No GPS data"}, ensure_ascii=False), mimetype="application/json"), 503
 
     try:
         data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
     except Exception as e:
-        return Response(
-            json.dumps({"error": str(e)}, ensure_ascii=False),
-            mimetype="application/json"
-        ), 500
+        return Response(json.dumps({"error": str(e)}, ensure_ascii=False), mimetype="application/json"), 500
 
     if "features" not in data:
-        return Response(
-            json.dumps({"error": "No traffic data"}, ensure_ascii=False),
-            mimetype="application/json"
-        ), 500
+        return Response(json.dumps({"error": "No traffic data"}, ensure_ascii=False), mimetype="application/json"), 500
 
     road = get_current_road_status(lat, lon, data["features"])
     if road is None:
-        return Response(
-            json.dumps({"error": "No nearby road found"}, ensure_ascii=False),
-            mimetype="application/json"
-        ), 404
+        return Response(json.dumps({"error": "No nearby road found"}, ensure_ascii=False), mimetype="application/json"), 404
 
-    # 🔹 한글 깨짐 방지
-    return Response(
-        json.dumps(road, ensure_ascii=False),
-        mimetype="application/json"
-    )
+    # 한글 깨짐 방지
+    return Response(json.dumps(road, ensure_ascii=False), mimetype="application/json")
+
 
 def nmea_to_decimal(coord, direction):
     """NMEA 좌표를 소수점 좌표로 변환"""
