@@ -151,6 +151,63 @@ def traffic_status():
     # 한글 깨짐 방지
     return Response(json.dumps({"traffic": nearby}, ensure_ascii=False), mimetype="application/json")
 
+# ---------------- 현재 주행 도로 상태 가져오기 ----------------
+def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
+    """
+    GPS 좌표(lat, lon)에 가장 가까운 도로 선분의 속도/정체 상태 반환
+    """
+    nearest = None
+    min_dist = float("inf")
+
+    for f in features:
+        coords = f.get("geometry", {}).get("coordinates", [])
+        props = f.get("properties", {})
+
+        if not coords or len(coords) < 2:
+            continue
+
+        for i in range(len(coords)-1):
+            lon1, lat1 = coords[i][:2]
+            lon2, lat2 = coords[i+1][:2]
+
+            # 선분 샘플링
+            points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
+            for plat, plon in points:
+                dist = haversine(lat, lon, plat, plon)
+                if dist < min_dist and dist <= radius:
+                    min_dist = dist
+                    nearest = props
+
+    if nearest is None:
+        return None
+
+    # 필요한 정보만 추출
+    return {
+        "speed": nearest.get("tmap:speed"),
+        "congestion": nearest.get("tmap:congestion")
+    }
+
+# ---------------- Flask 라우트: 현재 주행 도로 상태 ----------------
+@app.route("/current_road_status")
+def current_road_status():
+    lat, lon = get_current_gps()
+    if lat is None or lon is None:
+        return jsonify({"error": "No GPS data"}), 503
+
+    try:
+        data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+    if "features" not in data:
+        return jsonify({"error": "No traffic data"}), 500
+
+    road = get_current_road_status(lat, lon, data["features"])
+    if road is None:
+        return jsonify({"error": "No nearby road found"}), 404
+
+    return jsonify(road)
+
 def gps_listener():
     global last_gps_status
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
