@@ -78,12 +78,20 @@ def update_params():
     return jsonify({"status": "ok"})
 
 # ---------------- 전체 JSON 업데이트 ----------------
+# ---------------- 전체 JSON 업데이트 ----------------
 @app.route("/update_json", methods=["POST"])
 def update_json():
-    data = request.json
-    for key, value in data.items():
-        params.put(key, str(value))
-    save_params(data)
+    new_data = request.json
+    if not new_data:
+        return jsonify({"error":"No JSON received"}), 400
+
+    for key, value in new_data.items():
+        try:
+            params.put(key, str(value))
+        except Exception as e:
+            print(f"Error updating {key} in params:", e)
+
+    save_params(new_data)
     return jsonify({"status": "ok"})
 
 if __name__ == "__main__":
