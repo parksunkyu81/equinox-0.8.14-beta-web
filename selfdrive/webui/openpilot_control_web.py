@@ -151,51 +151,64 @@ def traffic_status():
     # 한글 깨짐 방지
     return Response(json.dumps({"traffic": nearby}, ensure_ascii=False), mimetype="application/json")
 
-# ---------------- 현재 주행 도로 상태 가져오기 ----------------
+
+def normalize_coords(coords, debug=False):
+    """
+    Tmap geometry.coordinates 구조를 표준화
+    LineString -> [[lon, lat], ...]
+    MultiLineString -> [[lon, lat], ...] (첫 번째 라인만)
+    Point -> [[lon, lat]]
+    """
+    if debug:
+        print("coords_raw =", json.dumps(coords, ensure_ascii=False), file=sys.stderr)
+
+    if not coords:
+        return []
+
+    # coords = [lon, lat] (Point)
+    if isinstance(coords[0], (int, float)):
+        return [coords]
+
+    # coords = [[lon, lat], [lon, lat], ...] (LineString)
+    if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (int, float)):
+        return coords
+
+    # coords = [[[lon, lat], [lon, lat], ...]] (MultiLineString)
+    if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (list, tuple)):
+        return coords[0]
+
+    return []
+
+
 def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
-    """
-    GPS 좌표(lat, lon)에 가장 가까운 도로 선분의 속도/정체 상태 반환
-    """
     nearest = None
     min_dist = float("inf")
 
     for f in features:
-        coords = f.get("geometry", {}).get("coordinates", [])
+        coords_raw = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
 
-        # 좌표가 최소 2개 이상 있는지 확인
-        if not coords or len(coords) < 2:
+        # 디버깅 로그 추가
+        coords = normalize_coords(coords_raw, debug=True)
+
+        if len(coords) < 2:
             continue
 
-        # coords 가 2중/3중 배열일 경우 처리
-        # ex) [ [ [lon, lat], [lon, lat] ] ]
-        if isinstance(coords[0][0], (list, tuple)):
-            coords = coords[0]
-
         for i in range(len(coords) - 1):
-            start = coords[i]
-            end = coords[i + 1]
+            lon1, lat1 = coords[i][:2]
+            lon2, lat2 = coords[i + 1][:2]
 
-            # 올바른 [lon, lat] 형식만 처리
-            if (
-                isinstance(start, (list, tuple)) and len(start) >= 2
-                and isinstance(end, (list, tuple)) and len(end) >= 2
-            ):
-                lon1, lat1 = start[:2]
-                lon2, lat2 = end[:2]
-
-                # 선분 샘플링
-                points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
-                for plat, plon in points:
-                    dist = haversine(lat, lon, plat, plon)
-                    if dist < min_dist and dist <= radius:
-                        min_dist = dist
-                        nearest = props
+            # 선분 샘플링
+            points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
+            for plat, plon in points:
+                dist = haversine(lat, lon, plat, plon)
+                if dist < min_dist and dist <= radius:
+                    min_dist = dist
+                    nearest = props
 
     if nearest is None:
         return None
 
-    # 필요한 값만 추출
     return {
         "speed": nearest.get("tmap:speed"),
         "congestion": nearest.get("tmap:congestion")
