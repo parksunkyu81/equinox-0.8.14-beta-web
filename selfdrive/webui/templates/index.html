@@ -345,7 +345,7 @@ function startAutoMode(type){
             updateMinTRGlobalDfUI(Number(minTR), Number(globalDf), true);
             sendUpdate(true, { accel: accel, distance: distance, minTR: Number(minTR), globalDf: Number(globalDf) });
 
-            let congestion = "채증 속도: " + currentRoad.speed;
+            let congestion = "속도: " + currentRoad.speed + "상태: " + currentRoad.congestion;
 
             showAutoInfo(accel, distance, minTR, globalDf, congestion);
             startGPSAutoUpdate();
