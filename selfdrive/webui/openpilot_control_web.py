@@ -26,10 +26,10 @@ def index():
 def get_params():
     try:
         data = {
-            "AccelControl": params.get("AccelControl") or "NORMAL",
-            "DynamicTRGap": params.get("DynamicTRGap") or "MEDIUM",
-            "minTR": params.get("minTR") or "1.0",
-            "globalDfMod": params.get("globalDfMod") or "1.0"
+            "AccelControl": (params.get("AccelControl") or b"NORMAL").decode(),   # bytes -> str
+            "DynamicTRGap": (params.get("DynamicTRGap") or b"MEDIUM").decode(),
+            "minTR": (params.get("minTR") or b"1.0").decode(),
+            "globalDfMod": (params.get("globalDfMod") or b"1.0").decode()
         }
         return jsonify(data)
     except Exception as e:
