@@ -413,11 +413,11 @@ async function updateTrafficStatus(){
         const res = await fetch("/current_road_status");
         const data = await res.json();
         //const box = document.getElementById("traffic-status-box");
-        if(data.congestion && data.speed !== null){
-            box.textContent = `속도: ${data.speed} km/h, 상태: ${data.congestion}`;
-        } else {
-            box.textContent = "도로/교통 상태 정보를 불러올 수 없습니다.";
-        }
+        //if(data.congestion && data.speed !== null){
+        //    box.textContent = `속도: ${data.speed} km/h, 상태: ${data.congestion}`;
+        //} else {
+        //    box.textContent = "도로/교통 상태 정보를 불러올 수 없습니다.";
+        //}
     } catch(e){
         console.error(e);
         //document.getElementById("traffic-status-box").textContent = "도로/교통 상태 로드 실패";
