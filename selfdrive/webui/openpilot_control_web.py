@@ -17,7 +17,7 @@ app = Flask(__name__, static_folder='static', template_folder='templates')
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"  # 발급 받은 AppKey로 교체
 SAMPLE_INTERVAL = 5  # 선분 샘플링 간격(m)
-SEARCH_RADIUS = 50   # GPS 주변 탐색 반경(m)
+SEARCH_RADIUS = 150   # GPS 주변 탐색 반경(m)
 
 executor = ThreadPoolExecutor(max_workers=2)  # HTTP 요청용 스레드 풀
 
