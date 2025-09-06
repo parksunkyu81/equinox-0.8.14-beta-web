@@ -18,9 +18,7 @@ app = Flask(__name__, static_folder='static', template_folder='templates')
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"  # 발급 받은 AppKey로 교체
 SAMPLE_INTERVAL = 5  # 선분 샘플링 간격(m)
 SEARCH_RADIUS = 150   # GPS 주변 탐색 반경(m)
-
-# ---------------- 최신 트래픽 캐시 ----------------
-latest_traffic = {}  # {"features": [...], ...}
+TRAFFIC_UPDATE_INTERVAL = 2  # 초 단위 갱신
 
 # ---------------- 기본 옵션 ----------------
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
@@ -36,6 +34,19 @@ cars = messaging.SubMaster(['carState'])
 # ---------------- GPS 수신 관련 ----------------
 GPS_PORT = 11123
 last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
+
+# ---------------- GPS 상태 예시 ----------------
+# 실제 구현 시 GPS 모듈에서 갱신되는 값으로 교체
+last_gps_status = {"lat": None, "lon": None}
+
+# ---------------- 최신 트래픽 캐시 초기값 ----------------
+latest_traffic = {"features": []}  # 빈 구조라도 존재하도록 초기화
+
+# ---------------- GPS 가져오기 ----------------
+def get_current_gps():
+    if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
+        return last_gps_status["lat"], last_gps_status["lon"]
+    return None, None
 
 # ---------------- 거리 계산 ----------------
 def haversine(lat1, lon1, lat2, lon2):
@@ -59,7 +70,7 @@ def sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL):
 
 # ---------------- TMap traffic API 호출 ----------------
 def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat=37.56656541&centerLon=126.98452047&trafficType=AUTO&radius=1&zoomLevel=10"
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel=10"
     headers = {"appKey": TMAP_APPKEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=5)
     r.raise_for_status()
@@ -114,34 +125,38 @@ def traffic_updater():
     global latest_traffic
     while True:
         lat, lon = get_current_gps()
-        if lat and lon:
-            try:
-                data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
-                if "features" in data:
-                    latest_traffic = data
-                    print(f"[Traffic update] features={len(data['features'])} items")  # 로그 추가
-                else:
-                    print(f"[Traffic update] No features in data: {data}")
-            except Exception as e:
-                print("Traffic update error:", e)
-        else:
-            print("Traffic update skipped: no GPS")
-        time.sleep(2)
+        if lat is None or lon is None:
+            print("[Traffic update] Skipped: no GPS yet")
+            time.sleep(1)
+            continue
 
+        try:
+            data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
+            if "features" in data and data["features"]:
+                latest_traffic = data
+                print(f"[Traffic update] {len(data['features'])} features updated")
+            else:
+                print(f"[Traffic update] Empty features: {data}")
+        except Exception as e:
+            print("[Traffic update error]:", e)
+        time.sleep(TRAFFIC_UPDATE_INTERVAL)
 
 # ---------------- Flask 라우트 ----------------
 @app.route("/current_road_status")
 def current_road_status():
     lat, lon = get_current_gps()
     if lat is None or lon is None:
-        return Response(json.dumps({"error": "No GPS data"}, ensure_ascii=False), mimetype="application/json"), 503
+        return Response(json.dumps({"error": "No GPS data"}, ensure_ascii=False),
+                        mimetype="application/json"), 503
 
-    if not latest_traffic or "features" not in latest_traffic:
-        return Response(json.dumps({"error": "No traffic data yet"}, ensure_ascii=False), mimetype="application/json"), 503
+    if "features" not in latest_traffic or not latest_traffic["features"]:
+        return Response(json.dumps({"error": "No traffic data yet"}, ensure_ascii=False),
+                        mimetype="application/json"), 503
 
     road = get_current_road_status(lat, lon, latest_traffic.get("features", []))
     if road is None:
-        return Response(json.dumps({"error": "No nearby road found"}, ensure_ascii=False), mimetype="application/json"), 404
+        return Response(json.dumps({"error": "No nearby road found"}, ensure_ascii=False),
+                        mimetype="application/json"), 404
 
     return Response(json.dumps(road, ensure_ascii=False), mimetype="application/json")
 
