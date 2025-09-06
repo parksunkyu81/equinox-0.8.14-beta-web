@@ -443,15 +443,14 @@ function startAutoMode(type){
             //distanceScore *= driverAgg;
 
             // 도로 타입 반영
-            if(roadType){ accelScore += 0.2; distanceScore += 0.3; }
-            else { accelScore -= 0.2; distanceScore -= 0.2; }
+            accelScore += roadType ? 0.2 : -0.2;
+            distanceScore += roadType ? 0.3 : -0.2;
 
             // ------------------ 교통 혼잡도 반영 ------------------
             if(currentRoad){
                 const speedFactor = Math.max(0, Math.min(1, (currentRoad.speed || 0) / 60));
                 let congestionFactor = 0;
                 switch(currentRoad.congestion){
-                    case "원활": congestionFactor=0; break;
                     case "서행": congestionFactor=0.2; break;
                     case "지체": congestionFactor=0.4; break;
                     case "정체": congestionFactor=0.6; break;
@@ -461,7 +460,10 @@ function startAutoMode(type){
                 accelScore -= 0.1 * (1 - speedFactor);
             }
 
-            // ------------------ 최종 프로파일 ------------------
+             // ------------------ 프로파일 결정 ------------------
+            const minTRMap = { "SHORT": 0.96, "MEDIUM": 1.2, "LONG": 1.8 };
+            const globalDfMap = { "ECO": 1.0, "NORMAL": 1.5, "SPORT": 2.0 };
+
             let accel = "NORMAL";
             if(accelScore > 1.5) accel = "SPORT";
             else if(accelScore < 0.8) accel = "ECO";
@@ -470,9 +472,8 @@ function startAutoMode(type){
             if(distanceScore > 1.5) distance = "LONG";
             else if(distanceScore < 0.8) distance = "SHORT";
 
-            const minTR = Math.min(Math.max(0.6, Math.min(2.7, 1.2 * distanceScore)), 2.7);
-            const GlobalDfMod = 1.0 / minTR;
-            const globalDf = Math.min(Math.max(1.0, Math.min(2.5, accelScore * GlobalDfMod)), 2.5);
+            const minTR = minTRMap[distance];
+            const globalDf = globalDfMap[accel];
 
             // ------------------ DOM 업데이트 ------------------
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
@@ -493,7 +494,7 @@ function startAutoMode(type){
         } catch(e) {
             console.error("자동모드 처리 중 예외:", e);
 
-            const minTR = 1.2, globalDf = 1.0, accel="NORMAL", distance="MEDIUM";
+            const minTR = 1.2, globalDf = 1.5, accel="NORMAL", distance="MEDIUM";
             document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
             document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
             updateMinTRGlobalDfUI(minTR, globalDf, true);
