@@ -118,10 +118,16 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
 
     # congestion 숫자를 문자열로 변환
     congestion_map = {1: "원활", 2: "서행", 3: "정체"}
-    return {
+    road_info = {
         "speed": nearest.get("speed"),
         "congestion": congestion_map.get(nearest.get("congestion"), "알수없음")
     }
+
+    # 한글 깨짐 방지
+    return Response(
+        json.dumps(road_info, ensure_ascii=False),
+        mimetype="application/json"
+    )
 
 # ---------------- Flask 라우트: 현재 주행 도로 상태 ----------------
 @app.route("/current_road_status")
