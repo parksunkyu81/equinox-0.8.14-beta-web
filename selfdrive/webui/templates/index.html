@@ -6,47 +6,51 @@
 <style>
 body {
     font-family: Arial, sans-serif;
-    background: #f7f7f7;
+    background: #000; /* 전체 배경 검정색 */
     margin: 20px;
+    color: #fff; /* 기본 글자색 흰색 */
 }
 
 .section-box {
-    background: #fff;
-    border: 2px solid #ccc;
+    background: #333;  /* 회색 박스 */
+    border: 2px solid #555;
     border-radius: 10px;
     padding: 20px;
     margin-bottom: 20px;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+    box-shadow: 0 2px 6px rgba(0,0,0,0.6);
 }
 
 .section-box h2 {
     margin-top: 0;
     font-size: 20px;
     margin-bottom: 15px;
-    color: #333;
+    color: #ffeb3b; /* 제목은 노란색 포인트 */
 }
 
 button {
-    display: block;         /* 세로로 정렬 */
-    width: 100%;            /* 가로 전체 차지 */
+    display: block;
+    width: 100%;
     margin: 8px 0;
     padding: 14px;
     font-size: 18px;
     border-radius: 8px;
-    border: 1px solid #aaa;
-    background: #eee;
+    border: 1px solid #888;
+    background: #555;
+    color: #fff;
     cursor: pointer;
-    transition: background 0.2s;
+    transition: background 0.2s, transform 0.1s;
 }
 
 button:hover {
-    background: #ddd;
+    background: #666;
+    transform: scale(1.02);
 }
 
 button.selected {
-    background: yellow;
+    background: #ffeb3b;
+    color: #000;
     font-weight: bold;
-    border-color: #999;
+    border-color: #aaa;
 }
 
 select {
@@ -54,7 +58,9 @@ select {
     padding: 12px;
     font-size: 18px;
     border-radius: 6px;
-    border: 1px solid #aaa;
+    border: 1px solid #888;
+    background: #444;
+    color: #fff;
     margin-top: 10px;
 }
 </style>
@@ -99,7 +105,7 @@ function createButtons(containerId, options, selectedValue, keyName) {
                 method:"POST",
                 headers: {"Content-Type":"application/json"},
                 body: JSON.stringify({[keyName]: opt})
-            }).then(()=>onLoad());  // reload to update selected
+            }).then(()=>onLoad());
         };
         container.appendChild(btn);
     });
