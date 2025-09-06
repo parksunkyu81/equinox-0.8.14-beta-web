@@ -55,10 +55,10 @@ def update_params():
         if key in new_data:
             val = new_data[key]
             if key == "accelProfile":
-                data["AccelControl"] = val
+                data["AccelControl"] = str(val)
                 params.put("AccelControl", str(val))
             elif key == "distanceProfile":
-                data["DynamicTRGap"] = val
+                data["DynamicTRGap"] = str(val)
                 params.put("DynamicTRGap", str(val))
             elif key == "minTR":
                 try:
