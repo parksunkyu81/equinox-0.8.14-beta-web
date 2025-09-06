@@ -190,6 +190,9 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
         coords_raw = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
 
+        # 🔹 디버깅용: props 전체 출력
+        print("props =", json.dumps(props, ensure_ascii=False), file=sys.stderr)
+
         # 디버깅 로그 추가
         coords = normalize_coords(coords_raw, debug=True)
 
