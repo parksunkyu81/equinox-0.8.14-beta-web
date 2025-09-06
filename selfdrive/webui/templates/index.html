@@ -438,29 +438,33 @@ function startAutoMode(type){
             if(tr < 1.0) distanceScore += 0.5;
             else if(tr > 1.5) distanceScore -= 0.3;
 
-            // ------------------ 초반 출발 & 저속 추종 보정 ------------------
-            if (speed < 25 && leadDistance > 5) {
-                let boost = 1.0;
+            // 🚗 앞차가 있는 경우만 적용
+            if (leadDistance > 0 && leadDistance < 150) {   // 앞차 감지 범위 제한 (0~150m)
 
-                if (speed < 5) {
-                    // 정지 후 출발 → 강하게 튀어나가야 함
-                    boost = 1.5;
-                } else if (speed < 15) {
-                    // 저속 추종 (5~15km/h) → ECO로 빠지지 않도록 보정
-                    boost = 1.2;
-                } else {
-                    // 15~25km/h 구간은 조금만 강화
-                    boost = 0.8;
+                // ------------------ 초반 출발 & 저속 추종 보정 ------------------
+                if (speed < 20 && leadDistance > 5) {
+                    let boost = 1.0;
+
+                    if (speed < 5) {
+                        // 정지 후 출발 → 강하게 튀어나가야 함
+                        boost = 1.5;
+                    } else if (speed < 15) {
+                        // 저속 추종 (5~15km/h) → ECO로 빠지지 않도록 보정
+                        boost = 1.3;
+                    } else {
+                        // 15~25km/h 구간은 조금만 강화
+                        boost = 1.0;
+                    }
+
+                    accelScore += boost;
+                    distanceScore += 0.2; // 살짝 여유만 둠
                 }
 
-                accelScore += boost;
-                distanceScore += 0.2; // 살짝 여유만 둠
-            }
-
-            // ------------------ 앞차 출발 감지 보정 ------------------
-            if (speed < 10 && leadSpeed > 3 && leadDistance < 20) {
-                // 앞차가 움직이면 민첩하게 반응
-                accelScore += 1.0;
+                // ------------------ 앞차 출발 감지 보정 ------------------
+                if (speed < 10 && leadSpeed > 3 && leadDistance < 20) {
+                    // 앞차가 움직이면 민첩하게 반응
+                    accelScore += 1.0;
+                }
             }
 
             // 운전자 성향 반영
