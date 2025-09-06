@@ -345,7 +345,13 @@ function startAutoMode(type){
             updateMinTRGlobalDfUI(Number(minTR), Number(globalDf), true);
             sendUpdate(true, { accel: accel, distance: distance, minTR: Number(minTR), globalDf: Number(globalDf) });
 
-            let congestion = "[속도]: " + currentRoad.speed + ", [상태]: " + currentRoad.congestion;
+            let congestion = ""
+
+            if(currentRoad.congestion && currentRoad.speed !== null){
+              congestion = `속도: ${data.speed} km/h, 상태: ${data.congestion}`;
+            } else {
+              congestion = "도로/교통 상태 정보를 불러올 수 없습니다.";
+            }
 
             showAutoInfo(accel, distance, minTR, globalDf, congestion);
             startGPSAutoUpdate();
