@@ -163,25 +163,39 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
         coords = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
 
+        # 좌표가 최소 2개 이상 있는지 확인
         if not coords or len(coords) < 2:
             continue
 
-        for i in range(len(coords)-1):
-            lon1, lat1 = coords[i][:2]
-            lon2, lat2 = coords[i+1][:2]
+        # coords 가 2중/3중 배열일 경우 처리
+        # ex) [ [ [lon, lat], [lon, lat] ] ]
+        if isinstance(coords[0][0], (list, tuple)):
+            coords = coords[0]
 
-            # 선분 샘플링
-            points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
-            for plat, plon in points:
-                dist = haversine(lat, lon, plat, plon)
-                if dist < min_dist and dist <= radius:
-                    min_dist = dist
-                    nearest = props
+        for i in range(len(coords) - 1):
+            start = coords[i]
+            end = coords[i + 1]
+
+            # 올바른 [lon, lat] 형식만 처리
+            if (
+                isinstance(start, (list, tuple)) and len(start) >= 2
+                and isinstance(end, (list, tuple)) and len(end) >= 2
+            ):
+                lon1, lat1 = start[:2]
+                lon2, lat2 = end[:2]
+
+                # 선분 샘플링
+                points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
+                for plat, plon in points:
+                    dist = haversine(lat, lon, plat, plon)
+                    if dist < min_dist and dist <= radius:
+                        min_dist = dist
+                        nearest = props
 
     if nearest is None:
         return None
 
-    # 필요한 정보만 추출
+    # 필요한 값만 추출
     return {
         "speed": nearest.get("tmap:speed"),
         "congestion": nearest.get("tmap:congestion")
