@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, request, jsonify, render_template
 from common.params import Params
 
 app = Flask(__name__)
@@ -7,38 +7,34 @@ params = Params()
 # ---------------- 기본 옵션 ----------------
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
 DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"]
-MIN_TR_MIN, MIN_TR_MAX = 0.6, 2.7
-GLOBAL_DF_MIN, GLOBAL_DF_MAX = 1.0, 2.5
-
 MIN_TR_OPTIONS = [str(round(0.6 + i*0.1, 1)) for i in range(22)]  # 0.6~2.7
 GLOBAL_DF_OPTIONS = [str(round(1.0 + i*0.1, 1)) for i in range(16)]  # 1.0~2.5
 
+# ---------------- 홈 페이지 ----------------
 @app.route("/")
 def index():
     return render_template("index.html",
-        accel_options=ACCEL_OPTIONS,
-        dist_options=DIST_OPTIONS,
-        min_tr_options=MIN_TR_OPTIONS,
-        global_df_options=GLOBAL_DF_OPTIONS
-    )
+                           dist_options=DIST_OPTIONS,
+                           accel_options=ACCEL_OPTIONS,
+                           min_tr_options=MIN_TR_OPTIONS,
+                           global_df_options=GLOBAL_DF_OPTIONS)
 
-@app.route("/get_params")
+# ---------------- 현재 파라미터 반환 ----------------
+@app.route("/get_params", methods=["GET"])
 def get_params():
-    try:
-        data = {
-            "AccelControl": (params.get("AccelControl") or b"NORMAL").decode(),   # bytes -> str
-            "DynamicTRGap": (params.get("DynamicTRGap") or b"MEDIUM").decode(),
-            "minTR": (params.get("minTR") or b"1.0").decode(),
-            "globalDfMod": (params.get("globalDfMod") or b"1.0").decode()
-        }
-        return jsonify(data)
-    except Exception as e:
-        print("Error in /get_params:", e)
-        return jsonify({"error": str(e)}), 500
+    def decode(v):
+        return v.decode() if isinstance(v, bytes) else v
 
+    return jsonify({
+        "AccelControl": decode(params.get("AccelControl") or "AUTO"),
+        "DynamicTRGap": decode(params.get("DynamicTRGap") or "AUTO"),
+        "minTR": decode(params.get("minTR") or "1.0"),
+        "globalDfMod": decode(params.get("globalDfMod") or "1.0")
+    })
 
-@app.route("/update", methods=["POST"])
-def update():
+# ---------------- 개별 파라미터 업데이트 ----------------
+@app.route("/update_params", methods=["POST"])
+def update_params():
     data = request.json
 
     if "accelProfile" in data and data["accelProfile"] in ACCEL_OPTIONS:
@@ -50,22 +46,35 @@ def update():
     if "minTR" in data:
         try:
             minTR = float(data["minTR"])
-            minTR = max(MIN_TR_MIN, min(MIN_TR_MAX, minTR))
-            params.put("minTR", f"{minTR:.1f}")  # 문자열로 저장
-            print("minTR updated:", f"{minTR:.1f}")
-        except (ValueError, TypeError):
+            minTR = max(0.6, min(2.7, minTR))
+            params.put("minTR", f"{minTR:.2f}")
+        except:
             pass
 
     if "globalDfMod" in data:
         try:
             gdf = float(data["globalDfMod"])
-            gdf = max(GLOBAL_DF_MIN, min(GLOBAL_DF_MAX, gdf))
-            params.put("globalDfMod", f"{gdf:.1f}")  # 문자열로 저장
-            print("globalDfMod updated:", f"{gdf:.1f}")
-        except (ValueError, TypeError):
+            gdf = max(1.0, min(2.5, gdf))
+            params.put("globalDfMod", f"{gdf:.2f}")
+        except:
             pass
 
     return jsonify({"status": "ok"})
 
+# ---------------- 전체 JSON 업데이트 ----------------
+@app.route("/update_json", methods=["POST"])
+def update_json():
+    data = request.json
+    for key, value in data.items():
+        try:
+            if isinstance(value, (int, float)):
+                params.put(key, str(value))
+            else:
+                params.put(key, value)
+        except:
+            pass
+    return jsonify({"status": "ok"})
+
+
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8080, debug=True)
+    app.run(host="0.0.0.0", port=8080)
