@@ -1,5 +1,5 @@
 import json
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, render_template
 from common.params import Params
 import os
 
@@ -36,7 +36,7 @@ def save_params(data):
 @app.route("/")
 def index():
     # index.html이 Flask 파일과 같은 폴더에 있어야 함
-    return send_from_directory(".", "index.html")
+    return render_template("index.html")  # templates/index.html
 
 
 # ---------------- 현재 파라미터 반환 ----------------
