@@ -117,7 +117,7 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
 
     return {
         "speed": nearest.get("speed"),
-        "congestion": congestion_map.get(nearest.get("congestion"), "알수없음")
+        "congestion": {1:"원활",2:"서행",3:"정체"}.get(nearest.get("congestion"), "알수없음")
     }
 
 # ---------------- 백그라운드 트래픽 갱신 ----------------
@@ -133,8 +133,21 @@ def traffic_updater():
         try:
             data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
             if "features" in data and data["features"]:
-                latest_traffic = data
-                print(f"[Traffic update] {len(data['features'])} features updated")
+                # GPS 주변 선분만 필터링 → API 호출 범위 최소화
+                nearby_features = []
+                for f in data["features"]:
+                    coords = normalize_coords(f.get("geometry", {}).get("coordinates", []))
+                    if not coords:
+                        continue
+                    for i in range(len(coords)-1):
+                        lon1, lat1 = coords[i][:2]
+                        lon2, lat2 = coords[i+1][:2]
+                        points = sample_line(lat1, lon1, lat2, lon2)
+                        if any(haversine(lat, lon, plat, plon) <= SEARCH_RADIUS for plat, plon in points):
+                            nearby_features.append(f.get("properties", {}))
+                            break
+                latest_traffic = {"features": nearby_features}
+                print(f"[Traffic update] {len(nearby_features)} nearby features updated")
             else:
                 print(f"[Traffic update] Empty features: {data}")
         except Exception as e:
@@ -162,6 +175,8 @@ def current_road_status():
 
 # ---------------- 앱 시작 시 백그라운드 스레드 실행 ----------------
 threading.Thread(target=traffic_updater, daemon=True).start()
+
+
 
 
 def nmea_to_decimal(coord, direction):
