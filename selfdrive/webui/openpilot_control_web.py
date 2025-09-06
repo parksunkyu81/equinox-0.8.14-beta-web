@@ -28,6 +28,7 @@ def load_params():
 # JSON 파일에 저장
 def save_params(data):
     try:
+        print(f"json data: ======== ", data)
         with open(PARAM_FILE, "w") as f:
             json.dump(data, f)
     except Exception as e:
