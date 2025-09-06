@@ -68,6 +68,14 @@ select {
 <body onload="onLoad()">
 
 <div class="section-box">
+    <h2>프로파일 선택</h2>
+    <button onclick="applyProfile('city_heavy')">1. 막히는 시내</button>
+    <button onclick="applyProfile('city_free')">2. 안 막히는 시내</button>
+    <button onclick="applyProfile('highway_heavy')">3. 막히는 고속도로</button>
+    <button onclick="applyProfile('highway_free')">4. 안 막히는 고속도로</button>
+</div>
+
+<div class="section-box">
     <h2>Distance Profile</h2>
     <div id="dist_buttons"></div>
 </div>
@@ -92,6 +100,45 @@ const DIST_OPTIONS = {{ dist_options|tojson }};
 const ACCEL_OPTIONS = {{ accel_options|tojson }};
 const MIN_TR_OPTIONS = {{ min_tr_options|tojson }};
 const GLOBAL_DF_OPTIONS = {{ global_df_options|tojson }};
+
+// 프로파일 설정 값 매핑
+const PROFILES = {
+    city_heavy: {
+        distanceProfile: "Short",
+        accelProfile: "Eco",
+        minTR: "2.0",
+        globalDfMod: "2.0"
+    },
+    city_free: {
+        distanceProfile: "Medium",
+        accelProfile: "Normal",
+        minTR: "1.2",
+        globalDfMod: "1.2"
+    },
+    highway_heavy: {
+        distanceProfile: "Long",
+        accelProfile: "Eco",
+        minTR: "2.5",
+        globalDfMod: "2.2"
+    },
+    highway_free: {
+        distanceProfile: "Medium",
+        accelProfile: "Sport",
+        minTR: "1.0",
+        globalDfMod: "1.0"
+    }
+};
+
+function applyProfile(name) {
+    const profile = PROFILES[name];
+    if (!profile) return;
+
+    fetch("/update", {
+        method:"POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify(profile)
+    }).then(()=>onLoad());
+}
 
 function createButtons(containerId, options, selectedValue, keyName) {
     const container = document.getElementById(containerId);
