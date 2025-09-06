@@ -90,6 +90,7 @@ p { color:#ccc; font-size:16px; }
             <p>최소 안전거리: <span id="auto_minTR">-</span></p>
             <p>안전거리 배율: <span id="auto_globalDf">-</span></p>
             <p>최종 TR: <span id="auto_finalTR">-</span></p>
+            <p>실시간 교통상태: <span id="auto_congestion">-</span></p> <!-- 추가 -->
         </div>
     </div>
 
@@ -253,7 +254,7 @@ async function selectTraffic(button){
 }
 
 // -------------------- 자동 모드 --------------------
-function showAutoInfo(accel,distance,minTR,globalDf){
+function showAutoInfo(accel,distance,minTR,globalDf, congestion){
     const div=document.getElementById("auto_info");
     div.style.display="block";
     document.getElementById("auto_accel").textContent=accel;
@@ -261,6 +262,7 @@ function showAutoInfo(accel,distance,minTR,globalDf){
     document.getElementById("auto_minTR").textContent=parseFloat(minTR).toFixed(1);
     document.getElementById("auto_globalDf").textContent=parseFloat(globalDf).toFixed(2);
     document.getElementById("auto_finalTR").textContent = (parseFloat(minTR) * parseFloat(globalDf)).toFixed(2);
+    document.getElementById("auto_congestion").textContent = congestion || "-"; // 새 항목
 }
 function hideAutoInfo(){ document.getElementById("auto_info").style.display="none"; }
 
@@ -343,7 +345,9 @@ function startAutoMode(type){
             updateMinTRGlobalDfUI(Number(minTR), Number(globalDf), true);
             sendUpdate(true, { accel: accel, distance: distance, minTR: Number(minTR), globalDf: Number(globalDf) });
 
-            showAutoInfo(accel, distance, minTR, globalDf);
+            let congestion = "채증 속도: " + currentRoad.speed;
+
+            showAutoInfo(accel, distance, minTR, globalDf, congestion);
             startGPSAutoUpdate();
             startTrafficAutoUpdate();
 
