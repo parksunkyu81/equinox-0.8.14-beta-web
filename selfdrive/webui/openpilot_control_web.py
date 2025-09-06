@@ -19,7 +19,8 @@ TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"  # 발급 받은 AppKe
 SAMPLE_INTERVAL = 5  # 선분 샘플링 간격(m)
 SEARCH_RADIUS = 150   # GPS 주변 탐색 반경(m)
 
-executor = ThreadPoolExecutor(max_workers=2)  # HTTP 요청용 스레드 풀
+# ---------------- 최신 트래픽 캐시 ----------------
+latest_traffic = {}  # {"features": [...], ...}
 
 # ---------------- 기본 옵션 ----------------
 ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"]
@@ -52,7 +53,7 @@ def sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL):
     points = [
         (lat1 + (lat2 - lat1) * i / n_points,
          lon1 + (lon2 - lon1) * i / n_points)
-        for i in range(n_points+1)
+        for i in range(n_points + 1)
     ]
     return points
 
@@ -64,30 +65,19 @@ def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
     r.raise_for_status()
     return r.json()
 
-# ---------------- 좌표 구조 안전 처리 ----------------
-def normalize_coords(coords, debug=False):
-    if debug:
-        print("coords_raw =", json.dumps(coords, ensure_ascii=False), file=sys.stderr)
-
+# ---------------- 좌표 안전 처리 ----------------
+def normalize_coords(coords):
     if not coords:
         return []
-
-    # Point
     if isinstance(coords[0], (int, float)):
         return [coords]
-
-    # LineString
     if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (int, float)):
         return coords
-
-    # MultiLineString
     if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (list, tuple)):
         return coords[0]
-
     return []
 
-# ---------------- 현재 주행 도로 상태 가져오기 ----------------
-# get_current_road_status: dict만 반환
+# ---------------- 도로 상태 계산 ----------------
 def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     nearest = None
     min_dist = float("inf")
@@ -119,28 +109,37 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
         "congestion": congestion_map.get(nearest.get("congestion"), "알수없음")
     }
 
+# ---------------- 백그라운드 트래픽 갱신 ----------------
+def traffic_updater():
+    global latest_traffic
+    while True:
+        lat, lon = get_current_gps()
+        if lat and lon:
+            try:
+                data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
+                latest_traffic = data
+            except Exception as e:
+                print("Traffic update error:", e)
+        time.sleep(2)  # 2초마다 갱신
 
-# Flask 라우트: 여기서만 Response 생성
+# ---------------- Flask 라우트 ----------------
 @app.route("/current_road_status")
 def current_road_status():
     lat, lon = get_current_gps()
     if lat is None or lon is None:
         return Response(json.dumps({"error": "No GPS data"}, ensure_ascii=False), mimetype="application/json"), 503
 
-    try:
-        data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
-    except Exception as e:
-        return Response(json.dumps({"error": str(e)}, ensure_ascii=False), mimetype="application/json"), 500
+    if not latest_traffic or "features" not in latest_traffic:
+        return Response(json.dumps({"error": "No traffic data yet"}, ensure_ascii=False), mimetype="application/json"), 503
 
-    if "features" not in data:
-        return Response(json.dumps({"error": "No traffic data"}, ensure_ascii=False), mimetype="application/json"), 500
-
-    road = get_current_road_status(lat, lon, data["features"])
+    road = get_current_road_status(lat, lon, latest_traffic.get("features", []))
     if road is None:
         return Response(json.dumps({"error": "No nearby road found"}, ensure_ascii=False), mimetype="application/json"), 404
 
-    # 한글 깨짐 방지
     return Response(json.dumps(road, ensure_ascii=False), mimetype="application/json")
+
+# ---------------- 앱 시작 시 백그라운드 스레드 실행 ----------------
+threading.Thread(target=traffic_updater, daemon=True).start()
 
 
 def nmea_to_decimal(coord, direction):
