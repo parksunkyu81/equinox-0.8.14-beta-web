@@ -144,7 +144,7 @@ def traffic_updater():
                         lon2, lat2 = coords[i+1][:2]
                         points = sample_line(lat1, lon1, lat2, lon2)
                         if any(haversine(lat, lon, plat, plon) <= SEARCH_RADIUS for plat, plon in points):
-                            nearby_features.append(f.get("properties", {}))
+                            nearby_features.append(f)
                             break
                 latest_traffic = {"features": nearby_features}
                 print(f"[Traffic update] {len(nearby_features)} nearby features updated")
@@ -171,6 +171,7 @@ def current_road_status():
         return Response(json.dumps({"error": "No nearby road found"}, ensure_ascii=False),
                         mimetype="application/json"), 404
 
+    # 🔹 즉시 반환
     return Response(json.dumps(road, ensure_ascii=False), mimetype="application/json")
 
 # ---------------- 앱 시작 시 백그라운드 스레드 실행 ----------------
