@@ -172,6 +172,7 @@ globalDfSelect.value = "1.1";
 // -------------------- DOMContentLoaded --------------------
 window.addEventListener('DOMContentLoaded', ()=>{
     loadDriverStyle();
+    monitorRoadTypeUI();
     loadRoadType();
     const defaultTrafficBtn = document.querySelector('#trafficButtons button[data-type="city_auto"]');
     if(defaultTrafficBtn){ defaultTrafficBtn.classList.add('selected'); selectTraffic(defaultTrafficBtn); }
