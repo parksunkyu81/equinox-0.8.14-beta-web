@@ -244,7 +244,6 @@ async function selectTraffic(button){
     button.classList.add('selected');
     const type = button.getAttribute('data-type');
     const profile = trafficProfiles[type];
-    console.log(`profile ============== : ${profile}')
     if(profile){
         document.querySelector(`input[name="accelProfile"][value="${profile.accel}"]`).checked=true;
         document.querySelector(`input[name="distanceProfile"][value="${profile.distance}"]`).checked=true;
