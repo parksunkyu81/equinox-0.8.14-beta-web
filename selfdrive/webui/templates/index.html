@@ -348,7 +348,7 @@ function startAutoMode(type){
             let congestion = ""
 
             if(currentRoad.congestion && currentRoad.speed !== null){
-              congestion = `속도: ${data.speed} km/h, 상태: ${data.congestion}`;
+              congestion = `속도: ${currentRoad.speed} km/h, 상태: ${currentRoad.congestion}`;
             } else {
               congestion = "도로/교통 상태 정보를 불러올 수 없습니다.";
             }
