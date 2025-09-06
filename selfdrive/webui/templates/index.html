@@ -130,6 +130,21 @@ p { color:#ccc; font-size:16px; }
 <script>
 let currentRoadType=null, autoInterval=null;
 
+// -------------------- 전역 변수 --------------------
+let isRoadTypeActive = false; // true이면 auto_info 숨김
+
+// -------------------- 도로 타입 UI 방어 함수 --------------------
+async function monitorRoadTypeUI() {
+    const div = document.getElementById("auto_info");
+
+    setInterval(()=>{
+        if(isRoadTypeActive){
+            // 자동화 정보 숨기기
+            if(div) div.style.display = "none";
+        }
+    }, 1000); // 1초마다 체크
+}
+
 const trafficProfiles={
     city_slow:{accel:"ECO",distance:"SHORT",minTR:"0.9",globalDfMod:"1.0"},
     city_fast:{accel:"NORMAL",distance:"MEDIUM",minTR:"1.2",globalDfMod:"1.0"},
@@ -267,8 +282,10 @@ function showAutoInfo(accel,distance,minTR,globalDf, congestion){
 //function hideAutoInfo(){ document.getElementById("auto_info").style.display="none"; }
 function hideAutoInfo(){
     // 1. 자동화 정보 숨기기
-    const div = document.getElementById("auto_info");
-    if(!div) return;
+    //const div = document.getElementById("auto_info");
+    //if(!div) return;
+
+    hideAutoInfo = true;   // 전역 변수 div 숨김 처리
 
     // 2. 내부 텍스트 초기화
     ['auto_accel','auto_distance','auto_minTR','auto_globalDf','auto_finalTR','auto_congestion'].forEach(id=>{
@@ -282,7 +299,7 @@ function hideAutoInfo(){
     if(trafficInterval){ clearInterval(trafficInterval); trafficInterval = null; }
 
     // 반복적으로 강제 숨김 처리
-    div.style.display = "none";
+    //div.style.display = "none";
 
     // 4. 최소 안전거리 & 안전거리 배율 select 박스 강제 표시
     const minTRSelect = document.getElementById("minTRSelect");
