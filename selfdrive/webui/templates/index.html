@@ -393,57 +393,115 @@ async function getDriverStyle(){ try{ const res = await fetch('/static/df_driver
     if(globalDfSelect) globalDfSelect.value = parseFloat(globalDfSelect.value||1.0).toFixed(2);
 }*/
 
-function startAutoModeLight(){
+function startAutoMode(type){
     if(autoInterval) clearInterval(autoInterval);
+    //hideAutoInfo(); // 여기에 autoInterval 종료 포함
 
     autoInterval = setInterval(async ()=>{
-        try {
-            // 기본값
+        try{
+            if(isRoadTypeActive) return; // 자동화 모드 종료 시 더 이상 처리 안 함
+
+            // ------------------ fetch 방어 ------------------
             let lead = { speed:0, distance:30, tr:1.2 };
             let vehicle = { speed:0 };
+            let road = { isHighway:false };
+            let currentRoad = { speed:null, congestion:null };
 
-            // 필요한 최소 fetch
-            try { lead = await fetch('/lead_status').then(r=>r.json()); } catch{}
-            try { vehicle = await fetch('/vehicle_status').then(r=>r.json()); } catch{}
+            try{ lead = await fetch('/lead_status').then(r=>r.json()); } catch(e){ console.warn("lead_status fetch 실패", e); }
+            try{ vehicle = await fetch('/vehicle_status').then(r=>r.json()); } catch(e){ console.warn("vehicle_status fetch 실패", e); }
+            try{ road = await fetch('/road_status').then(r=>r.json()); } catch(e){ console.warn("road_status fetch 실패", e); }
+            try{ currentRoad = await fetch('/current_road_status').then(r=>r.json()); } catch(e){ console.warn("current_road_status fetch 실패", e); }
 
             const speed = vehicle.speed || 0;
             const leadSpeed = lead.speed || 0;
             const leadDistance = lead.distance || 30;
             const tr = lead.tr || 1.2;
+            const roadType = road?.isHighway || false;
+            currentRoadType = roadType;
 
-            // ---------------- 기본 가산점 ----------------
+            // ------------------ 운전자 성향 ------------------
+            //const driver = await getDriverStyle().catch(()=>({ brake_bias:1.0, accel_bias:1.0 }));
+            //const driverAggFull = calculateDriverAggressiveness(driver.brake_bias, driver.accel_bias);
+            //const driverAgg = 1.0 + (driverAggFull - 1.0)/2;
+
             let accelScore = 1.0;
             let distanceScore = 1.0;
 
+            // ------------------ 기본 가산점 ------------------
             const speedDiff = leadSpeed - speed;
-            accelScore += speedDiff < -10 ? 0.5 : speedDiff > 10 ? -0.5 : 0;
-            distanceScore += leadDistance < 20 ? 0.5 : leadDistance > 50 ? -0.3 : 0;
-            distanceScore += tr < 1.0 ? 0.5 : tr > 1.5 ? -0.3 : 0;
+            if(speedDiff < -10) accelScore += 0.5;
+            if(speedDiff > 10) accelScore -= 0.5;
 
-            // ---------------- 최종 프로파일 ----------------
-            const accel = accelScore > 1.5 ? "SPORT" : accelScore < 0.8 ? "ECO" : "NORMAL";
-            const distance = distanceScore > 1.5 ? "LONG" : distanceScore < 0.8 ? "SHORT" : "MEDIUM";
+            if(leadDistance < 20) distanceScore += 0.5;
+            else if(leadDistance > 50) distanceScore -= 0.3;
 
-            // 삼항 연산 최적화: 매핑 방식
-            const minTRMap = { "SHORT": 0.96, "MEDIUM": 1.2, "LONG": 1.8 };
-            const globalDfMap = { "ECO": 1.0, "NORMAL": 1.5, "SPORT": 2.0 };
+            if(tr < 1.0) distanceScore += 0.5;
+            else if(tr > 1.5) distanceScore -= 0.3;
 
-            const minTR = minTRMap[distance];
-            const globalDf = globalDfMap[accel];
+            // 운전자 성향 반영
+            //accelScore *= driverAgg;
+            //distanceScore *= driverAgg;
 
-            // ---------------- DOM 업데이트 ----------------
-            const accelInput = document.querySelector(`input[name="accelProfile"][value="${accel}"]`);
-            const distanceInput = document.querySelector(`input[name="distanceProfile"][value="${distance}"]`);
-            if(accelInput) accelInput.checked = true;
-            if(distanceInput) distanceInput.checked = true;
+            // 도로 타입 반영
+            if(roadType){ accelScore += 0.2; distanceScore += 0.3; }
+            else { accelScore -= 0.2; distanceScore -= 0.2; }
 
+            // ------------------ 교통 혼잡도 반영 ------------------
+            if(currentRoad){
+                const speedFactor = Math.max(0, Math.min(1, (currentRoad.speed || 0) / 60));
+                let congestionFactor = 0;
+                switch(currentRoad.congestion){
+                    case "원활": congestionFactor=0; break;
+                    case "서행": congestionFactor=0.2; break;
+                    case "지체": congestionFactor=0.4; break;
+                    case "정체": congestionFactor=0.6; break;
+                    default: congestionFactor=0;
+                }
+                distanceScore += congestionFactor * speedFactor;
+                accelScore -= 0.1 * (1 - speedFactor);
+            }
+
+            // ------------------ 최종 프로파일 ------------------
+            let accel = "NORMAL";
+            if(accelScore > 1.5) accel = "SPORT";
+            else if(accelScore < 0.8) accel = "ECO";
+
+            let distance = "MEDIUM";
+            if(distanceScore > 1.5) distance = "LONG";
+            else if(distanceScore < 0.8) distance = "SHORT";
+
+            const minTR = Math.min(Math.max(0.6, Math.min(2.7, 1.2 * distanceScore)), 2.7);
+            const GlobalDfMod = 1.0 / minTR;
+            const globalDf = Math.min(Math.max(1.0, Math.min(2.5, accelScore * GlobalDfMod)), 2.5);
+
+            // ------------------ DOM 업데이트 ------------------
+            document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
+            document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
+            updateMinTRGlobalDfUI(Number(minTR), Number(globalDf), true);
+            sendUpdate(true, { accel: accel, distance: distance, minTR: Number(minTR), globalDf: Number(globalDf) });
+
+            let congestionText = currentRoad.congestion && currentRoad.speed !== null ?
+                `속도: ${currentRoad.speed} km/h, 상태: ${currentRoad.congestion}` :
+                "도로/교통 상태 정보를 불러올 수 없습니다.";
+
+            showAutoInfo(accel, distance, minTR, globalDf, congestionText);
+
+            // ------------------ GPS / 교통 갱신 ------------------
+            startGPSAutoUpdate();
+            startTrafficAutoUpdate();
+
+        } catch(e) {
+            console.error("자동모드 처리 중 예외:", e);
+
+            const minTR = 1.2, globalDf = 1.0, accel="NORMAL", distance="MEDIUM";
+            document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
+            document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
             updateMinTRGlobalDfUI(minTR, globalDf, true);
-            sendUpdate(true, { accel, distance, minTR, globalDf });
-
-        } catch(e){
-            console.error("AutoModeLight 오류:", e);
+            showAutoInfo(accel, distance, minTR, globalDf, "도로/교통 상태 정보를 불러올 수 없습니다.");
+            startGPSAutoUpdate();
+            startTrafficAutoUpdate();
         }
-    }, 1000);
+    },1000);
 }
 
 let gpsInterval = null;
