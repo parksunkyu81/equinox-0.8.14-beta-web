@@ -4,23 +4,82 @@
 <meta charset="UTF-8">
 <title>OpenPilot Control Web</title>
 <style>
-button { margin:2px; padding:8px 12px; }
-button.selected { background: yellow; }
+body {
+    font-family: Arial, sans-serif;
+    background: #f7f7f7;
+    margin: 20px;
+}
+
+.section-box {
+    background: #fff;
+    border: 2px solid #ccc;
+    border-radius: 10px;
+    padding: 20px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+}
+
+.section-box h2 {
+    margin-top: 0;
+    font-size: 20px;
+    margin-bottom: 15px;
+    color: #333;
+}
+
+button {
+    display: block;         /* 세로로 정렬 */
+    width: 100%;            /* 가로 전체 차지 */
+    margin: 8px 0;
+    padding: 14px;
+    font-size: 18px;
+    border-radius: 8px;
+    border: 1px solid #aaa;
+    background: #eee;
+    cursor: pointer;
+    transition: background 0.2s;
+}
+
+button:hover {
+    background: #ddd;
+}
+
+button.selected {
+    background: yellow;
+    font-weight: bold;
+    border-color: #999;
+}
+
+select {
+    width: 100%;
+    padding: 12px;
+    font-size: 18px;
+    border-radius: 6px;
+    border: 1px solid #aaa;
+    margin-top: 10px;
+}
 </style>
 </head>
 <body onload="onLoad()">
 
-<h2>Distance Profile</h2>
-<div id="dist_buttons"></div>
+<div class="section-box">
+    <h2>Distance Profile</h2>
+    <div id="dist_buttons"></div>
+</div>
 
-<h2>Accel Profile</h2>
-<div id="accel_buttons"></div>
+<div class="section-box">
+    <h2>Accel Profile</h2>
+    <div id="accel_buttons"></div>
+</div>
 
-<h2>Min TR</h2>
-<select id="minTR_select"></select>
+<div class="section-box">
+    <h2>Min TR</h2>
+    <select id="minTR_select"></select>
+</div>
 
-<h2>Global DF Mod</h2>
-<select id="globalDF_select"></select>
+<div class="section-box">
+    <h2>Global DF Mod</h2>
+    <select id="globalDF_select"></select>
+</div>
 
 <script>
 const DIST_OPTIONS = {{ dist_options|tojson }};
