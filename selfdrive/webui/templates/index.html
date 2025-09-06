@@ -6,13 +6,13 @@
 <style>
 body {
     font-family: Arial, sans-serif;
-    background: #000;
+    background: #000; /* 전체 배경 검정색 */
     margin: 20px;
-    color: #fff;
+    color: #fff; /* 기본 글자색 흰색 */
 }
 
 .section-box {
-    background: #333;
+    background: #333;  /* 회색 박스 */
     border: 2px solid #555;
     border-radius: 10px;
     padding: 20px;
@@ -24,7 +24,7 @@ body {
     margin-top: 0;
     font-size: 20px;
     margin-bottom: 15px;
-    color: #4caf50;
+    color: #4caf50; /* 제목 녹색 */
 }
 
 button {
@@ -67,13 +67,6 @@ select {
 </head>
 <body onload="onLoad()">
 
-<!-- 현재 프로파일 표시 -->
-<div class="section-box">
-    <h2>현재 프로파일</h2>
-    <p id="current_profile" style="font-size:18px; color:#ffeb3b;">-</p>
-</div>
-
-<!-- 프로파일 버튼 -->
 <div class="section-box">
     <h2>프로파일 선택</h2>
     <button onclick="applyProfile('city_heavy')">1. 막히는 시내</button>
@@ -82,74 +75,60 @@ select {
     <button onclick="applyProfile('highway_free')">4. 안 막히는 고속도로</button>
 </div>
 
-<!-- Distance 버튼 -->
 <div class="section-box">
     <h2>Distance Profile</h2>
     <div id="dist_buttons"></div>
 </div>
 
-<!-- Accel 버튼 -->
 <div class="section-box">
     <h2>Accel Profile</h2>
     <div id="accel_buttons"></div>
 </div>
 
-<!-- Min TR 선택 -->
 <div class="section-box">
     <h2>Min TR (0.6 ~ 2.7)</h2>
     <select id="minTR_select"></select>
 </div>
 
-<!-- TR SAFETY SCALE 선택 -->
 <div class="section-box">
     <h2>TR SAFETY SCALE (1.0 ~ 2.5)</h2>
     <select id="globalDF_select"></select>
 </div>
 
 <script>
-// 옵션 배열
-const DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"];
-const ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"];
-const MIN_TR_OPTIONS = ["0.6","0.7","0.8","0.9","1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0","2.1","2.2","2.3","2.4","2.5","2.6","2.7"];
-const GLOBAL_DF_OPTIONS = ["1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0","2.1","2.2","2.3","2.4","2.5"];
+const DIST_OPTIONS = {{ dist_options|tojson }};
+const ACCEL_OPTIONS = {{ accel_options|tojson }};
+const MIN_TR_OPTIONS = {{ min_tr_options|tojson }};
+const GLOBAL_DF_OPTIONS = {{ global_df_options|tojson }};
 
-// 프로파일 기본값
+// 프로파일 설정 값 매핑
 const PROFILES = {
     city_heavy: {
-        distanceProfile: "SHORT",
-        accelProfile: "TRAFFIC",
+        distanceProfile: "Short",
+        accelProfile: "Eco",
         minTR: "2.0",
         globalDfMod: "2.0"
     },
     city_free: {
-        distanceProfile: "MEDIUM",
-        accelProfile: "NORMAL",
+        distanceProfile: "Medium",
+        accelProfile: "Normal",
         minTR: "1.2",
         globalDfMod: "1.2"
     },
     highway_heavy: {
-        distanceProfile: "LONG",
-        accelProfile: "ECO",
+        distanceProfile: "Long",
+        accelProfile: "Eco",
         minTR: "2.5",
         globalDfMod: "2.2"
     },
     highway_free: {
-        distanceProfile: "MEDIUM",
-        accelProfile: "SPORT",
+        distanceProfile: "Medium",
+        accelProfile: "Sport",
         minTR: "1.0",
         globalDfMod: "1.0"
     }
 };
 
-// 화면 표시용 프로파일 이름
-const PROFILE_NAMES = {
-    city_heavy: "막히는 시내",
-    city_free: "안 막히는 시내",
-    highway_heavy: "막히는 고속도로",
-    highway_free: "안 막히는 고속도로"
-};
-
-// 프로파일 적용
 function applyProfile(name) {
     const profile = PROFILES[name];
     if (!profile) return;
@@ -158,19 +137,9 @@ function applyProfile(name) {
         method:"POST",
         headers: {"Content-Type":"application/json"},
         body: JSON.stringify(profile)
-    })
-    .then(r => {
-        if (!r.ok) throw new Error("Update failed");
-        return r.json().catch(()=>{});
-    })
-    .then(()=>{
-        onLoad();
-        document.getElementById("current_profile").textContent = PROFILE_NAMES[name];
-    })
-    .catch(err => console.error(err));
+    }).then(()=>onLoad());
 }
 
-// 버튼 생성 함수
 function createButtons(containerId, options, selectedValue, keyName) {
     const container = document.getElementById(containerId);
     container.innerHTML = "";
@@ -189,7 +158,6 @@ function createButtons(containerId, options, selectedValue, keyName) {
     });
 }
 
-// 셀렉트박스 생성 함수
 function createSelect(containerId, options, selectedValue, keyName) {
     const select = document.getElementById(containerId);
     select.innerHTML = "";
@@ -205,31 +173,17 @@ function createSelect(containerId, options, selectedValue, keyName) {
             method:"POST",
             headers: {"Content-Type":"application/json"},
             body: JSON.stringify({[keyName]: select.value})
-        }).then(()=>onLoad());
+        });
     };
 }
 
-// 초기 로드
 function onLoad() {
-    fetch("/get_params")
-    .then(r=>r.json())
-    .then(data=>{
-        createButtons("dist_buttons", DIST_OPTIONS, data.distanceProfile, "distanceProfile");
-        createButtons("accel_buttons", ACCEL_OPTIONS, data.accelProfile, "accelProfile");
+    fetch("/get_params").then(r=>r.json()).then(data=>{
+        createButtons("dist_buttons", DIST_OPTIONS, data.DynamicTRGap, "distanceProfile");
+        createButtons("accel_buttons", ACCEL_OPTIONS, data.AccelControl, "accelProfile");
         createSelect("minTR_select", MIN_TR_OPTIONS, data.minTR, "minTR");
         createSelect("globalDF_select", GLOBAL_DF_OPTIONS, data.globalDfMod, "globalDfMod");
-
-        // 현재 프로파일 표시
-        let profileKey = Object.keys(PROFILES).find(key => {
-            const p = PROFILES[key];
-            return p.distanceProfile === data.distanceProfile &&
-                   p.accelProfile === data.accelProfile &&
-                   p.minTR === data.minTR &&
-                   p.globalDfMod === data.globalDfMod;
-        });
-        document.getElementById("current_profile").textContent = profileKey ? PROFILE_NAMES[profileKey] : "-";
-    })
-    .catch(err => console.error("Load error:", err));
+    });
 }
 </script>
 
