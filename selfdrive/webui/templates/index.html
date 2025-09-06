@@ -386,6 +386,18 @@ function startGPSAutoUpdate() {
 }
 
 function stopAutoMode(){
+
+    // 자동화 종료 시 셀렉트 박스 복원
+    const minTRSelect = document.getElementById("minTRSelect");
+    const globalDfSelect = document.getElementById("globalDfSelect");
+    const minTRText = document.getElementById("minTRText");
+    const globalDfText = document.getElementById("globalDfText");
+
+    minTRSelect.style.display = "inline";
+    globalDfSelect.style.display = "inline";
+    minTRText.style.display = "none";
+    globalDfText.style.display = "none";
+
     if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
     hideAutoInfo();
     if(gpsInterval){ clearInterval(gpsInterval); gpsInterval=null; }
