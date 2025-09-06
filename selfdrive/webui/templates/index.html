@@ -399,7 +399,7 @@ function startGPSAutoUpdate() {
 function stopAutoMode(){
     // 1. 자동 모드 interval 종료
     if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
-    if(gpsInterval){ clearInterval(gpsInterval); gpsInterval=null; }
+    //if(gpsInterval){ clearInterval(gpsInterval); gpsInterval=null; }
     if(trafficInterval){ clearInterval(trafficInterval); trafficInterval=null; }
 
     // 2. 자동화 정보 숨기기
