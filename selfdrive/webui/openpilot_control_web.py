@@ -125,7 +125,7 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
 
     # 한글 깨짐 방지
     return Response(
-        json.dumps(road_info, ensure_ascii=False),
+        json.dumps(road_info, ensure_ascii=False),  # ensure_ascii=False -> 한글 그대로 출력
         mimetype="application/json"
     )
 
@@ -148,7 +148,11 @@ def current_road_status():
     if road is None:
         return jsonify({"error": "No nearby road found"}), 404
 
-    return jsonify(road)
+    # 🔹 여기서 Response + ensure_ascii=False 로 반환
+    return Response(
+        json.dumps(road, ensure_ascii=False),
+        mimetype="application/json"
+    )
 
 def nmea_to_decimal(coord, direction):
     """NMEA 좌표를 소수점 좌표로 변환"""
