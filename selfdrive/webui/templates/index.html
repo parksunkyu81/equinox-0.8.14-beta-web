@@ -90,7 +90,7 @@ p { color:#ccc; font-size:16px; }
             <p>최소 안전거리: <span id="auto_minTR">-</span></p>
             <p>안전거리 배율: <span id="auto_globalDf">-</span></p>
             <p>최종 TR: <span id="auto_finalTR">-</span></p>
-            <p>실시간 교통상태: <span id="auto_congestion">-</span></p> <!-- 추가 -->
+            <p>실시간 교통: <span id="auto_congestion">-</span></p> <!-- 추가 -->
         </div>
     </div>
 
@@ -115,13 +115,13 @@ p { color:#ccc; font-size:16px; }
         </div>
     </div>
 
-    <!-- 교통 상태 카드 (독립) -->
+    <!-- 교통 상태 카드 (독립)\
     <div class="card">
         <h2>실시간 교통 상태</h2>
         <div id="traffic-status-box" style="margin-top:10px; padding:10px; background:#222; border-radius:8px; color:#fff; font-size:16px;">
             로딩 중...
         </div>
-    </div>
+    </div> -->
 
 
 
@@ -345,7 +345,7 @@ function startAutoMode(type){
             updateMinTRGlobalDfUI(Number(minTR), Number(globalDf), true);
             sendUpdate(true, { accel: accel, distance: distance, minTR: Number(minTR), globalDf: Number(globalDf) });
 
-            let congestion = "속도: " + currentRoad.speed + "상태: " + currentRoad.congestion;
+            let congestion = "[속도]: " + currentRoad.speed + ", [상태]: " + currentRoad.congestion;
 
             showAutoInfo(accel, distance, minTR, globalDf, congestion);
             startGPSAutoUpdate();
@@ -385,7 +385,7 @@ function stopAutoMode(){
     if(gpsInterval){ clearInterval(gpsInterval); gpsInterval=null; }
     if(trafficInterval){ clearInterval(trafficInterval); trafficInterval=null; }
 
-    document.getElementById("traffic-status-box").textContent = "로딩 중...";
+    //document.getElementById("traffic-status-box").textContent = "로딩 중...";
     document.getElementById("gps-data").textContent = "로딩 중...";
 }
 
@@ -412,7 +412,7 @@ async function updateTrafficStatus(){
     try{
         const res = await fetch("/current_road_status");
         const data = await res.json();
-        const box = document.getElementById("traffic-status-box");
+        //const box = document.getElementById("traffic-status-box");
         if(data.congestion && data.speed !== null){
             box.textContent = `속도: ${data.speed} km/h, 상태: ${data.congestion}`;
         } else {
@@ -420,7 +420,7 @@ async function updateTrafficStatus(){
         }
     } catch(e){
         console.error(e);
-        document.getElementById("traffic-status-box").textContent = "도로/교통 상태 로드 실패";
+        //document.getElementById("traffic-status-box").textContent = "도로/교통 상태 로드 실패";
     }
 }
 
