@@ -385,7 +385,7 @@ function startGPSAutoUpdate() {
     }, 1000); // 1초 주기
 }
 
-function stopAutoMode(){
+/*function stopAutoMode(){
 
     if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
     hideAutoInfo();
@@ -393,6 +393,36 @@ function stopAutoMode(){
     if(trafficInterval){ clearInterval(trafficInterval); trafficInterval=null; }
 
     //document.getElementById("traffic-status-box").textContent = "로딩 중...";
+    document.getElementById("gps-data").textContent = "로딩 중...";
+}*/
+
+function stopAutoMode(){
+    // 1. 자동 모드 interval 종료
+    if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
+    if(gpsInterval){ clearInterval(gpsInterval); gpsInterval=null; }
+    if(trafficInterval){ clearInterval(trafficInterval); trafficInterval=null; }
+
+    // 2. 자동화 정보 숨기기
+    hideAutoInfo();
+
+    // 3. 수동 모드 UI 복원
+    const minTRSelect = document.getElementById("minTRSelect");
+    const globalDfSelect = document.getElementById("globalDfSelect");
+    const minTRText = document.getElementById("minTRText");
+    const globalDfText = document.getElementById("globalDfText");
+
+    minTRSelect.style.display = "inline";
+    globalDfSelect.style.display = "inline";
+    minTRText.style.display = "none";
+    globalDfText.style.display = "none";
+
+    // 4. 현재 선택된 값으로 select 박스 초기화
+    const currentMinTR = parseFloat(minTRSelect.value) || 1.2;
+    const currentGlobalDf = parseFloat(globalDfSelect.value) || 1.1;
+    minTRSelect.value = currentMinTR.toFixed(1);
+    globalDfSelect.value = currentGlobalDf.toFixed(1);
+
+    // 5. GPS 상태 초기화
     document.getElementById("gps-data").textContent = "로딩 중...";
 }
 
