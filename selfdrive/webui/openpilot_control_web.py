@@ -51,7 +51,8 @@ def update():
         try:
             minTR = float(data["minTR"])
             minTR = max(MIN_TR_MIN, min(MIN_TR_MAX, minTR))
-            params.put("minTR", f"{minTR:.2f}")
+            params.put("minTR", f"{minTR:.2f}")  # 문자열로 저장
+            print("minTR updated:", f"{minTR:.2f}")
         except (ValueError, TypeError):
             pass
 
@@ -59,9 +60,12 @@ def update():
         try:
             gdf = float(data["globalDfMod"])
             gdf = max(GLOBAL_DF_MIN, min(GLOBAL_DF_MAX, gdf))
-            params.put("globalDfMod", f"{gdf:.2f}")
+            params.put("globalDfMod", f"{gdf:.2f}")  # 문자열로 저장
+            print("globalDfMod updated:", f"{gdf:.2f}")
         except (ValueError, TypeError):
             pass
+
+    return jsonify({"status": "ok"})
 
     return jsonify({"status": "ok"})
 
