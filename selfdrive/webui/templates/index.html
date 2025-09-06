@@ -268,9 +268,10 @@ function showAutoInfo(accel,distance,minTR,globalDf, congestion){
 function hideAutoInfo(){
     // 1. 자동화 정보 숨기기
     const div = document.getElementById("auto_info");
-    if(div){
-        div.style.display = "none";
-    }
+    if(!div) return;
+
+    // 반복적으로 강제 숨김 처리
+    div.style.display = "none";
 
     // 2. 내부 텍스트 초기화
     ['auto_accel','auto_distance','auto_minTR','auto_globalDf','auto_finalTR','auto_congestion'].forEach(id=>{
