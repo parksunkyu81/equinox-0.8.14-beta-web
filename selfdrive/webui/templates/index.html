@@ -75,7 +75,6 @@ p { margin:5px 0; }
 <script>
 let autoInterval = null;
 let gpsInterval = null;
-let trafficInterval = null;
 let isRoadTypeActive = true;
 
 // -------------------- 자동 모드 --------------------
@@ -99,36 +98,37 @@ function startAutoMode(type){
     if(autoInterval) clearInterval(autoInterval);
     autoInterval = setInterval(async ()=>{
         if(isRoadTypeActive) return;
-        let lead={speed:0,distance:30}, vehicle={speed:0}, road={isHighway:false};
-        try{ lead=await fetch('/lead_status').then(r=>r.json()); } catch(e){}
-        try{ vehicle=await fetch('/vehicle_status').then(r=>r.json()); } catch(e){}
-        try{ road=await fetch('/road_status').then(r=>r.json()); } catch(e){}
+
+        let lead={speed:0,distance:30}, vehicle={speed:0};
+        try{ lead = await fetch('/lead_status').then(r=>r.json()); } catch(e){}
+        try{ vehicle = await fetch('/vehicle_status').then(r=>r.json()); } catch(e){}
 
         const speed = vehicle.speed || 0;
-        if(speed<1) return;
+        if(speed < 1) return;
 
-        let accel="NORMAL", distance="MEDIUM";
-        const leadSpeed=lead.speed||0, leadDistance=lead.distance||30;
+        let accel = "NORMAL", distance = "MEDIUM";
+        const leadSpeed = lead.speed || 0, leadDistance = lead.distance || 30;
 
-        if(leadSpeed-speed>10) accel="SPORT";
-        else if(leadSpeed-speed<-10) accel="ECO";
+        // 간단한 앞차 속도/거리 기반 모드 결정
+        if(leadSpeed - speed > 10) accel = "SPORT";
+        else if(leadSpeed - speed < -10) accel = "ECO";
 
-        if(leadDistance<20) distance="SHORT";
-        else if(leadDistance>50) distance="LONG";
+        if(leadDistance < 20) distance = "SHORT";
+        else if(leadDistance > 50) distance = "LONG";
 
-        document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked=true;
-        document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked=true;
+        document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
+        document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
         showAutoInfo(accel, distance);
 
-    },1000);
+    }, 1000);
 }
 
 // -------------------- 교통 버튼 --------------------
 function selectTraffic(button){
-    document.querySelectorAll('#trafficButtons button').forEach(b=>b.classList.remove('selected'));
+    document.querySelectorAll('#trafficButtons button').forEach(b => b.classList.remove('selected'));
     button.classList.add('selected');
     const type = button.getAttribute('data-type');
-    if(type==="city_auto"||type==="highway_auto") isRoadTypeActive=false;
+    if(type === "city_auto" || type === "highway_auto") isRoadTypeActive = false;
     startAutoMode(type);
 }
 
@@ -137,30 +137,29 @@ function startGPSAutoUpdate(){
     if(gpsInterval) clearInterval(gpsInterval);
     gpsInterval = setInterval(async ()=>{
         try{
-            const res=await fetch("/gps_status");
-            const data=await res.json();
-            document.getElementById("gps-data").textContent=
+            const res = await fetch("/gps_status");
+            const data = await res.json();
+            document.getElementById("gps-data").textContent =
                 `"lat": ${data.lat.toFixed(4)}, "lon": ${data.lon.toFixed(4)}, "speed": ${data.speed.toFixed(2)}`;
         }catch(e){
             document.getElementById("gps-data").textContent="GPS 데이터를 불러올 수 없습니다.";
         }
-    },1000);
+    }, 1000);
 }
 
 // -------------------- 도로 타입 --------------------
 async function loadRoadType(){
     try{
-        const res=await fetch("/road_status");
-        const data=await res.json();
-        const isHighway=data?.isHighway||false;
-        document.getElementById("road_type").textContent=isHighway?"고속도로":"일반도로/국도";
-        currentRoadType = isHighway;
+        const res = await fetch("/road_status");
+        const data = await res.json();
+        const isHighway = data?.isHighway || false;
+        document.getElementById("road_type").textContent = isHighway ? "고속도로" : "일반도로/국도";
         document.querySelectorAll('#trafficButtons button').forEach(btn=>{
-            const type=btn.getAttribute('data-type');
-            btn.disabled=isHighway?!type.startsWith("highway"):!type.startsWith("city");
+            const type = btn.getAttribute('data-type');
+            btn.disabled = isHighway ? !type.startsWith("highway") : !type.startsWith("city");
         });
     }catch(e){ document.getElementById("road_type").textContent="-"; }
-    setTimeout(loadRoadType,2000);
+    setTimeout(loadRoadType, 2000);
 }
 
 // -------------------- 초기화 --------------------
