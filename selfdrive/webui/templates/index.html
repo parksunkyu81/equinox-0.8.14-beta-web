@@ -398,8 +398,9 @@ function startAutoMode(type){
     //hideAutoInfo(); // 여기에 autoInterval 종료 포함
 
     autoInterval = setInterval(async ()=>{
-        try{
-            if(isRoadTypeActive) return; // 중요! hideAutoInfo 호출로 종료됐으면 더 이상 진행하지 않음
+         try{
+            if(isRoadTypeActive) return; // 자동화 모드 종료 시 더 이상 처리 안 함
+
             // ------------------ fetch 방어 ------------------
             let lead = { speed:0, distance:30, tr:1.2 };
             let vehicle = { speed:0 };
@@ -430,10 +431,18 @@ function startAutoMode(type){
             const speedDiff = leadSpeed - speed;
             if(speedDiff < -10) accelScore += 0.5;
             if(speedDiff > 10) accelScore -= 0.5;
+
             if(leadDistance < 20) distanceScore += 0.5;
             else if(leadDistance > 50) distanceScore -= 0.3;
+
             if(tr < 1.0) distanceScore += 0.5;
             else if(tr > 1.5) distanceScore -= 0.3;
+
+            // ------------------ 초반 출발 보정 ------------------
+            if(speed < 5 && leadDistance > 5){
+                accelScore += 0.7;   // 가속 강제 증가
+                distanceScore += 0.3; // 앞차 거리 확보
+            }
 
             // 운전자 성향 반영
             accelScore *= driverAgg;
@@ -452,7 +461,7 @@ function startAutoMode(type){
                     case "서행": congestionFactor=0.2; break;
                     case "지체": congestionFactor=0.4; break;
                     case "정체": congestionFactor=0.6; break;
-                    default: congestionFactor=0;
+                    default: congestionFactor=0; // 정보없음
                 }
                 distanceScore += congestionFactor * speedFactor;
                 accelScore -= 0.1 * (1 - speedFactor);
@@ -477,9 +486,9 @@ function startAutoMode(type){
             updateMinTRGlobalDfUI(Number(minTR), Number(globalDf), true);
             sendUpdate(true, { accel: accel, distance: distance, minTR: Number(minTR), globalDf: Number(globalDf) });
 
-            let congestionText = currentRoad.congestion && currentRoad.speed !== null
-                                 ? `속도: ${currentRoad.speed} km/h, 상태: ${currentRoad.congestion}`
-                                 : "도로/교통 상태 정보를 불러올 수 없습니다.";
+            let congestionText = currentRoad.congestion && currentRoad.speed !== null ?
+                `속도: ${currentRoad.speed} km/h, 상태: ${currentRoad.congestion}` :
+                "도로/교통 상태 정보를 불러올 수 없습니다.";
 
             showAutoInfo(accel, distance, minTR, globalDf, congestionText);
 
