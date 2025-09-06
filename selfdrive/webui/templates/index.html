@@ -3,625 +3,84 @@
 <head>
 <meta charset="UTF-8">
 <title>OpenPilot Control Web</title>
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <style>
-html, body { margin:0; padding:0; width:100%; height:100%; font-family:Arial,sans-serif; font-size:90%; background:#000; touch-action:pan-x pan-y; overscroll-behavior:none; }
-.container { width:100%; min-height:100%; padding:20px; box-sizing:border-box; display:flex; flex-direction:column; gap:20px; }
-h1 { text-align:center; margin-bottom:20px; color:#fff; }
-.card { background:#333; border-radius:12px; box-shadow:0 4px 12px rgba(0,0,0,0.6); padding:10px 15px; }
-h2 { margin-top:0; margin-bottom:10px; color:#32CD32; }
-.radio-group { display:flex; flex-wrap:wrap; gap:15px; }
-.radio-group label { display:flex; align-items:center; font-weight:bold; color:#fff; }
-.radio-group input[type="radio"] { margin-right:10px; transform:scale(1.2); }
-.select-inline { display:flex; align-items:center; gap:15px; }
-select { padding:8px 12px; font-size:1em; border-radius:6px; border:1px solid #ccc; background:#444; color:#fff; }
-input[type="range"] { width:100%; margin-top:5px; -webkit-appearance:none; height:12px; border-radius:6px; background:#444; outline:none; pointer-events:none; }
-input[type="range"]::-webkit-slider-thumb { -webkit-appearance:none; width:18px; height:18px; border-radius:50%; background:#fff; pointer-events:none; }
-p { color:#ccc; font-size:16px; }
-.radio-group button { padding:10px 12px; border-radius:6px; border:none; margin-right:10px; cursor:pointer; font-weight:bold; background:#666; color:#fff; height:48px; font-size:1.2em; }
-.radio-group button.selected { background:#FFD700; color:#000; }
-.radio-group button:disabled { opacity:0.4; cursor:not-allowed; }
-@media (max-width:700px) { .radio-group { flex-direction:column; } .select-inline { flex-direction:column; align-items:flex-start; } }
+body { font-family: Arial, sans-serif; background:#222; color:#fff; padding:20px; }
+h2 { margin-bottom: 10px; }
+.button-group button {
+    background: #444; color: #fff; border: none; padding: 10px 15px; margin: 3px; cursor: pointer;
+    border-radius: 5px; transition: background 0.2s, color 0.2s;
+}
+.button-group button.selected { background: yellow; color: #000; }
+select { padding: 5px 10px; border-radius: 5px; border: none; margin: 3px; }
 </style>
 </head>
-<body>
-<div class="container">
+<body onload="onLoad()">
 
-    <!-- Accel Profile -->
-    <div class="card">
-        <h2>콤마페달 모드</h2>
-        <div class="radio-group">
-            <label><input type="radio" name="accelProfile" value="ECO" onclick="sendUpdate()">ECO</label>
-            <label><input type="radio" name="accelProfile" value="NORMAL" onclick="sendUpdate()" checked>NORMAL</label>
-            <label><input type="radio" name="accelProfile" value="SPORT" onclick="sendUpdate()">SPORT</label>
-        </div>
-    </div>
+<h2>Distance Profile</h2>
+<div class="button-group" id="distanceButtons"></div>
 
-    <!-- 앞차 간격 -->
-    <div class="card">
-        <h2>앞차 간격 레벨</h2>
-        <div class="radio-group">
-            <label><input type="radio" name="distanceProfile" value="SHORT" onclick="sendUpdate()">SHORT</label>
-            <label><input type="radio" name="distanceProfile" value="MEDIUM" onclick="sendUpdate()" checked>MEDIUM</label>
-            <label><input type="radio" name="distanceProfile" value="LONG" onclick="sendUpdate()">LONG</label>
-        </div>
-    </div>
+<h2>Accel Profile</h2>
+<div class="button-group" id="accelButtons"></div>
 
-    <!-- minTR & globalDf -->
-    <div class="card">
-        <h2>최소 안전거리
-            <select id="minTRSelect" onchange="sendUpdate()"></select>
-            <span id="minTRText" style="display:none;color:#FFD700;font-weight:bold;"></span>
-        </h2>
-        <h2>안전거리 배율
-            <select id="globalDfSelect" onchange="sendUpdate()"></select>
-            <span id="globalDfText" style="display:none;color:#FFD700;font-weight:bold;"></span>
-        </h2>
-    </div>
+<h2>Min TR</h2>
+<select id="minTRSelect"></select>
 
-    <!-- 운전자 성향 -->
-    <div class="card">
-        <h2>운전자 성향</h2>
-        <div>
-            <label style="color:#fff;font-size:18px;">브레이크 민감도: <span id="brake_val">0</span></label>
-            <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
-            <p style="font-size:16px;display:flex;justify-content:space-between;">
-                <span style="color:red;">0.8: 매우 타이트</span>
-                <span style="color:green;">2.0: 매우 보수적</span>
-            </p>
-        </div>
-        <div>
-            <label style="color:#fff;font-size:18px;">가속 민감도: <span id="accel_val">0</span></label>
-            <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
-            <p style="font-size:16px;display:flex;justify-content:space-between;">
-                <span style="color:red;">0.7: 매우 공격적</span>
-                <span style="color:green;">1.2: 매우 여유</span>
-            </p>
-        </div>
-    </div>
-
-    <!-- 도로 타입 -->
-    <div class="card">
-        <h2>도로 타입</h2>
-        <p style="font-size:18px;color:#fff;">현재 도로: <span id="road_type">-</span></p>
-        <div id="auto_info" style="display:none; margin-top:10px; background:#222; padding:10px; border-radius:8px; color:#fff;">
-            <p>콤마페달: <span id="auto_accel">-</span></p>
-            <p>앞차 간격: <span id="auto_distance">-</span></p>
-            <p>최소 안전거리: <span id="auto_minTR">-</span></p>
-            <p>안전거리 배율: <span id="auto_globalDf">-</span></p>
-            <!-- <p>최종 TR: <span id="auto_finalTR">-</span></p> -->
-            <p>실시간 교통: <span id="auto_congestion">-</span></p> <!-- 추가 -->
-        </div>
-    </div>
-
-    <!-- 교통 상태 버튼 -->
-    <div class="card">
-        <h2>도로/교통 상태</h2>
-        <div class="radio-group" id="trafficButtons">
-            <button data-type="city_slow" onclick="selectTraffic(this)">막히는 시내</button>
-            <button data-type="city_fast" onclick="selectTraffic(this)">안 막히는 시내</button>
-            <button data-type="city_auto" onclick="selectTraffic(this)">시내 자동화</button>
-            <button data-type="highway_slow" onclick="selectTraffic(this)">막히는 고속도로</button>
-            <button data-type="highway_fast" onclick="selectTraffic(this)">안 막히는 고속도로</button>
-            <button data-type="highway_auto" onclick="selectTraffic(this)">고속도로 자동화</button>
-        </div>
-    </div>
-
-    <!-- GPS 상태 -->
-    <div class="card">
-        <h2>GPS 상태</h2>
-        <div id="gps-data" style="font-size:15px;color:#fff; margin-top:10px; background:#222; padding:10px; border-radius:8px; color:#fff;">
-        Loading...
-        </div>
-    </div>
-
-    <!-- 교통 상태 카드 (독립)\
-    <div class="card">
-        <h2>실시간 교통 상태</h2>
-        <div id="traffic-status-box" style="margin-top:10px; padding:10px; background:#222; border-radius:8px; color:#fff; font-size:16px;">
-            로딩 중...
-        </div>
-    </div> -->
-
-
-
-</div>
+<h2>Global DF Mod</h2>
+<select id="globalDfSelect"></select>
 
 <script>
-let currentRoadType=null, autoInterval=null;
+const DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"];
+const ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"];
+const MIN_TR_OPTIONS = Array.from({length:22}, (_,i)=> (0.6+i*0.1).toFixed(1));
+const GLOBAL_DF_OPTIONS = Array.from({length:16}, (_,i)=> (1.0+i*0.1).toFixed(1));
 
-// -------------------- 전역 변수 --------------------
-let isRoadTypeActive = false; // true이면 auto_info 숨김
+async function onLoad() {
+    const paramsRes = await fetch("/get_params");
+    const paramsData = await paramsRes.json();
 
-// -------------------- 도로 타입 UI 방어 함수 --------------------
-async function monitorRoadTypeUI() {
+    createButtons("distanceButtons", DIST_OPTIONS, paramsData.DynamicTRGap, "distanceProfile");
+    createButtons("accelButtons", ACCEL_OPTIONS, paramsData.AccelControl, "accelProfile");
 
-    console.log("monitorRoadTypeUI:====== ", isRoadTypeActive);
-    const div = document.getElementById("auto_info");
-
-    setInterval(()=>{
-        if(isRoadTypeActive){
-            // 자동화 정보 숨기기
-            if(div) div.style.display = "none";
-        }
-    }, 1000); // 1초마다 체크
+    createSelect("minTRSelect", MIN_TR_OPTIONS, paramsData.minTR, "minTR");
+    createSelect("globalDfSelect", GLOBAL_DF_OPTIONS, paramsData.globalDfMod, "globalDfMod");
 }
 
-const trafficProfiles={
-    city_slow:{accel:"ECO",distance:"SHORT",minTR:"0.9",globalDfMod:"1.0"},
-    city_fast:{accel:"NORMAL",distance:"MEDIUM",minTR:"1.2",globalDfMod:"1.0"},
-    city_auto:null,
-    highway_slow:{accel:"SPORT",distance:"LONG",minTR:"1.5",globalDfMod:"1.2"},
-    highway_fast:{accel:"SPORT",distance:"LONG",minTR:"2.0",globalDfMod:"1.3"},
-    highway_auto:null
-};
-
-// -------------------- minTR & globalDf 옵션 생성 --------------------
-const minTROptions = [], globalDfOptions = [];
-for(let v=0.6; v<=2.7; v+=0.1) minTROptions.push(v.toFixed(1));
-for(let v=1.0; v<=2.5; v+=0.1) globalDfOptions.push(v.toFixed(1));
-
-const minTRSelect = document.getElementById("minTRSelect");
-minTROptions.forEach(val => { const opt=document.createElement("option"); opt.value=val; opt.textContent=val; minTRSelect.appendChild(opt); });
-minTRSelect.value = "1.2";
-
-const globalDfSelect = document.getElementById("globalDfSelect");
-globalDfOptions.forEach(val => { const opt=document.createElement("option"); opt.value=val; opt.textContent=val; globalDfSelect.appendChild(opt); });
-globalDfSelect.value = "1.1";
-
-// -------------------- DOMContentLoaded --------------------
-window.addEventListener('DOMContentLoaded', ()=>{
-    loadDriverStyle();
-    monitorRoadTypeUI();
-    loadRoadType();
-    const defaultTrafficBtn = document.querySelector('#trafficButtons button[data-type="city_auto"]');
-    if(defaultTrafficBtn){ defaultTrafficBtn.classList.add('selected'); selectTraffic(defaultTrafficBtn); }
-});
-
-// -------------------- sendUpdate --------------------
-function sendUpdate(isAuto=false, autoData=null) {
-    let accel, distance, minTR, globalDf;
-
-    if(isAuto && autoData){
-        accel = autoData.accel;
-        distance = autoData.distance;
-        minTR = parseFloat(autoData.minTR);       // 숫자로 변환
-        globalDf = parseFloat(autoData.globalDf); // 숫자로 변환
-        //console.log(`[sendUpdate] isAuto: ${isAuto}, accel: ${accel}, distance: ${distance}, minTR: ${minTR}, globalDf: ${globalDf}`);
-    } else {
-        accel = document.querySelector('input[name="accelProfile"]:checked')?.value;
-        distance = document.querySelector('input[name="distanceProfile"]:checked')?.value;
-        minTR = parseFloat(document.getElementById("minTRSelect")?.value);       // 숫자
-        globalDf = parseFloat(document.getElementById("globalDfSelect")?.value); // 숫자
-    }
-
-    //console.log(`[sendUpdate] isAuto: ${isAuto}, accel: ${accel}, distance: ${distance}, minTR: ${minTR}, globalDf: ${globalDf}`);
-    //if(isNaN(minTR)) {
-    //    console.log("[minTR] is not float")
-    //}
-    // 숫자가 아닌 값이나 NaN 방지
-    //if(isNaN(minTR)) minTR = 1.2;
-    //if(isNaN(globalDf)) globalDf = 1.0;
-
-    fetch("/update", {
-        method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({
-            accelProfile: accel,
-            distanceProfile: distance,
-            minTR: minTR,
-            globalDfMod: globalDf
-        })
-    })
-    .then(r=>r.json())
-    //.then(d=>console.log("Updated:", d))
-    .catch(e=>console.error(e));
-}
-
-// -------------------- loadDriverStyle --------------------
-async function loadDriverStyle(){
-    try{
-        const res = await fetch('/static/df_driver_style.json?ts='+Date.now());
-        const data = await res.json();
-        document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
-        document.getElementById('accel_val').textContent = data.accel_bias.toFixed(2);
-        document.getElementById('brake_slider').value = data.brake_bias;
-        document.getElementById('accel_slider').value = data.accel_bias;
-        document.getElementById('brake_slider').style.background = getSliderColor(data.brake_bias,0.8,2.0);
-        document.getElementById('accel_slider').style.background = getSliderColor(data.accel_bias,0.7,1.2);
-    }catch(e){ console.error(e); }
-}
-function getSliderColor(value,min,max){
-    const ratio = (value-min)/(max-min);
-    const r = Math.round(255*(1-ratio)), g = Math.round(255*ratio);
-    return `linear-gradient(to right,rgb(${r},${g},0) 0%, rgb(${r},${g},0) 100%)`;
-}
-
-// -------------------- updateMinTRGlobalDfUI --------------------
-function updateMinTRGlobalDfUI(minTR, globalDf, isAuto=false){
-    minTR = Math.min(Math.max(minTR,0.6),2.7);
-    globalDf = Math.min(Math.max(globalDf,1.0),2.5);
-
-    const minTRText = document.getElementById("minTRText");
-    const globalDfText = document.getElementById("globalDfText");
-
-    if(isAuto){
-        minTRSelect.style.display="none"; globalDfSelect.style.display="none";
-        minTRText.style.display="inline"; globalDfText.style.display="inline";
-        minTRText.textContent = minTR.toFixed(1); globalDfText.textContent = globalDf.toFixed(2);
-    }else{
-        minTRSelect.style.display="inline"; globalDfSelect.style.display="inline";
-        minTRText.style.display="none"; globalDfText.style.display="none";
-        minTRSelect.value = minTR.toFixed(1); globalDfSelect.value = globalDf.toFixed(1);
-    }
-}
-
-// -------------------- 교통 버튼 선택 --------------------
-async function selectTraffic(button){
-    document.querySelectorAll('#trafficButtons button').forEach(b=>b.classList.remove('selected'));
-    button.classList.add('selected');
-    const type = button.getAttribute('data-type');
-    if(type === "city_auto" || type === "highway_auto"){
-        isRoadTypeActive = false;  // 자동화 모드이면 auto_info 숨김
-    }
-    const profile = trafficProfiles[type];
-    if(profile){
-        document.querySelector(`input[name="accelProfile"][value="${profile.accel}"]`).checked=true;
-        document.querySelector(`input[name="distanceProfile"][value="${profile.distance}"]`).checked=true;
-        updateMinTRGlobalDfUI(profile.minTR, profile.globalDfMod, false);
-        stopAutoMode();
-        sendUpdate();
-    }else startAutoMode(type);
-}
-
-// -------------------- 자동 모드 --------------------
-function showAutoInfo(accel,distance,minTR,globalDf, congestion){
-    const div=document.getElementById("auto_info");
-    div.style.display="block";
-    document.getElementById("auto_accel").textContent=accel;
-    document.getElementById("auto_distance").textContent=distance;
-    document.getElementById("auto_minTR").textContent=parseFloat(minTR).toFixed(1);
-    document.getElementById("auto_globalDf").textContent=parseFloat(globalDf).toFixed(2);
-    //document.getElementById("auto_finalTR").textContent = (parseFloat(minTR) * parseFloat(globalDf)).toFixed(2);
-    document.getElementById("auto_congestion").textContent = congestion || "-"; // 새 항목
-}
-//function hideAutoInfo(){ document.getElementById("auto_info").style.display="none"; }
-function hideAutoInfo(){
-    // 1. 자동화 정보 숨기기
-    //const div = document.getElementById("auto_info");
-    //if(!div) return;
-
-    isRoadTypeActive = true;   // 전역 변수 div 숨김 처리
-
-    // 2. 내부 텍스트 초기화
-    ['auto_accel','auto_distance','auto_minTR','auto_globalDf','auto_finalTR','auto_congestion'].forEach(id=>{
-        const el = document.getElementById(id);
-        if(el) el.textContent = "-";
+function createButtons(containerId, options, currentValue, key) {
+    const container = document.getElementById(containerId);
+    container.innerHTML = "";
+    options.forEach(opt => {
+        const btn = document.createElement("button");
+        btn.innerText = opt;
+        if (opt === currentValue) btn.classList.add("selected");
+        btn.onclick = async () => {
+            await fetch("/update", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({[key]: opt})
+            });
+            Array.from(container.children).forEach(b => b.classList.remove("selected"));
+            btn.classList.add("selected");
+        };
+        container.appendChild(btn);
     });
+}
 
-
-    // 3. 자동 모드 interval이 살아 있으면 종료
-    if(autoInterval){ clearInterval(autoInterval); autoInterval = null; }
-    if(trafficInterval){ clearInterval(trafficInterval); trafficInterval = null; }
-
-    // 반복적으로 강제 숨김 처리
-    //div.style.display = "none";
-
-    // 4. 최소 안전거리 & 안전거리 배율 select 박스 강제 표시
-    const minTRSelect = document.getElementById("minTRSelect");
-    const globalDfSelect = document.getElementById("globalDfSelect");
-    const minTRText = document.getElementById("minTRText");
-    const globalDfText = document.getElementById("globalDfText");
-
-    if(minTRSelect) {
-        minTRSelect.style.display = "inline";
-        // 기본값 방어
-        minTRSelect.value = minTRSelect.value || "1.2";
-    }
-    if(globalDfSelect) {
-        globalDfSelect.style.display = "inline";
-        globalDfSelect.value = globalDfSelect.value || "1.0";
-    }
-    if(minTRText) minTRText.style.display = "none";
-    if(globalDfText) globalDfText.style.display = "none";
-
-    // 5. 방어용 setTimeout 반복
-    [50, 200, 400].forEach(delay=>{
-        setTimeout(()=>{
-            if(minTRSelect) minTRSelect.style.display="inline";
-            if(globalDfSelect) globalDfSelect.style.display="inline";
-            if(minTRText) minTRText.style.display="none";
-            if(globalDfText) globalDfText.style.display="none";
-        }, delay);
+function createSelect(selectId, options, currentValue, key) {
+    const sel = document.getElementById(selectId);
+    sel.innerHTML = "";
+    options.forEach(opt => {
+        const el = document.createElement("option");
+        el.value = opt; el.innerText = opt;
+        if (opt === currentValue) el.selected = true;
+        sel.appendChild(el);
     });
-
-    // 6. select 값 강제 초기화 (방어)
-    if(minTRSelect) minTRSelect.value = parseFloat(minTRSelect.value||1.2).toFixed(1);
-    if(globalDfSelect) globalDfSelect.value = parseFloat(globalDfSelect.value||1.0).toFixed(2);
-}
-
-function calculateDriverAggressiveness(brake,accel){ return Math.max(0.5,Math.min(1.5, 1.0+(accel-brake))); }
-async function getDriverStyle(){ try{ const res = await fetch('/static/df_driver_style.json?ts='+Date.now()); const data=await res.json(); return { brake_bias:parseFloat(data.brake_bias), accel_bias:parseFloat(data.accel_bias) }; }catch(e){ return { brake_bias:0.5, accel_bias:0.5 }; } }
-
-/*function hideAutoInfoAndRestoreUI() {
-    // 1. 자동화 정보 숨기기
-    const div = document.getElementById("auto_info");
-    if(div){
-        div.style.display = "none";
-    }
-
-    // 2. 내부 텍스트 초기화
-    ['auto_accel','auto_distance','auto_minTR','auto_globalDf','auto_finalTR','auto_congestion'].forEach(id=>{
-        const el = document.getElementById(id);
-        if(el) el.textContent = "-";
-    });
-
-    // 3. 자동 모드 interval 종료
-    if(autoInterval){ clearInterval(autoInterval); autoInterval = null; }
-    if(gpsInterval){ clearInterval(gpsInterval); gpsInterval = null; }
-    if(trafficInterval){ clearInterval(trafficInterval); trafficInterval = null; }
-
-    // 4. 최소 안전거리 & 안전거리 배율 select 박스 강제 표시
-    const minTRSelect = document.getElementById("minTRSelect");
-    const globalDfSelect = document.getElementById("globalDfSelect");
-    const minTRText = document.getElementById("minTRText");
-    const globalDfText = document.getElementById("globalDfText");
-
-    if(minTRSelect) {
-        minTRSelect.style.display = "inline";
-        minTRSelect.value = minTRSelect.value || "1.2";
-    }
-    if(globalDfSelect) {
-        globalDfSelect.style.display = "inline";
-        globalDfSelect.value = globalDfSelect.value || "1.0";
-    }
-    if(minTRText) minTRText.style.display = "none";
-    if(globalDfText) globalDfText.style.display = "none";
-
-    // 5. 방어용 setTimeout 반복
-    [50, 200, 400].forEach(delay=>{
-        setTimeout(()=>{
-            if(minTRSelect) minTRSelect.style.display="inline";
-            if(globalDfSelect) globalDfSelect.style.display="inline";
-            if(minTRText) minTRText.style.display="none";
-            if(globalDfText) globalDfText.style.display="none";
-        }, delay);
-    });
-
-    // 6. select 값 강제 초기화
-    if(minTRSelect) minTRSelect.value = parseFloat(minTRSelect.value||1.2).toFixed(1);
-    if(globalDfSelect) globalDfSelect.value = parseFloat(globalDfSelect.value||1.0).toFixed(2);
-}*/
-
-function startAutoMode(type){
-    if(autoInterval) clearInterval(autoInterval);
-    //hideAutoInfo(); // 여기에 autoInterval 종료 포함
-
-    autoInterval = setInterval(async ()=>{
-        try{
-            if(isRoadTypeActive) return; // 자동화 모드 종료 시 더 이상 처리 안 함
-
-            // ------------------ fetch 방어 ------------------
-            let lead = { speed:0, distance:30, tr:1.2 };
-            let vehicle = { speed:0 };
-            let road = { isHighway:false };
-            let currentRoad = { speed:null, congestion:null };
-
-            try{ lead = await fetch('/lead_status').then(r=>r.json()); } catch(e){ console.warn("lead_status fetch 실패", e); }
-            try{ vehicle = await fetch('/vehicle_status').then(r=>r.json()); } catch(e){ console.warn("vehicle_status fetch 실패", e); }
-            try{ road = await fetch('/road_status').then(r=>r.json()); } catch(e){ console.warn("road_status fetch 실패", e); }
-            try{ currentRoad = await fetch('/current_road_status').then(r=>r.json()); } catch(e){ console.warn("current_road_status fetch 실패", e); }
-
-            const speed = vehicle.speed || 0;
-            const leadSpeed = lead.speed || 0;
-            const leadDistance = lead.distance || 30;
-            const tr = lead.tr || 1.2;
-            const roadType = road?.isHighway || false;
-            currentRoadType = roadType;
-
-            // ------------------ 운전자 성향 ------------------
-            //const driver = await getDriverStyle().catch(()=>({ brake_bias:1.0, accel_bias:1.0 }));
-            //const driverAggFull = calculateDriverAggressiveness(driver.brake_bias, driver.accel_bias);
-            //const driverAgg = 1.0 + (driverAggFull - 1.0)/2;
-
-            let accelScore = 1.0;
-            let distanceScore = 1.0;
-
-            // ------------------ 기본 가산점 ------------------
-            const speedDiff = leadSpeed - speed;
-            if(speedDiff < -10) accelScore += 0.5;
-            if(speedDiff > 10) accelScore -= 0.5;
-
-            if(leadDistance < 20) distanceScore += 0.5;
-            else if(leadDistance > 50) distanceScore -= 0.3;
-
-            if(tr < 1.0) distanceScore += 0.5;
-            else if(tr > 1.5) distanceScore -= 0.3;
-
-            // 운전자 성향 반영
-            //accelScore *= driverAgg;
-            //distanceScore *= driverAgg;
-
-            // 도로 타입 반영
-            accelScore += roadType ? 0.2 : -0.2;
-            distanceScore += roadType ? 0.3 : -0.2;
-
-            // ------------------ 교통 혼잡도 반영 ------------------
-            if(currentRoad){
-                const speedFactor = Math.max(0, Math.min(1, (currentRoad.speed || 0) / 60));
-                let congestionFactor = 0;
-                switch(currentRoad.congestion){
-                    case "서행": congestionFactor=0.2; break;
-                    case "지체": congestionFactor=0.4; break;
-                    case "정체": congestionFactor=0.6; break;
-                    default: congestionFactor=0;
-                }
-                distanceScore += congestionFactor * speedFactor;
-                accelScore -= 0.1 * (1 - speedFactor);
-            }
-
-             // ------------------ 프로파일 결정 ------------------
-            const minTRMap = { "SHORT": 0.96, "MEDIUM": 1.2, "LONG": 1.8 };
-            const globalDfMap = { "ECO": 1.0, "NORMAL": 1.5, "SPORT": 2.0 };
-
-            let accel = "NORMAL";
-            if(accelScore > 1.5) accel = "SPORT";
-            else if(accelScore < 0.8) accel = "ECO";
-
-            let distance = "MEDIUM";
-            if(distanceScore > 1.5) distance = "LONG";
-            else if(distanceScore < 0.8) distance = "SHORT";
-
-            const minTR = minTRMap[distance];
-            const globalDf = globalDfMap[accel];
-
-            // ------------------ DOM 업데이트 ------------------
-            document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
-            document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
-            updateMinTRGlobalDfUI(Number(minTR), Number(globalDf), true);
-            sendUpdate(true, { accel: accel, distance: distance, minTR: Number(minTR), globalDf: Number(globalDf) });
-
-            let congestionText = currentRoad.congestion && currentRoad.speed !== null ?
-                `속도: ${currentRoad.speed} km/h, 상태: ${currentRoad.congestion}` :
-                "도로/교통 상태 정보를 불러올 수 없습니다.";
-
-            showAutoInfo(accel, distance, minTR, globalDf, congestionText);
-
-            // ------------------ GPS / 교통 갱신 ------------------
-            startGPSAutoUpdate();
-            startTrafficAutoUpdate();
-
-        } catch(e) {
-            console.error("자동모드 처리 중 예외:", e);
-
-            const minTR = 1.2, globalDf = 1.5, accel="NORMAL", distance="MEDIUM";
-            document.querySelector(`input[name="accelProfile"][value="${accel}"]`).checked = true;
-            document.querySelector(`input[name="distanceProfile"][value="${distance}"]`).checked = true;
-            updateMinTRGlobalDfUI(minTR, globalDf, true);
-            showAutoInfo(accel, distance, minTR, globalDf, "도로/교통 상태 정보를 불러올 수 없습니다.");
-            startGPSAutoUpdate();
-            startTrafficAutoUpdate();
-        }
-    },1000);
-}
-
-let gpsInterval = null;
-
-// -------------------- GPS 1초 갱신 --------------------
-function startGPSAutoUpdate() {
-    if(gpsInterval) clearInterval(gpsInterval);
-    gpsInterval = setInterval(async () => {
-        try {
-            const res = await fetch("/gps_status");
-            const data = await res.json();
-            // 소수점 4자리로 표시
-            document.getElementById("gps-data").textContent =
-                `"lat": ${data.lat.toFixed(4)}, "lon": ${data.lon.toFixed(4)}, "speed": ${data.speed.toFixed(2)}`;
-        } catch (e) {
-            console.error(e);
-            document.getElementById("gps-data").textContent =
-                "GPS 데이터를 불러올 수 없습니다.";
-        }
-    }, 1000); // 1초 주기
-}
-
-/*function stopAutoMode(){
-
-    if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
-    hideAutoInfo();
-    if(gpsInterval){ clearInterval(gpsInterval); gpsInterval=null; }
-    if(trafficInterval){ clearInterval(trafficInterval); trafficInterval=null; }
-
-    //document.getElementById("traffic-status-box").textContent = "로딩 중...";
-    document.getElementById("gps-data").textContent = "로딩 중...";
-}*/
-
-function stopAutoMode(){
-    // 1. 자동 모드 interval 종료
-    if(autoInterval){ clearInterval(autoInterval); autoInterval=null; }
-    //if(gpsInterval){ clearInterval(gpsInterval); gpsInterval=null; }
-    if(trafficInterval){ clearInterval(trafficInterval); trafficInterval=null; }
-
-    // 2. 자동화 정보 숨기기
-    hideAutoInfo();
-
-    // 3. 수동 모드 UI 복원
-    const minTRSelect = document.getElementById("minTRSelect");
-    const globalDfSelect = document.getElementById("globalDfSelect");
-    const minTRText = document.getElementById("minTRText");
-    const globalDfText = document.getElementById("globalDfText");
-
-    minTRSelect.style.display = "inline";
-    globalDfSelect.style.display = "inline";
-    minTRText.style.display = "none";
-    globalDfText.style.display = "none";
-
-    // 4. 현재 선택된 값으로 select 박스 초기화
-    const currentMinTR = parseFloat(minTRSelect.value) || 1.2;
-    const currentGlobalDf = parseFloat(globalDfSelect.value) || 1.1;
-    minTRSelect.value = currentMinTR.toFixed(1);
-    globalDfSelect.value = currentGlobalDf.toFixed(1);
-
-    // 5. GPS 상태 초기화
-    //document.getElementById("gps-data").textContent = "로딩 중...";
-}
-
-// -------------------- 도로 타입 로드 --------------------
-async function loadRoadType(){
-    try{
-        const res = await fetch("/road_status");
-        const data = await res.json();
-        const isHighway = data?.isHighway||false;
-        document.getElementById("road_type").textContent = isHighway?"고속도로":"일반도로/국도";
-        currentRoadType = isHighway;
-        document.querySelectorAll('#trafficButtons button').forEach(btn=>{
-            const type=btn.getAttribute('data-type');
-            btn.disabled=isHighway?!type.startsWith("highway"):!type.startsWith("city");
+    sel.onchange = async () => {
+        await fetch("/update", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({[key]: sel.value})
         });
-    }catch(e){ console.error(e); document.getElementById("road_type").textContent="-"; }
-    setTimeout(loadRoadType,2000);
-}
-
-let trafficInterval = null;
-
-// -------------------- 교통 상태 갱신 --------------------
-async function updateTrafficStatus(){
-    try{
-        const res = await fetch("/current_road_status");
-        const data = await res.json();
-        //const box = document.getElementById("traffic-status-box");
-        //if(data.congestion && data.speed !== null){
-        //    box.textContent = `속도: ${data.speed} km/h, 상태: ${data.congestion}`;
-        //} else {
-        //    box.textContent = "도로/교통 상태 정보를 불러올 수 없습니다.";
-        //}
-    } catch(e){
-        console.error(e);
-        //document.getElementById("traffic-status-box").textContent = "도로/교통 상태 로드 실패";
-    }
-}
-
-// -------------------- GPS 1초 갱신 --------------------
-function startGPSAutoUpdate() {
-    if(gpsInterval) clearInterval(gpsInterval);
-    gpsInterval = setInterval(async () => {
-        try {
-            const res = await fetch("/gps_status");
-            const data = await res.json();
-            document.getElementById("gps-data").textContent =
-                `"lat": ${data.lat.toFixed(4)}, "lon": ${data.lon.toFixed(4)}, "speed": ${data.speed.toFixed(2)}`;
-        } catch (e) {
-            console.error(e);
-            document.getElementById("gps-data").textContent = "GPS 데이터를 불러올 수 없습니다.";
-        }
-    }, 1000);
-}
-
-// -------------------- 교통 상태 자동 갱신 --------------------
-function startTrafficAutoUpdate() {
-    if(trafficInterval) clearInterval(trafficInterval);
-    trafficInterval = setInterval(updateTrafficStatus, 2000);
-    updateTrafficStatus();
+    };
 }
 </script>
 </body>
