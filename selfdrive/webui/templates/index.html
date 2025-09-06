@@ -397,7 +397,7 @@ function startAutoMode(type){
 
     autoInterval = setInterval(async ()=>{
         try{
-            //if(!autoInterval) return; // 중요! hideAutoInfo 호출로 종료됐으면 더 이상 진행하지 않음
+            //if(!isRoadTypeActive) return; // 중요! hideAutoInfo 호출로 종료됐으면 더 이상 진행하지 않음
             // ------------------ fetch 방어 ------------------
             let lead = { speed:0, distance:30, tr:1.2 };
             let vehicle = { speed:0 };
