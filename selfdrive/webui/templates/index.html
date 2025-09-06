@@ -89,7 +89,7 @@ p { color:#ccc; font-size:16px; }
             <p>앞차 간격: <span id="auto_distance">-</span></p>
             <p>최소 안전거리: <span id="auto_minTR">-</span></p>
             <p>안전거리 배율: <span id="auto_globalDf">-</span></p>
-            <p>최종 TR: <span id="auto_finalTR">-</span></p>
+            <!-- <p>최종 TR: <span id="auto_finalTR">-</span></p> -->
             <p>실시간 교통: <span id="auto_congestion">-</span></p> <!-- 추가 -->
         </div>
     </div>
@@ -282,7 +282,7 @@ function showAutoInfo(accel,distance,minTR,globalDf, congestion){
     document.getElementById("auto_distance").textContent=distance;
     document.getElementById("auto_minTR").textContent=parseFloat(minTR).toFixed(1);
     document.getElementById("auto_globalDf").textContent=parseFloat(globalDf).toFixed(2);
-    document.getElementById("auto_finalTR").textContent = (parseFloat(minTR) * parseFloat(globalDf)).toFixed(2);
+    //document.getElementById("auto_finalTR").textContent = (parseFloat(minTR) * parseFloat(globalDf)).toFixed(2);
     document.getElementById("auto_congestion").textContent = congestion || "-"; // 새 항목
 }
 //function hideAutoInfo(){ document.getElementById("auto_info").style.display="none"; }
