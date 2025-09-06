@@ -53,8 +53,8 @@ p { margin:5px 0; }
 
     <!-- 교통 상태 버튼 -->
     <div class="card">
-        <h2>도로/교통 상태</h2>
-        <div class="radio-group" id="trafficButtons">
+        <h2>운전 TYPE</h2>
+        <div class="radio-group" id="driveTypeButtons">
             <button data-type="city_slow" onclick="selectTraffic(this)">막히는 시내</button>
             <button data-type="city_fast" onclick="selectTraffic(this)">안 막히는 시내</button>
             <button data-type="city_auto" onclick="selectTraffic(this)">시내 자동화</button>
@@ -125,7 +125,7 @@ function startAutoMode(type){
 
 // -------------------- 교통 버튼 --------------------
 function selectTraffic(button){
-    document.querySelectorAll('#trafficButtons button').forEach(b => b.classList.remove('selected'));
+    document.querySelectorAll('#driveTypeButtons button').forEach(b => b.classList.remove('selected'));
     button.classList.add('selected');
     const type = button.getAttribute('data-type');
     if(type === "city_auto" || type === "highway_auto") isRoadTypeActive = false;
@@ -154,7 +154,7 @@ async function loadRoadType(){
         const data = await res.json();
         const isHighway = data?.isHighway || false;
         document.getElementById("road_type").textContent = isHighway ? "고속도로" : "일반도로/국도";
-        document.querySelectorAll('#trafficButtons button').forEach(btn=>{
+        document.querySelectorAll('#driveTypeButtons button').forEach(btn=>{
             const type = btn.getAttribute('data-type');
             btn.disabled = isHighway ? !type.startsWith("highway") : !type.startsWith("city");
         });
