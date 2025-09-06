@@ -51,6 +51,7 @@ def update():
         try:
             minTR = float(data["minTR"])
             minTR = max(MIN_TR_MIN, min(MIN_TR_MAX, minTR))
+            print("minTR :", f"{minTR:.2f}")
             params.put("minTR", f"{minTR:.2f}")  # 문자열로 저장
             print("minTR updated:", f"{minTR:.2f}")
         except (ValueError, TypeError):
