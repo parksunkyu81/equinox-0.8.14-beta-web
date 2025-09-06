@@ -261,7 +261,9 @@ async function selectTraffic(button){
     document.querySelectorAll('#trafficButtons button').forEach(b=>b.classList.remove('selected'));
     button.classList.add('selected');
     const type = button.getAttribute('data-type');
-
+    if(type === "city_auto" || type === "highway_auto"){
+        isRoadTypeActive = true;  // 자동화 모드이면 auto_info 숨김
+    }
     const profile = trafficProfiles[type];
     if(profile){
         document.querySelector(`input[name="accelProfile"][value="${profile.accel}"]`).checked=true;
