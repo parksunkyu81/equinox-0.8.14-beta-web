@@ -24,13 +24,18 @@ def index():
 
 @app.route("/get_params")
 def get_params():
-    data = {
-        "AccelControl": params.get("AccelControl") or "NORMAL",
-        "DynamicTRGap": params.get("DynamicTRGap") or "MEDIUM",
-        "minTR": params.get("minTR") or "1.0",
-        "globalDfMod": params.get("globalDfMod") or "1.2"
-    }
-    return jsonify(data)
+    try:
+        data = {
+            "AccelControl": params.get("AccelControl") or "NORMAL",
+            "DynamicTRGap": params.get("DynamicTRGap") or "MEDIUM",
+            "minTR": params.get("minTR") or "1.0",
+            "globalDfMod": params.get("globalDfMod") or "1.0"
+        }
+        return jsonify(data)
+    except Exception as e:
+        print("Error in /get_params:", e)
+        return jsonify({"error": str(e)}), 500
+
 
 @app.route("/update", methods=["POST"])
 def update():
