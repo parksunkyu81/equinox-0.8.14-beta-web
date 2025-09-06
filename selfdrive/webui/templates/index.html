@@ -135,6 +135,8 @@ let isRoadTypeActive = false; // true이면 auto_info 숨김
 
 // -------------------- 도로 타입 UI 방어 함수 --------------------
 async function monitorRoadTypeUI() {
+
+    console.log("monitorRoadTypeUI:====== ", isRoadTypeActive);
     const div = document.getElementById("auto_info");
 
     setInterval(()=>{
