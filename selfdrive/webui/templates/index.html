@@ -43,13 +43,18 @@ select { width:100%; padding:10px; font-size:16px; border-radius:6px; border:1px
 </div>
 
 <div class="section-box">
-    <h2>Min TR (0.6 ~ 2.7) :  <select id="minTR_select"></select></h2>
+    <h2 style="display:flex; align-items:center; justify-content:space-between; font-size:18px;">
+        Min TR (0.6 ~ 2.7) :
+        <select id="minTR_select" style="margin-left:10px; font-size:16px; padding:4px 6px;"></select>
+    </h2>
 </div>
 
 <div class="section-box">
-    <h2>TR SAFETY SCALE (1.0 ~ 2.5) : <select id="globalDF_select"></select></h2>
+    <h2 style="display:flex; align-items:center; justify-content:space-between; font-size:18px;">
+        TR SAFETY SCALE (1.0 ~ 2.5) :
+        <select id="globalDF_select" style="margin-left:10px; font-size:16px; padding:4px 6px;"></select>
+    </h2>
 </div>
-
 <script>
 // 옵션 정의
 const DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"];
