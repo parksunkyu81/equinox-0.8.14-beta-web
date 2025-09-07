@@ -26,8 +26,13 @@ select { width:100%; padding:10px; font-size:16px; border-radius:6px; border:1px
 <body onload="onLoad()">
 
 <div class="section-box">
+    <h2>현재 프로파일</h2>
+    <p id="current_profile" style="font-size:18px; color:#ffeb3b; line-height:0.7; margin:0; padding:0;">-</p>
+</div>
+
+<div class="section-box">
     <h2>프로파일 선택</h2>
-    <div id=current_profile"profile_buttons"></div>
+    <div id="profile_buttons"></div>
 </div>
 
 <div class="section-box">
@@ -169,6 +174,7 @@ function applyProfile(name) {
     createButtons("accel_buttons", ACCEL_OPTIONS, profile.accelProfile);
     createSelect("minTR_select", MIN_TR_OPTIONS, profile.minTR);
     createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod);
+    document.getElementById("current_profile").textContent = PROFILE_NAMES[name];
 
     saveCurrentState(name);
 }
@@ -188,6 +194,7 @@ function detectCustomAndSave() {
     });
     const profileKey = matchedKey || "custom";
     if(profileKey !== "custom") createProfileButtons(profileKey);
+    document.getElementById("current_profile").textContent = PROFILE_NAMES[profileKey];
     saveCurrentState(profileKey);
 }
 
@@ -209,6 +216,7 @@ function applyCustomProfile() {
         createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
         createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
 
+        document.getElementById("current_profile").textContent = PROFILE_NAMES["custom"];
         saveCurrentState("custom");
     })
     .catch(err => console.error("커스텀 로드 에러:", err));
