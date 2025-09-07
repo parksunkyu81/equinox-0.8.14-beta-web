@@ -66,20 +66,9 @@ const PROFILE_NAMES = {
     highway_heavy: "막히는 고속도로",
     highway_free: "안 막히는 고속도로",
     auto_city: "자동 시내",
-    auto_highway: "자동 고속도로"
+    auto_highway: "자동 고속도로",
+    custom: "커스텀"
 };
-
-function createProfileButtons(selectedProfile) {
-    const container = document.getElementById("profile_buttons");
-    container.innerHTML = "";
-    Object.keys(PROFILES).forEach(key => {
-        const btn = document.createElement("button");
-        btn.textContent = PROFILE_NAMES[key];
-        if (key === selectedProfile) btn.classList.add("selected");
-        btn.onclick = () => applyProfile(key);
-        container.appendChild(btn);
-    });
-}
 
 // 현재 상태 가져오기
 function getCurrentState() {
@@ -91,36 +80,75 @@ function getCurrentState() {
     };
 }
 
-// 프로파일 자동 복원
-function checkProfileMatch(state) {
-    for (let key of Object.keys(PROFILES)) {
-        const p = PROFILES[key];
-        if (p.distanceProfile === state.distanceProfile &&
-            p.accelProfile === state.accelProfile &&
-            p.minTR === state.minTR &&
-            p.globalDfMod === state.globalDfMod) {
-            return key;
-        }
-    }
-    return "custom";
-}
-
 // 서버 저장
-function saveState(profileName, state) {
-    if(profileName !== "custom") {
-        fetch("/update_json", {
-            method: "POST",
-            headers: {"Content-Type":"application/json"},
-            body: JSON.stringify({currentProfile: profileName, ...state})
-        });
-    }
+function saveCurrentState(profileName) {
+    const state = getCurrentState();
+    fetch("/update_json", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({currentProfile: profileName, ...state})
+    }).catch(err => console.error("JSON save error:", err));
     fetch("/update_params", {
-        method:"POST",
+        method: "POST",
         headers: {"Content-Type":"application/json"},
         body: JSON.stringify(state)
+    }).catch(err => console.error("params.put save error:", err));
+}
+
+// 프로파일 버튼 생성
+function createProfileButtons(selectedProfile) {
+    const container = document.getElementById("profile_buttons");
+    container.innerHTML = "";
+    Object.keys(PROFILES).forEach(key => {
+        const btn = document.createElement("button");
+        btn.textContent = PROFILE_NAMES[key];
+        if (key === selectedProfile) btn.classList.add("selected");
+        btn.onclick = () => applyProfile(key);
+        container.appendChild(btn);
+    });
+    const customBtn = document.createElement("button");
+    customBtn.textContent = PROFILE_NAMES["custom"];
+    if (selectedProfile === "custom") customBtn.classList.add("selected");
+    customBtn.onclick = () => {
+        document.getElementById("current_profile").textContent = PROFILE_NAMES["custom"];
+        createProfileButtons("custom");
+        saveCurrentState("custom");
+    };
+    container.appendChild(customBtn);
+}
+
+// 버튼 생성 (Distance/Accel)
+function createButtons(containerId, options, selectedValue, keyName) {
+    const container = document.getElementById(containerId);
+    container.innerHTML = "";
+    options.forEach(opt => {
+        const btn = document.createElement("button");
+        btn.textContent = opt;
+        if(opt === selectedValue) btn.classList.add("selected");
+        btn.onclick = () => {
+            Array.from(container.children).forEach(b=>b.classList.remove("selected"));
+            btn.classList.add("selected");
+            detectCustom();
+        };
+        container.appendChild(btn);
     });
 }
 
+// Select 생성 (MinTR/GlobalDF)
+function createSelect(containerId, options, selectedValue, keyName) {
+    const select = document.getElementById(containerId);
+    select.innerHTML = "";
+    options.forEach(opt => {
+        const option = document.createElement("option");
+        option.value = opt;
+        option.textContent = opt;
+        if(opt === selectedValue) option.selected = true;
+        select.appendChild(option);
+    });
+    select.onchange = detectCustom;
+}
+
+// 프로파일 적용
 function applyProfile(name) {
     const profile = PROFILES[name];
     if (!profile) return;
@@ -132,57 +160,34 @@ function applyProfile(name) {
     createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod, "globalDfMod");
     document.getElementById("current_profile").textContent = PROFILE_NAMES[name];
 
-    saveState(name, profile);
+    saveCurrentState(name);
 }
 
-// Distance/Accel 버튼 생성
-function createButtons(containerId, options, selectedValue, keyName) {
-    const container = document.getElementById(containerId);
-    container.innerHTML = "";
-    options.forEach(opt => {
-        const btn = document.createElement("button");
-        btn.textContent = opt;
-        if(opt === selectedValue) btn.classList.add("selected");
-        btn.onclick = () => {
-            Array.from(container.children).forEach(b=>b.classList.remove("selected"));
-            btn.classList.add("selected");
-
-            const state = getCurrentState();
-            state[keyName] = opt;
-
-            const matchedProfile = checkProfileMatch(state);
-            document.getElementById("current_profile").textContent = matchedProfile === "custom" ? "커스텀" : PROFILE_NAMES[matchedProfile];
-            createProfileButtons(matchedProfile);
-
-            saveState(matchedProfile, state);
-        };
-        container.appendChild(btn);
+// 현재 값과 프로파일 비교 → 일치하면 해당 버튼, 아니면 커스텀
+function detectCustom() {
+    const state = getCurrentState();
+    let matchedKey = null;
+    Object.keys(PROFILES).forEach(key => {
+        const p = PROFILES[key];
+        if(p.distanceProfile === state.distanceProfile &&
+           p.accelProfile === state.accelProfile &&
+           p.minTR === state.minTR &&
+           p.globalDfMod === state.globalDfMod) {
+            matchedKey = key;
+        }
     });
+    if(matchedKey) {
+        createProfileButtons(matchedKey);
+        document.getElementById("current_profile").textContent = PROFILE_NAMES[matchedKey];
+        saveCurrentState(matchedKey);
+    } else {
+        createProfileButtons("custom");
+        document.getElementById("current_profile").textContent = PROFILE_NAMES["custom"];
+        saveCurrentState("custom");
+    }
 }
 
-// Select 박스 생성
-function createSelect(containerId, options, selectedValue, keyName) {
-    const select = document.getElementById(containerId);
-    select.innerHTML = "";
-    options.forEach(opt => {
-        const option = document.createElement("option");
-        option.value = opt;
-        option.textContent = opt;
-        if(opt === selectedValue) option.selected = true;
-        select.appendChild(option);
-    });
-    select.onchange = () => {
-        const state = getCurrentState();
-        state[keyName] = select.value;
-
-        const matchedProfile = checkProfileMatch(state);
-        document.getElementById("current_profile").textContent = matchedProfile === "custom" ? "커스텀" : PROFILE_NAMES[matchedProfile];
-        createProfileButtons(matchedProfile);
-
-        saveState(matchedProfile, state);
-    };
-}
-
+// 페이지 로드
 function onLoad() {
     fetch("/get_params")
     .then(r=>r.json())
@@ -196,17 +201,16 @@ function onLoad() {
         });
         const profile = PROFILES[profileKey] || data;
 
-        createProfileButtons(profileKey);
+        createProfileButtons(profileKey || "custom");
         createButtons("dist_buttons", DIST_OPTIONS, profile.distanceProfile, "distanceProfile");
         createButtons("accel_buttons", ACCEL_OPTIONS, profile.accelProfile, "accelProfile");
         createSelect("minTR_select", MIN_TR_OPTIONS, profile.minTR, "minTR");
         createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod, "globalDfMod");
 
-        document.getElementById("current_profile").textContent = profileKey ? (PROFILE_NAMES[profileKey] || "커스텀") : "-";
+        document.getElementById("current_profile").textContent = profileKey ? (PROFILE_NAMES[profileKey] || "커스텀") : "커스텀";
     })
     .catch(err => console.error("Load error:", err));
 }
 </script>
-
 </body>
 </html>
