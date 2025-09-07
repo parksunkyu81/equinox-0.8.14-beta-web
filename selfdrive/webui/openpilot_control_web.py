@@ -94,6 +94,8 @@ def update_json():
             str_key = str(key)
             str_val = str(value)
             # currentProfile은 params.put 안 함
+            print(f"str_key : " , str_key)
+            print(f"str_val : ", str_val)
             if str_key != "currentProfile":
                 params.put(str_key, str_val)
             data[str_key] = str_val
