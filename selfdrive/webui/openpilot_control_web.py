@@ -21,7 +21,7 @@ def sm_updater():
             sm.update(100)
             alive = sm.alive.get('dynamicFollowData', False)
             updated = sm.updated.get('dynamicFollowData', False)
-            #print(f"[DEBUG] alive={alive}, updated={updated}")
+            print(f"[DEBUG] alive={alive}, updated={updated}")
 
             if alive and updated:
                 data = sm['dynamicFollowData']
