@@ -19,9 +19,7 @@ button {
     background:#555;
     color:#fff;
     cursor:pointer;
-    transition:
-    background 0.2s,
-    transform 0.1s;
+    transition: background 0.2s, transform 0.1s;
 }
 button:hover { background:#666; transform: scale(1.02);}
 button.selected { background:#ffeb3b; color:#000; font-weight:bold; border-color:#aaa;}
@@ -32,16 +30,16 @@ select { width:100%; padding:10px; font-size:19.2px; border-radius:6px; border:1
     button { padding:10px; font-size:14px; }
     select { padding:8px; font-size:14px; }
 }
-
-
-
 </style>
 </head>
 <body onload="onLoad()">
 
 <div class="section-box">
     <h2>현재 프로파일</h2>
-    <p id="current_profile" style="font-size:18px; color:#ffeb3b; line-height:0.7; margin:0; padding:0;">-</p>
+    <p id="current_profile" style="font-size:18px; color:#ffeb3b; line-height:1.2; margin:0; padding:0;">-</p>
+    <div id="profile_details" style="font-size:16px; color:#fff; margin-top:8px; line-height:1.4;">
+        <!-- 세부 내용 표시 -->
+    </div>
 </div>
 
 <div class="section-box">
@@ -72,6 +70,7 @@ select { width:100%; padding:10px; font-size:19.2px; border-radius:6px; border:1
         <select id="globalDF_select" style="font-size:16px; padding:4px 6px;"></select>
     </div>
 </div>
+
 <script>
 // 옵션 정의
 const DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"];
@@ -107,6 +106,18 @@ function getCurrentState() {
         minTR: String(document.getElementById("minTR_select").value),
         globalDfMod: String(document.getElementById("globalDF_select").value)
     };
+}
+
+// 세부정보 표시
+function updateProfileDetails(profileName, state) {
+    const detailsDiv = document.getElementById("profile_details");
+    detailsDiv.innerHTML = `
+        <strong>프로파일:</strong> ${PROFILE_NAMES[profileName] || "커스텀"}<br>
+        <strong>Distance Profile:</strong> ${state.distanceProfile}<br>
+        <strong>Accel Profile:</strong> ${state.accelProfile}<br>
+        <strong>Min TR:</strong> ${state.minTR}<br>
+        <strong>TR Safety Scale:</strong> ${state.globalDfMod}
+    `;
 }
 
 // 서버 저장
@@ -190,6 +201,7 @@ function applyProfile(name) {
     createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod);
     document.getElementById("current_profile").textContent = PROFILE_NAMES[name];
 
+    updateProfileDetails(name, getCurrentState());
     saveCurrentState(name);
 }
 
@@ -209,6 +221,7 @@ function detectCustomAndSave() {
     const profileKey = matchedKey || "custom";
     if(profileKey !== "custom") createProfileButtons(profileKey);
     document.getElementById("current_profile").textContent = PROFILE_NAMES[profileKey];
+    updateProfileDetails(profileKey, state);
     saveCurrentState(profileKey);
 }
 
@@ -231,6 +244,7 @@ function applyCustomProfile() {
         createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
 
         document.getElementById("current_profile").textContent = PROFILE_NAMES["custom"];
+        updateProfileDetails("custom", state);
         saveCurrentState("custom");
     })
     .catch(err => console.error("커스텀 로드 에러:", err));
