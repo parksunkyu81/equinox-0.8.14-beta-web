@@ -88,26 +88,39 @@ def update_json():
 
     data = load_params()
 
+    # 매핑 테이블: JSON key → Params key
+    param_key_map = {
+        "accelProfile": "AccelControl",
+        "distanceProfile": "DynamicTRGap",
+        "minTR": "minTR",
+        "globalDfMod": "globalDfMod",
+    }
 
     for key, value in new_data.items():
         try:
-            # key 강제 str 변환
             str_key = str(key)
             str_val = str(value)
-            # currentProfile은 params.put 안 함
-            print(f"str_key : " , str_key)
-            print(f"str_val : ", str_val)
-            if str_key != "currentProfile":
-                params.put(str_key, str_val)
-            if str_key == "accelProfile":
-                params.put("AccelControl", str_val)
-            if str_key == "distanceProfile":
-                params.put("DynamicTRGap", str_val)
+            print(f"str_key : {str_key}")
+            print(f"str_val : {str_val}")
+
+            # currentProfile은 params.put 안 함 (파일에는 저장)
+            if str_key == "currentProfile":
+                data[str_key] = str_val
+                continue
+
+            # JSON 저장
             data[str_key] = str_val
+
+            # params 저장 (매핑된 키만)
+            if str_key in param_key_map:
+                params.put(param_key_map[str_key], str_val)
+
         except Exception as e:
             print(f"Error updating {key} in params: {e}")
+
     save_params(data)
     return jsonify({"status": "ok"})
+
 
 
 if __name__ == "__main__":
