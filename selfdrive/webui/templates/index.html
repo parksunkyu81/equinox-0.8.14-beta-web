@@ -126,11 +126,11 @@ function getCurrentState() {
 function updateProfileDetails(profileName, state) {
     const detailsDiv = document.getElementById("profile_details");
     detailsDiv.innerHTML = `
-        <strong>프로파일:</strong> ${PROFILE_NAMES[profileName] || "커스텀"}<br>
-        <strong>Distance Profile:</strong> ${state.distanceProfile}<br>
-        <strong>Accel Profile:</strong> ${state.accelProfile}<br>
-        <strong>Min TR:</strong> ${state.minTR}<br>
-        <strong>TR Safety Scale:</strong> ${state.globalDfMod}
+        <strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName] || "커스텀"}<br>
+        <strong style="color:orange;">Distance Profile:</strong> ${state.distanceProfile}<br>
+        <strong style="color:orange;">Accel Profile:</strong> ${state.accelProfile}<br>
+        <strong style="color:orange;">Min TR:</strong> ${state.minTR}<br>
+        <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}
     `;
 }
 
