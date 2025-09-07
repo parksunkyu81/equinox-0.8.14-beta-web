@@ -285,19 +285,34 @@ function onLoad() {
 }
 
 // TR 값 실시간 갱신
-function fetchData() {
+function fetchTr() {
     fetch("/get_tr")
     .then(r => r.json())
     .then(data => {
         document.getElementById("tr_value").textContent = parseFloat(data.mpcTR).toFixed(2);
-        document.getElementById("eb_value").textContent = data.engineBrake;
     })
     .catch(err => console.error("TR fetch error:", err));
 }
 
+// DATA 값 실시간 갱신
+function loadDynamic() {
+  fetch("/get_dynamic_data")
+    .then(r => r.json())
+    .then(data => {
+
+      // 실시간 값 표시
+      document.getElementById("tr_value").textContent = parseFloat(data.mpcTR).toFixed(2);
+      document.getElementById("eb_value").textContent = data.engineBrake;
+      //document.getElementById("accelBias_val").textContent = parseFloat(data.accelBias).toFixed(2);
+      //document.getElementById("brakeBias_val").textContent = parseFloat(data.brakeBias).toFixed(2)
+
+    })
+    .catch(err => console.error("loadDynamic error:", err));
+}
 
 // 500ms마다 TR 값 갱신
-setInterval(fetchData, 500);
+setInterval(fetchTr, 500);
+setInterval(fetchEB, 500);
 </script>
 </body>
 </html>

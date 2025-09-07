@@ -12,7 +12,7 @@ PARAM_FILE = "/data/params.json"
 
 # ------------------ SubMaster 캐시 ------------------
 sm = messaging.SubMaster(['dynamicFollowData'])
-tr_cache = {"mpcTR": 0.0}
+tr_cache = {}   # 전체 dynamicFollowData 캐시
 sm_lock = threading.Lock()
 
 def sm_updater():
@@ -21,31 +21,25 @@ def sm_updater():
             sm.update(100)
             alive = sm.alive.get('dynamicFollowData', False)
             updated = sm.updated.get('dynamicFollowData', False)
-            print(f"[DEBUG] alive={alive}, updated={updated}")
 
             if alive and updated:
                 data = sm['dynamicFollowData']
-                print(f"[DEBUG] dynamicFollowData full content: {data}")
 
-                if hasattr(data, 'mpcTR'):
-                    try:
-                        val = float(data.mpcTR)
-                        with sm_lock:
-                            tr_cache["mpcTR"] = val
-                        print(f"[DEBUG] mpcTR updated: {val}")
-                    except Exception as e:
-                        print(f"[TR ERROR] mpcTR conversion failed: {e}")
-                        with sm_lock:
-                            tr_cache["mpcTR"] = 0.0
-                else:
-                    print("[TR ERROR] mpcTR field does not exist in dynamicFollowData")
-                    with sm_lock:
-                        tr_cache["mpcTR"] = 0.0
+                # 필요한 4개 값만 변환
+                new_data = {
+                    "mpcTR": float(getattr(data, 'mpcTR', 0.0)),
+                    "engineBrake": bool(getattr(data, 'engineBrake', False)),
+                    "brakeBias": float(getattr(data, 'brakeBias', 0.0)),
+                    "accelBias": float(getattr(data, 'accelBias', 0.0)),
+                }
+
+                with sm_lock:
+                    tr_cache.update(new_data)
+
+                print(f"[DEBUG] dynamicFollowData cache updated: {new_data}")
 
         except Exception as e:
             print(f"[TR ERROR] Exception in sm_updater: {e}")
-            with sm_lock:
-                tr_cache["mpcTR"] = 0.0
 
         time.sleep(0.05)
 
@@ -129,6 +123,12 @@ def update_json():
 def get_tr():
     with sm_lock:
         print(f"[DEBUG] /get_tr -> mpcTR = {tr_cache['mpcTR']}")
+        return jsonify(tr_cache)
+
+# ------------------ Flask 엔드포인트 ------------------
+@app.route("/get_dynamic_data", methods=["GET"])
+def get_dynamic_data():
+    with sm_lock:
         return jsonify(tr_cache)
 
 # ------------------ 서버 실행 ------------------
