@@ -18,16 +18,36 @@ sm_lock = threading.Lock()
 def sm_updater():
     while True:
         try:
-            sm.update(100)  # 100ms 대기하면서 최신 메시지 받기
-            if sm.alive['dynamicFollowData'] and sm.updated['dynamicFollowData']:
-                val = float(sm['dynamicFollowData'].mpcTR)
-                with sm_lock:
-                    tr_cache["mpcTR"] = val
+            sm.update(100)
+            alive = sm.alive.get('dynamicFollowData', False)
+            updated = sm.updated.get('dynamicFollowData', False)
+            print(f"[DEBUG] alive={alive}, updated={updated}")
+
+            if alive and updated:
+                data = sm['dynamicFollowData']
+                print(f"[DEBUG] dynamicFollowData full content: {data}")
+
+                if hasattr(data, 'mpcTR'):
+                    try:
+                        val = float(data.mpcTR)
+                        with sm_lock:
+                            tr_cache["mpcTR"] = val
+                        print(f"[DEBUG] mpcTR updated: {val}")
+                    except Exception as e:
+                        print(f"[TR ERROR] mpcTR conversion failed: {e}")
+                        with sm_lock:
+                            tr_cache["mpcTR"] = 0.0
+                else:
+                    print("[TR ERROR] mpcTR field does not exist in dynamicFollowData")
+                    with sm_lock:
+                        tr_cache["mpcTR"] = 0.0
+
         except Exception as e:
-            print(f"[TR ERROR] {e}")
+            print(f"[TR ERROR] Exception in sm_updater: {e}")
             with sm_lock:
                 tr_cache["mpcTR"] = 0.0
-        time.sleep(0.05)  # 20Hz 업데이트
+
+        time.sleep(0.05)
 
 sm_thread = threading.Thread(target=sm_updater, daemon=True)
 sm_thread.start()
