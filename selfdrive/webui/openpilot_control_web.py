@@ -54,26 +54,27 @@ def update_params():
     for key in ["accelProfile", "distanceProfile", "minTR", "globalDfMod"]:
         if key in new_data:
             val = new_data[key]
-            if key == "accelProfile":
-                data["AccelControl"] = str(val)
-                params.put("AccelControl", str(val))
-            elif key == "distanceProfile":
-                data["DynamicTRGap"] = str(val)
-                params.put("DynamicTRGap", str(val))
-            elif key == "minTR":
-                try:
+            try:
+                if key == "accelProfile":
+                    data["AccelControl"] = str(val)
+                    params.put("AccelControl", str(val))
+
+                elif key == "distanceProfile":
+                    data["DynamicTRGap"] = str(val)
+                    params.put("DynamicTRGap", str(val))
+
+                elif key == "minTR":
                     minTR = float(val)
                     data["minTR"] = f"{minTR:.2f}"
                     params.put("minTR", f"{minTR:.2f}")
-                except:
-                    pass
-            elif key == "globalDfMod":
-                try:
+
+                elif key == "globalDfMod":
                     gdf = float(val)
                     data["globalDfMod"] = f"{gdf:.2f}"
                     params.put("globalDfMod", f"{gdf:.2f}")
-                except:
-                    pass
+
+            except Exception as e:
+                print(f"Error updating {key}: {e}")
 
     save_params(data)
     return jsonify({"status": "ok"})
