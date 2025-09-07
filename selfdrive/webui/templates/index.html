@@ -252,8 +252,8 @@ function onLoad() {
 
         // params.json 값 그대로 state에 저장
         const state = {
-            distanceProfile: data.distanceProfile || DIST_OPTIONS[0],
-            accelProfile: data.accelProfile || ACCEL_OPTIONS[0],
+            distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
+            accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
             minTR: data.minTR || MIN_TR_OPTIONS[0],
             globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0],
             currentProfile: data.currentProfile || "custom"
