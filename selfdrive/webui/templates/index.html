@@ -18,6 +18,16 @@ select { width:100%; padding:10px; font-size:16px; border-radius:6px; border:1px
     button { padding:10px; font-size:14px; }
     select { padding:8px; font-size:14px; }
 }
+
+/* 기존 style 안에 추가 */
+.profile-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr; /* 버튼 2개씩 한 줄 */
+  gap: 8px; /* 버튼 사이 여백 */
+}
+.profile-grid button {
+  width: 100%;
+}
 </style>
 </head>
 <body onload="onLoad()">
