@@ -284,12 +284,12 @@ function onLoad() {
     .then(data => {
         console.log("params.json 데이터 로드:", data);
 
-        // params.json 값 그대로 state에 저장
+        // params.json 값 그대로 state에 저장 (숫자 변환 적용)
         const state = {
             distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
             accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
-            minTR: data.minTR || MIN_TR_OPTIONS[0],
-            globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0],
+            minTR: parseFloat(data.minTR) || parseFloat(MIN_TR_OPTIONS[0]),
+            globalDfMod: parseFloat(data.globalDfMod) || parseFloat(GLOBAL_DF_OPTIONS[0]),
             currentProfile: data.currentProfile || "custom"
         };
         console.log("state 초기화:", state);
@@ -301,14 +301,14 @@ function onLoad() {
             profileKey = "custom";
             console.log("커스텀 프로파일 로드");
         } else {
-            // 기본 프로파일인지 확인
+            // 기본 프로파일인지 확인 (숫자 비교 적용)
             let matchedKey = null;
             Object.keys(PROFILES).forEach(key => {
                 const p = PROFILES[key];
                 if(p.distanceProfile === state.distanceProfile &&
                    p.accelProfile === state.accelProfile &&
-                   p.minTR === state.minTR &&
-                   p.globalDfMod === state.globalDfMod) {
+                   parseFloat(p.minTR) === state.minTR &&
+                   parseFloat(p.globalDfMod) === state.globalDfMod) {
                     matchedKey = key;
                 }
             });
@@ -331,6 +331,19 @@ function onLoad() {
         console.log("페이지 초기화 완료");
     })
     .catch(err => console.error("Load error:", err));
+}
+
+// createSelect 함수 수정 (숫자 비교 적용)
+function createSelect(id, options, selectedValue) {
+    const select = document.getElementById(id);
+    select.innerHTML = "";
+    options.forEach(opt => {
+        const option = document.createElement("option");
+        option.value = opt;
+        option.textContent = opt;
+        if(Number(opt) === Number(selectedValue)) option.selected = true;
+        select.appendChild(option);
+    });
 }
 
 </script>
