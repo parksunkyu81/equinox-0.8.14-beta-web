@@ -88,6 +88,7 @@ def update_json():
 
     data = load_params()
 
+
     for key, value in new_data.items():
         try:
             # key 강제 str 변환
@@ -98,10 +99,13 @@ def update_json():
             print(f"str_val : ", str_val)
             if str_key != "currentProfile":
                 params.put(str_key, str_val)
+            if str_key == "accelProfile":
+                params.put("AccelControl", str_val)
+            if str_key == "distanceProfile":
+                params.put("DynamicTRGap", str_val)
             data[str_key] = str_val
         except Exception as e:
             print(f"Error updating {key} in params: {e}")
-
     save_params(data)
     return jsonify({"status": "ok"})
 
