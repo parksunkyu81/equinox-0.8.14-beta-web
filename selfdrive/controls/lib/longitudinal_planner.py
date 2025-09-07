@@ -18,6 +18,17 @@ from common.params import Params
 LON_MPC_STEP = 0.2
 AWARENESS_DECEL = -0.2
 
+"""
+음수 값은 감속(브레이크·엔진브레이크).
+
+ECO: -4.0 ~ -3.0 → 상대적으로 완만한 감속.
+
+NORMAL: -4.2 ~ -3.2 → ECO보다 약간 강함.
+
+SPORT: -4.5 ~ -3.5 → 가장 강한 감속 → 급제동 가능.
+
+TRAFFIC: -4.0 ~ -3.2 → ECO랑 비슷하지만 중간대에서 더 강함(막히는 도로 대응).
+"""
 # =========================================================
 # 모드별 가속 상한 테이블 (ECO / NORMAL / SPORT / TRAFFIC)
 MODE_TABLES = {
