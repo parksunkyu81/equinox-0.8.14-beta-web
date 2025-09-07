@@ -119,12 +119,6 @@ def update_json():
     save_params(data)
     return jsonify({"status":"ok"})
 
-@app.route("/get_tr", methods=["GET"])
-def get_tr():
-    with sm_lock:
-        print(f"[DEBUG] /get_tr -> mpcTR = {tr_cache['mpcTR']}")
-        return jsonify(tr_cache)
-
 # ------------------ Flask 엔드포인트 ------------------
 @app.route("/get_dynamic_data", methods=["GET"])
 def get_dynamic_data():
