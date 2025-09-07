@@ -242,6 +242,43 @@ function detectCustomAndSave() {
     .catch(err => console.error("Load error:", err));
 }*/
 
+customBtn.onclick = () => {
+    applyCustomProfile();
+};
+
+// 커스텀 버튼 클릭 시 처리
+function applyCustomProfile() {
+    fetch("/get_params")
+    .then(r => r.json())
+    .then(data => {
+        console.log("커스텀 값 로드:", data);
+
+        const state = {
+            distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
+            accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
+            minTR: data.minTR || MIN_TR_OPTIONS[0],
+            globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0],
+            currentProfile: "custom"
+        };
+
+        // 프로파일 버튼 생성
+        createProfileButtons("custom");
+
+        // state 값 기준으로 버튼/셀렉트 선택
+        createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
+        createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
+        createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
+        createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
+
+        // 현재 프로파일 표시
+        document.getElementById("current_profile").textContent = PROFILE_NAMES["custom"];
+
+        // 현재 상태 저장
+        saveCurrentState("custom");
+    })
+    .catch(err => console.error("커스텀 로드 에러:", err));
+}
+
 function onLoad() {
     console.log("페이지 로드 시작");
 
