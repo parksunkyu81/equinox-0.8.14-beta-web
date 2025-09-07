@@ -50,6 +50,13 @@ select { width:100%; padding:10px; font-size:19.2px; border-radius:6px; border:1
 </div>
 
 <div class="section-box">
+    <h2>MPC TR: </h2>
+    <div id="tr_box" style="margin-top:10px; padding:8px; background:#222; border-radius:6px; color:#4caf50; font-size:18px;">
+        <span id="tr_value">-</span>
+    </div>
+</div>
+
+<div class="section-box">
     <h2>프로파일 선택</h2>
     <div id="profile_buttons"></div>
 </div>
@@ -275,6 +282,19 @@ function onLoad() {
     })
     .catch(err => console.error("Load error:", err));
 }
+
+// TR 값 실시간 갱신
+function fetchTR() {
+    fetch("/get_tr")
+    .then(r => r.json())
+    .then(data => {
+        document.getElementById("tr_value").textContent = parseFloat(data.mpcTR).toFixed(2);
+    })
+    .catch(err => console.error("TR fetch error:", err));
+}
+
+// 500ms마다 TR 값 갱신
+setInterval(fetchTR, 500);
 </script>
 </body>
 </html>
