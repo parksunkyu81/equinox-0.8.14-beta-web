@@ -42,6 +42,16 @@ DEFAULT_TR_SAFETY_SCALE = float(Params().get("globalDfMod", encoding="utf8"))  #
 # 속도-TR 매핑 테이블
 # ==========================
 
+"""
+저속(0~40 km/h) → 콤마페달 적극 개입
+
+브레이크 → 항상 운전자 우선
+
+속도 증가 시 → TR(트랙션 레인지) 넓혀 엔진브레이크 적극 활용
+
+전체 속도 → 엔진브레이크 개입 가능
+"""
+
 X_VEL = [0,
          10/3.6, 20/3.6, 30/3.6, 40/3.6, 50/3.6, 60/3.6,
          70/3.6, 80/3.6,
@@ -49,34 +59,16 @@ X_VEL = [0,
          110/3.6, 120/3.6, 130/3.6]
 
 Y_DIST_TABLE = {
-        "medium": [
-            1.0,   # 0 km/h 정지
-            1.1, 1.1, 1.15,      # ~30 km/h → 살짝 넉넉히
-            1.4, 1.5, 1.6,       # 40~60 km/h → 여유 확장
-            1.9, 2.1,            # 70~80 km/h
-            2.6, 2.9,            # 90~100 km/h → 엔진브레이크 여유 확보
-            3.1, 3.2, 3.2        # 110 km/h 이상 → 안전거리 최우선
-        ],
-
-        "long": [
-            1.2,                 # 0 km/h
-            1.25, 1.3, 1.35,     # ~30 km/h
-            1.5, 1.6, 1.7,       # 40~60 km/h
-            2.0, 2.3,            # 70~80 km/h
-            2.8, 3.2,            # 90~100 km/h
-            3.5, 3.7, 3.8        # 110 km/h 이상 → 가장 넓은 간격
-        ],
-
-        "short": [
-            1.0,                 # 0 km/h
-            1.05, 1.1, 1.15,     # ~30 km/h
-            1.3, 1.4, 1.5,       # 40~60 km/h
-            1.7, 1.9,            # 70~80 km/h
-            2.4, 2.7,            # 90~100 km/h
-            3.0, 3.2, 3.3        # 110 km/h 이상
-        ]
+    "medium": [
+        1.0, 1.1, 1.1, 1.15, 1.4, 1.5, 1.6, 1.9, 2.1, 2.6, 2.9, 3.1, 3.2, 3.2
+    ],
+    "long": [
+        1.2, 1.25, 1.3, 1.35, 1.5, 1.6, 1.7, 2.0, 2.3, 2.8, 3.2, 3.5, 3.7, 3.8
+    ],
+    "short": [
+        1.0, 1.05, 1.1, 1.15, 1.3, 1.4, 1.5, 1.7, 1.9, 2.4, 2.7, 3.0, 3.2, 3.3
+    ]
 }
-
 """
 | 장점                  | 설명                                              |
 | ------------------- | ----------------------------------------------- |
@@ -174,37 +166,6 @@ class DynamicFollow:
 
         self._setup_collector()
         self._setup_changing_variables()
-
-    # ---------------------------
-    # 파일 시스템 준비 및 성향 저장/로드
-    # ---------------------------
-    """def _ensure_style_dir(self):
-        try:
-            d = os.path.dirname(STYLE_FILE)
-            if d and not os.path.exists(d):
-                os.makedirs(d, exist_ok=True)
-        except Exception as e:
-            print(f"[DriverStyle] ensure dir failed: {e}")
-
-    def _save_driver_style(self):
-        try:
-            with open(STYLE_FILE, "w") as f:
-                json.dump(self.driver_style, f)
-        except Exception as e:
-            print(f"[DriverStyle] Save failed: {e}")
-
-    def _load_driver_style(self):
-        if os.path.exists(STYLE_FILE):
-            try:
-                with open(STYLE_FILE, "r") as f:
-                    data = json.load(f)
-                    # 방어적 로드
-                    bb = float(data.get("brake_bias", 1.0))
-                    ab = float(data.get("accel_bias", 1.0))
-                    self.driver_style["brake_bias"] = clip(bb, 0.8, 2.0)
-                    self.driver_style["accel_bias"] = clip(ab, 0.7, 1.2)
-            except Exception as e:
-                print(f"[DriverStyle] Load failed: {e}")"""
 
     # ---------------------------
     # Collector 설정
@@ -526,6 +487,7 @@ class DynamicFollow:
 
         # ---- 리드 차량 신뢰성 보정 ----
         LEAD_MAX_DIST = 70.0  # 멀리 있는 차량 무시
+        SNG_BOOST_TIME = 1.5  # PSK, SNG 부스트 적용 시간
         lead_confident = bool(self.lead_data.status and x_lead < LEAD_MAX_DIST)
 
         # 내부 상태 초기화
@@ -576,7 +538,7 @@ class DynamicFollow:
         if sng and lead_moving:
             eb_active = False
             self._eb_hold_until = now
-            self._sng_boost_until = now + 0.8
+            self._sng_boost_until = now + SNG_BOOST_TIME   # 1.5초 부스트
 
         # 리덕션 팩터
         reduction_factor = 1.0
@@ -612,7 +574,7 @@ class DynamicFollow:
         self.sng_boost_accel = 0.0
         if now < getattr(self, "_sng_boost_until", 0.0):
             t_remain = self._sng_boost_until - now
-            t_total = 0.8
+            t_total = SNG_BOOST_TIME   # 부스트 적용 시간 - 1.5 sec
             t_elapsed = t_total - t_remain
             boost_factor = 0.5 * (1 - math.cos(math.pi * min(1.0, t_elapsed / t_total)))
             self.sng_boost_accel = boost_factor * 0.25
