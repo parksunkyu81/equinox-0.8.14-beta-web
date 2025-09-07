@@ -192,7 +192,7 @@ function detectCustomAndSave() {
 }
 
 // 페이지 로드
-function onLoad() {
+/*function onLoad() {
     console.log("페이지 로드 시작");
 
     fetch("/get_params")
@@ -238,6 +238,57 @@ function onLoad() {
 
         document.getElementById("current_profile").textContent = PROFILE_NAMES[profileKey];
         console.log("현재 프로파일 텍스트 설정 완료:", PROFILE_NAMES[profileKey]);
+    })
+    .catch(err => console.error("Load error:", err));
+}*/
+
+function onLoad() {
+    console.log("페이지 로드 시작");
+
+    fetch("/get_params")
+    .then(r => r.json())
+    .then(data => {
+        console.log("params.json 데이터 로드:", data);
+
+        // params.json 값 그대로 state에 저장
+        const state = {
+            distanceProfile: data.distanceProfile || DIST_OPTIONS[0],
+            accelProfile: data.accelProfile || ACCEL_OPTIONS[0],
+            minTR: data.minTR || MIN_TR_OPTIONS[0],
+            globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0],
+            currentProfile: data.currentProfile || "custom"
+        };
+        console.log("state 초기화:", state);
+
+        // PROFILES와 비교해서 기본 프로파일인지 확인
+        let matchedKey = null;
+        Object.keys(PROFILES).forEach(key => {
+            const p = PROFILES[key];
+            if(p.distanceProfile === state.distanceProfile &&
+               p.accelProfile === state.accelProfile &&
+               p.minTR === state.minTR &&
+               p.globalDfMod === state.globalDfMod) {
+                matchedKey = key;
+            }
+        });
+
+        // 실제로 로드할 프로파일 키 결정: 기본 프로파일이면 matchedKey, 아니면 custom
+        const profileKey = matchedKey || "custom";
+        console.log("로드할 프로파일:", profileKey);
+
+        // 프로파일 버튼 생성
+        createProfileButtons(profileKey);
+
+        // state 값 기준으로 버튼/셀렉트 선택
+        createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
+        createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
+        createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
+        createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
+
+        // 현재 프로파일 표시
+        document.getElementById("current_profile").textContent = PROFILE_NAMES[profileKey];
+
+        console.log("페이지 초기화 완료");
     })
     .catch(err => console.error("Load error:", err));
 }
