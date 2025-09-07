@@ -660,7 +660,7 @@ class DynamicFollow:
             self.min_TR = float(m) if m is not None else DEFAULT_TR
         except (ValueError, TypeError):
             self.min_TR = DEFAULT_TR
-        self.min_TR = clip(self.min_TR, 0.85, 1.5)
+        self.min_TR = clip(self.min_TR, 0.8, 1.5)
 
     # ---------------------------
     # 운전자 성향 업데이트 (브레이크 가중 강화)
