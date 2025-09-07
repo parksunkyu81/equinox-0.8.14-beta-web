@@ -202,10 +202,10 @@ function onLoad() {
 
         // params.json 값 그대로 state에 저장
         const state = {
-            distanceProfile: data.distanceProfile || DIST_OPTIONS[0],
-            accelProfile: data.accelProfile || ACCEL_OPTIONS[0],
-            minTR: data.minTR || MIN_TR_OPTIONS[0],
-            globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0]
+            distanceProfile: data.distanceProfile,
+            accelProfile: data.accelProfile,
+            minTR: data.minTR,
+            globalDfMod: data.globalDfMod
         };
         console.log("state 초기화:", state);
 
