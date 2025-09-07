@@ -108,6 +108,7 @@ function saveCurrentState(profileName) {
 function createProfileButtons(selectedProfile) {
     const container = document.getElementById("profile_buttons");
     container.innerHTML = "";
+
     Object.keys(PROFILES).forEach(key => {
         const btn = document.createElement("button");
         btn.textContent = PROFILE_NAMES[key];
@@ -115,14 +116,12 @@ function createProfileButtons(selectedProfile) {
         btn.onclick = () => applyProfile(key);
         container.appendChild(btn);
     });
+
+    // 커스텀 버튼
     const customBtn = document.createElement("button");
     customBtn.textContent = PROFILE_NAMES["custom"];
     if (selectedProfile === "custom") customBtn.classList.add("selected");
-    customBtn.onclick = () => {
-        document.getElementById("current_profile").textContent = PROFILE_NAMES["custom"];
-        createProfileButtons("custom");
-        saveCurrentState("custom");
-    };
+    customBtn.onclick = applyCustomProfile; // 재귀 제거
     container.appendChild(customBtn);
 }
 
@@ -157,7 +156,7 @@ function createSelect(containerId, options, selectedValue) {
     select.onchange = detectCustomAndSave;
 }
 
-// 프로파일 적용
+// 기본 프로파일 적용
 function applyProfile(name) {
     const profile = PROFILES[name];
     if (!profile) return;
@@ -172,7 +171,7 @@ function applyProfile(name) {
     saveCurrentState(name);
 }
 
-// 커스텀 감지 + 즉시 저장
+// 커스텀 감지 + 저장
 function detectCustomAndSave() {
     const state = getCurrentState();
     let matchedKey = null;
@@ -191,100 +190,35 @@ function detectCustomAndSave() {
     saveCurrentState(profileKey);
 }
 
-// 페이지 로드
-/*function onLoad() {
-    console.log("페이지 로드 시작");
-
-    fetch("/get_params")
-    .then(r => r.json())
-    .then(data => {
-        console.log("params.json 데이터 로드:", data);
-
-        // params.json 값 그대로 state에 저장
-        const state = {
-            distanceProfile: data.DynamicTRGap,
-            accelProfile: data.AccelControl,
-            minTR: data.minTR,
-            globalDfMod: data.globalDfMod
-        };
-        console.log("state 초기화:", state);
-
-        // PROFILES와 비교해서 기본 프로파일인지 확인
-        let matchedKey = null;
-        Object.keys(PROFILES).forEach(key => {
-            const p = PROFILES[key];
-            if(p.distanceProfile === state.distanceProfile &&
-               p.accelProfile === state.accelProfile &&
-               p.minTR === state.minTR &&
-               p.globalDfMod === state.globalDfMod) {
-                matchedKey = key;
-            }
-        });
-        console.log("matchedKey 확인:", matchedKey);
-
-        const profileKey = matchedKey || "custom";
-        console.log("선택된 프로파일 키:", profileKey);
-
-        // 프로파일 버튼 생성
-        createProfileButtons(profileKey);
-        console.log("프로파일 버튼 생성 완료");
-
-        // 커스텀이든 기본 프로파일이든 state 값으로 버튼/셀렉트 선택
-        createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
-        createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
-        createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
-        createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
-        console.log("버튼 및 Select 초기화 완료");
-
-        document.getElementById("current_profile").textContent = PROFILE_NAMES[profileKey];
-        console.log("현재 프로파일 텍스트 설정 완료:", PROFILE_NAMES[profileKey]);
-    })
-    .catch(err => console.error("Load error:", err));
-}*/
-
-// 커스텀 버튼 클릭 시 처리
+// 커스텀 프로파일 적용
 function applyCustomProfile() {
     fetch("/get_params")
     .then(r => r.json())
     .then(data => {
-        console.log("커스텀 값 로드:", data);
-
         const state = {
             distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
             accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
             minTR: data.minTR || MIN_TR_OPTIONS[0],
-            globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0],
-            currentProfile: "custom"
+            globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0]
         };
 
-        // 프로파일 버튼 생성
         createProfileButtons("custom");
-
-        // state 값 기준으로 버튼/셀렉트 선택
         createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
         createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
         createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
         createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
 
-        // 현재 프로파일 표시
         document.getElementById("current_profile").textContent = PROFILE_NAMES["custom"];
-
-        // 현재 상태 저장
         saveCurrentState("custom");
     })
     .catch(err => console.error("커스텀 로드 에러:", err));
 }
 
-
+// 페이지 로드
 function onLoad() {
-    console.log("페이지 로드 시작");
-
     fetch("/get_params")
     .then(r => r.json())
     .then(data => {
-        console.log("params.json 데이터 로드:", data);
-
-        // params.json 값 그대로 state에 저장
         const state = {
             distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
             accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
@@ -292,47 +226,15 @@ function onLoad() {
             globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0],
             currentProfile: data.currentProfile || "custom"
         };
-        console.log("state 초기화:", state);
-
-        let profileKey;
 
         if(state.currentProfile === "custom") {
-            // 커스텀이면 matchedKey 체크하지 않고 custom
-            profileKey = "custom";
-            console.log("커스텀 프로파일 로드");
+            applyCustomProfile();
         } else {
-            // 기본 프로파일인지 확인
-            let matchedKey = null;
-            Object.keys(PROFILES).forEach(key => {
-                const p = PROFILES[key];
-                if(p.distanceProfile === state.distanceProfile &&
-                   p.accelProfile === state.accelProfile &&
-                   p.minTR === state.minTR &&
-                   p.globalDfMod === state.globalDfMod) {
-                    matchedKey = key;
-                }
-            });
-            profileKey = matchedKey || state.currentProfile;
-            console.log("기본 프로파일 로드:", profileKey);
+            applyProfile(state.currentProfile);
         }
-
-        // 프로파일 버튼 생성
-        createProfileButtons(profileKey);
-
-        // state 값 기준으로 버튼/셀렉트 선택
-        createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
-        createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
-        createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
-        createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
-
-        // 현재 프로파일 표시
-        document.getElementById("current_profile").textContent = PROFILE_NAMES[profileKey];
-
-        console.log("페이지 초기화 완료");
     })
     .catch(err => console.error("Load error:", err));
 }
-
 </script>
 </body>
 </html>
