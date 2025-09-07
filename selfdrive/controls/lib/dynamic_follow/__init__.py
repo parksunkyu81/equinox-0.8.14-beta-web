@@ -521,7 +521,9 @@ class DynamicFollow:
         hold_s = base_hold_s + dynamic_hold
 
         eb_active = (now < self._eb_hold_until)
-        trigger = bool(lead_confident and (TR_current < TR_trigger))
+        #trigger = bool(lead_confident and (TR_current < TR_trigger))
+        # 추가 조건: EB 트리거시 앞차가 실제로 감속 또는 가까운 경우에만 (v_rel < 0.5 OR x_lead < 25)
+        trigger = bool(lead_confident and (TR_current < TR_trigger) and (v_rel <= 0.5 or x_lead < 25.0))
         if trigger:
             self._eb_hold_until = now + hold_s
             eb_active = True
@@ -567,7 +569,9 @@ class DynamicFollow:
         self.force_accel_zero = False
         if eb_active and lead_confident and not (sng and lead_moving):
             safe_dist = v_ego * TR_target_dyn
-            if x_lead < min(safe_dist, 50.0):
+            #if x_lead < min(safe_dist, 50.0):
+            # 추가: 앞차가 닫히거나(음의 상대속도) 매우 근접할 때만 완전 차단
+            if x_lead < min(safe_dist, 50.0) and (v_rel <= 0.0 or x_lead < 20.0):
                 self.force_accel_zero = True
 
         # 출발 부스트
