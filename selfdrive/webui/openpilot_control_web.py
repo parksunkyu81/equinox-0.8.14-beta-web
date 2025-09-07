@@ -66,15 +66,15 @@ def update_params():
                 elif key == "minTR":
                     minTR = float(val)
                     data["minTR"] = f"{minTR:.2f}"
-                    params.put("minTR", f"{minTR:.2f}")
+                    params.put("minTR", str(data["minTR"]))  # ← str 변환 보장
 
                 elif key == "globalDfMod":
                     gdf = float(val)
                     data["globalDfMod"] = f"{gdf:.2f}"
-                    params.put("globalDfMod", f"{gdf:.2f}")
+                    params.put("globalDfMod", str(data["globalDfMod"]))  # ← str 변환 보장
 
             except Exception as e:
-                print(f"Error updating ======= {key}: {e}")
+                print(f"Error updating {key}: {e}")
 
     save_params(data)
     return jsonify({"status": "ok"})
@@ -84,16 +84,24 @@ def update_params():
 def update_json():
     new_data = request.json
     if not new_data:
-        return jsonify({"error":"No JSON received"}), 400
+        return jsonify({"error": "No JSON received"}), 400
+
+    # 기존 파라미터 로드
+    data = load_params()
 
     for key, value in new_data.items():
         try:
-            params.put(key, str(value))
+            # 항상 문자열 변환 후 저장
+            str_val = str(value)
+            params.put(key, str_val)
+            data[key] = str_val
         except Exception as e:
-            print(f"Error updating {key} in params:", e)
+            print(f"Error updating {key} in params: {e}")
 
-    save_params(new_data)
+    # 업데이트 반영 후 저장
+    save_params(data)
     return jsonify({"status": "ok"})
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=8080)
