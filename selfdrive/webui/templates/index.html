@@ -130,7 +130,8 @@ function updateProfileDetails(profileName, state) {
         <strong style="color:orange;">Distance Profile:</strong> ${state.distanceProfile}<br>
         <strong style="color:orange;">Accel Profile:</strong> ${state.accelProfile}<br>
         <strong style="color:orange;">Min TR:</strong> ${state.minTR}<br>
-        <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}
+        <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}<br>
+        <strong style="color:orange;">EB:</strong> <span id="eb_value">-</span>
     `;
 }
 
@@ -284,17 +285,19 @@ function onLoad() {
 }
 
 // TR 값 실시간 갱신
-function fetchTR() {
+function fetchData() {
     fetch("/get_tr")
     .then(r => r.json())
     .then(data => {
         document.getElementById("tr_value").textContent = parseFloat(data.mpcTR).toFixed(2);
+        document.getElementById("eb_value").textContent = data.engineBrake;
     })
     .catch(err => console.error("TR fetch error:", err));
 }
 
+
 // 500ms마다 TR 값 갱신
-setInterval(fetchTR, 500);
+setInterval(fetchData, 500);
 </script>
 </body>
 </html>
