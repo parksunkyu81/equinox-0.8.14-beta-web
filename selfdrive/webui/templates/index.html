@@ -284,15 +284,6 @@ function onLoad() {
     .catch(err => console.error("Load error:", err));
 }
 
-// TR 값 실시간 갱신
-function fetchTr() {
-    fetch("/get_tr")
-    .then(r => r.json())
-    .then(data => {
-        document.getElementById("tr_value").textContent = parseFloat(data.mpcTR).toFixed(2);
-    })
-    .catch(err => console.error("TR fetch error:", err));
-}
 
 // DATA 값 실시간 갱신
 function loadDynamic() {
@@ -311,8 +302,7 @@ function loadDynamic() {
 }
 
 // 500ms마다 TR 값 갱신
-setInterval(fetchTr, 500);
-setInterval(fetchEB, 500);
+setInterval(loadDynamic, 500);
 </script>
 </body>
 </html>
