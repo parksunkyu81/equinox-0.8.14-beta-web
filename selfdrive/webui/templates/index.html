@@ -196,7 +196,7 @@ function onLoad() {
     fetch("/get_params")
     .then(r => r.json())
     .then(data => {
-        // 커스텀 포함 모든 항목을 params.json 값으로 초기화
+        // params.json 값 그대로 state에 저장
         const state = {
             distanceProfile: data.distanceProfile || DIST_OPTIONS[0],
             accelProfile: data.accelProfile || ACCEL_OPTIONS[0],
@@ -204,6 +204,7 @@ function onLoad() {
             globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0]
         };
 
+        // PROFILES와 비교해서 기본 프로파일인지 확인
         let matchedKey = null;
         Object.keys(PROFILES).forEach(key => {
             const p = PROFILES[key];
@@ -217,7 +218,10 @@ function onLoad() {
 
         const profileKey = matchedKey || "custom";
 
+        // 프로파일 버튼 생성
         createProfileButtons(profileKey);
+
+        // 커스텀이든 기본 프로파일이든 state 값으로 버튼/셀렉트 선택
         createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
         createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
         createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
