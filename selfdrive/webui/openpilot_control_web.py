@@ -74,7 +74,7 @@ def update_params():
                     params.put("globalDfMod", f"{gdf:.2f}")
 
             except Exception as e:
-                print(f"Error updating {key}: {e}")
+                print(f"Error updating ======= {key}: {e}")
 
     save_params(data)
     return jsonify({"status": "ok"})
