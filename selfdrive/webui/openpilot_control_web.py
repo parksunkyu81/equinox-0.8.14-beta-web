@@ -100,8 +100,8 @@ def update_json():
         try:
             str_key = str(key)
             str_val = str(value)
-            print(f"str_key : {str_key}")
-            print(f"str_val : {str_val}")
+            #print(f"str_key : {str_key}")
+            #print(f"str_val : {str_val}")
 
             # currentProfile은 params.put 안 함 (파일에는 저장)
             if str_key == "currentProfile":
