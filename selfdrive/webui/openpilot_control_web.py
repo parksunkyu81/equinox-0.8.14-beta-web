@@ -51,15 +51,15 @@ def update_params():
     data = load_params()
     new_data = request.json
 
-    for key in ["accelProfile", "distanceProfile", "minTR", "globalDfMod"]:
+    for key in ["AccelControl", "DynamicTRGap", "minTR", "globalDfMod"]:
         if key in new_data:
             val = new_data[key]
             try:
-                if key == "accelProfile":
+                if key == "AccelControl":
                     data["AccelControl"] = str(val)
                     params.put("AccelControl", str(val))
 
-                elif key == "distanceProfile":
+                elif key == "DynamicTRGap":
                     data["DynamicTRGap"] = str(val)
                     params.put("DynamicTRGap", str(val))
 
