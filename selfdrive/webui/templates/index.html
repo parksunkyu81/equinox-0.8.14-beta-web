@@ -5,8 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>OpenPilot Control Web</title>
 <style>
-body { font-family: Arial, sans-serif; background: #000; margin: 0; padding: 10px; color: #fff; }
+body {
+    font-family: Arial, sans-serif; background: #000; margin: 0; padding: 10px; color: #fff;
+    min-height: 100vh;   /* 화면 크기만큼 딱 채움 */
+    overflow-x: hidden;  /* 가로 스크롤 제거 */
+    overflow-y: auto;    /* 세로 스크롤은 필요할 때만 */
+}
 .section-box { background: #333; border: 2px solid #555; border-radius: 10px; padding: 15px; margin-bottom: 15px; box-shadow: 0 2px 6px rgba(0,0,0,0.6);}
+.section-box:last-of-type {
+  margin-bottom: 0;    /* 마지막 섹션 아래 여백 제거 */
+}
 .section-box h2 { margin-top:0; font-size:18px; margin-bottom:10px; color:#4caf50; }
 button {
     display:block;
