@@ -260,21 +260,27 @@ function onLoad() {
         };
         console.log("state 초기화:", state);
 
-        // PROFILES와 비교해서 기본 프로파일인지 확인
-        let matchedKey = null;
-        Object.keys(PROFILES).forEach(key => {
-            const p = PROFILES[key];
-            if(p.distanceProfile === state.distanceProfile &&
-               p.accelProfile === state.accelProfile &&
-               p.minTR === state.minTR &&
-               p.globalDfMod === state.globalDfMod) {
-                matchedKey = key;
-            }
-        });
+        let profileKey;
 
-        // 실제로 로드할 프로파일 키 결정: 기본 프로파일이면 matchedKey, 아니면 custom
-        const profileKey = matchedKey || "custom";
-        console.log("로드할 프로파일:", profileKey);
+        if(state.currentProfile === "custom") {
+            // 커스텀이면 matchedKey 체크하지 않고 custom
+            profileKey = "custom";
+            console.log("커스텀 프로파일 로드");
+        } else {
+            // 기본 프로파일인지 확인
+            let matchedKey = null;
+            Object.keys(PROFILES).forEach(key => {
+                const p = PROFILES[key];
+                if(p.distanceProfile === state.distanceProfile &&
+                   p.accelProfile === state.accelProfile &&
+                   p.minTR === state.minTR &&
+                   p.globalDfMod === state.globalDfMod) {
+                    matchedKey = key;
+                }
+            });
+            profileKey = matchedKey || state.currentProfile;
+            console.log("기본 프로파일 로드:", profileKey);
+        }
 
         // 프로파일 버튼 생성
         createProfileButtons(profileKey);
@@ -292,6 +298,7 @@ function onLoad() {
     })
     .catch(err => console.error("Load error:", err));
 }
+
 </script>
 </body>
 </html>
