@@ -6,32 +6,16 @@
 <title>OpenPilot Control Web</title>
 <style>
 body {
-    font-family: Arial, sans-serif;
-    background: #000;
-    margin: 0;
-    padding: 10px;
-    color: #fff;
-    min-height: 100vh;      /* 화면 높이 딱 채움 */
-    overflow-x: hidden;     /* 가로 스크롤 제거 */
-    overflow-y: auto;       /* 세로 스크롤은 필요할 때만 */
+    font-family: Arial, sans-serif; background: #000; margin: 0; padding: 10px; color: #fff;
+    min-height: 100vh;   /* 화면 크기만큼 딱 채움 */
+    overflow-x: hidden;  /* 가로 스크롤 제거 */
+    overflow-y: auto;    /* 세로 스크롤은 필요할 때만 */
 }
-.section-box {
-    background: #333;
-    border: 2px solid #555;
-    border-radius: 10px;
-    padding: 15px;
-    margin-bottom: 15px;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.6);
-}
-.section-box h2 {
-    margin-top:0;
-    font-size:18px;
-    margin-bottom:10px;
-    color:#4caf50;
-}
+.section-box { background: #333; border: 2px solid #555; border-radius: 10px; padding: 15px; margin-bottom: 15px; box-shadow: 0 2px 6px rgba(0,0,0,0.6);}
 .section-box:last-of-type {
-    margin-bottom: 0;   /* 마지막 박스는 밑에 여백 없음 */
+  margin-bottom: 0;    /* 마지막 섹션 아래 여백 제거 */
 }
+.section-box h2 { margin-top:0; font-size:18px; margin-bottom:10px; color:#4caf50; }
 button {
     display:block;
     width:100%;
@@ -47,16 +31,7 @@ button {
 }
 button:hover { background:#666; transform: scale(1.02);}
 button.selected { background:#ffeb3b; color:#000; font-weight:bold; border-color:#aaa;}
-select {
-    width:100%;
-    padding:10px;
-    font-size:19.2px;
-    border-radius:6px;
-    border:1px solid #888;
-    background:#444;
-    color:#fff;
-    margin-top:8px;
-}
+select { width:100%; padding:10px; font-size:19.2px; border-radius:6px; border:1px solid #888; background:#444; color:#fff; margin-top:8px;}
 @media (max-width: 480px) {
     .section-box { padding: 12px; margin-bottom: 12px; }
     .section-box h2 { font-size:16px; }
@@ -104,7 +79,202 @@ select {
 </div>
 
 <script>
-/* 기존 자바스크립트 그대로 유지 */
+// 옵션 정의
+const DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"];
+const ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"];
+const MIN_TR_OPTIONS = ["0.8","0.9","1.0","1.1","1.2","1.3","1.4","1.5"];
+const GLOBAL_DF_OPTIONS = ["1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0","2.1","2.2","2.3","2.4","2.5"];
+
+// 프로파일 정의
+const PROFILES = {
+    city_heavy: {distanceProfile: "SHORT", accelProfile: "TRAFFIC", minTR: "0.8", globalDfMod: "0.9"},
+    city_free: {distanceProfile: "MEDIUM", accelProfile: "NORMAL", minTR: "1.0", globalDfMod: "1.0"},
+    highway_heavy: {distanceProfile: "MEDIUM", accelProfile: "ECO", minTR: "1.5", globalDfMod: "1.2"},
+    highway_free: {distanceProfile: "LONG", accelProfile: "SPORT", minTR: "2.0", globalDfMod: "1.3"},
+    auto_city: {distanceProfile: "AUTO", accelProfile: "AUTO", minTR: "1.5", globalDfMod: "1.8"},
+    auto_highway: {distanceProfile: "AUTO", accelProfile: "AUTO", minTR: "1.2", globalDfMod: "1.5"}
+};
+
+const PROFILE_NAMES = {
+    city_heavy: "막히는 시내",
+    city_free: "안 막히는 시내",
+    highway_heavy: "막히는 고속도로",
+    highway_free: "안 막히는 고속도로",
+    auto_city: "자동 시내",
+    auto_highway: "자동 고속도로",
+    custom: "커스텀"
+};
+
+// 현재 상태 가져오기
+function getCurrentState() {
+    return {
+        distanceProfile: document.querySelector("#dist_buttons .selected")?.textContent || DIST_OPTIONS[0],
+        accelProfile: document.querySelector("#accel_buttons .selected")?.textContent || ACCEL_OPTIONS[0],
+        minTR: String(document.getElementById("minTR_select").value),
+        globalDfMod: String(document.getElementById("globalDF_select").value)
+    };
+}
+
+// 세부정보 표시
+function updateProfileDetails(profileName, state) {
+    const detailsDiv = document.getElementById("profile_details");
+    detailsDiv.innerHTML = `
+        <strong>프로파일:</strong> ${PROFILE_NAMES[profileName] || "커스텀"}<br>
+        <strong>Distance Profile:</strong> ${state.distanceProfile}<br>
+        <strong>Accel Profile:</strong> ${state.accelProfile}<br>
+        <strong>Min TR:</strong> ${state.minTR}<br>
+        <strong>TR Safety Scale:</strong> ${state.globalDfMod}
+    `;
+}
+
+// 서버 저장
+function saveCurrentState(profileName) {
+    const state = getCurrentState();
+    fetch("/update_json", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({currentProfile: profileName, ...state})
+    }).catch(err => console.error("JSON save error:", err));
+    fetch("/update_params", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify(state)
+    }).catch(err => console.error("params.put save error:", err));
+}
+
+// 프로파일 버튼 생성
+function createProfileButtons(selectedProfile) {
+    const container = document.getElementById("profile_buttons");
+    container.innerHTML = "";
+
+    Object.keys(PROFILES).forEach(key => {
+        const btn = document.createElement("button");
+        btn.textContent = PROFILE_NAMES[key];
+        if (key === selectedProfile) btn.classList.add("selected");
+        btn.onclick = () => applyProfile(key);
+        container.appendChild(btn);
+    });
+
+    // 커스텀 버튼
+    const customBtn = document.createElement("button");
+    customBtn.textContent = PROFILE_NAMES["custom"];
+    if (selectedProfile === "custom") customBtn.classList.add("selected");
+    customBtn.onclick = () => applyCustomProfile();
+    container.appendChild(customBtn);
+}
+
+// 버튼 생성
+function createButtons(containerId, options, selectedValue) {
+    const container = document.getElementById(containerId);
+    container.innerHTML = "";
+    const strSelected = String(selectedValue);
+    options.forEach(opt => {
+        const btn = document.createElement("button");
+        btn.textContent = opt;
+        if(opt === strSelected) btn.classList.add("selected");
+        btn.onclick = () => {
+            Array.from(container.children).forEach(b=>b.classList.remove("selected"));
+            btn.classList.add("selected");
+            detectCustomAndSave();
+        };
+        container.appendChild(btn);
+    });
+}
+
+// Select 생성
+function createSelect(containerId, options, selectedValue) {
+    const select = document.getElementById(containerId);
+    select.innerHTML = "";
+    const strSelected = String(selectedValue);
+    options.forEach(opt => {
+        const option = document.createElement("option");
+        option.value = opt;
+        option.textContent = opt;
+        if(opt === strSelected) option.selected = true;
+        select.appendChild(option);
+    });
+    select.onchange = detectCustomAndSave;
+}
+
+// 기본 프로파일 적용
+function applyProfile(name) {
+    const profile = PROFILES[name];
+    if (!profile) return;
+
+    createProfileButtons(name);
+    createButtons("dist_buttons", DIST_OPTIONS, profile.distanceProfile);
+    createButtons("accel_buttons", ACCEL_OPTIONS, profile.accelProfile);
+    createSelect("minTR_select", MIN_TR_OPTIONS, profile.minTR);
+    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod);
+
+    updateProfileDetails(name, getCurrentState());
+    saveCurrentState(name);
+}
+
+// 커스텀 감지 + 저장
+function detectCustomAndSave() {
+    const state = getCurrentState();
+    let matchedKey = null;
+    Object.keys(PROFILES).forEach(key => {
+        const p = PROFILES[key];
+        if(p.distanceProfile === state.distanceProfile &&
+           p.accelProfile === state.accelProfile &&
+           String(p.minTR) === state.minTR &&
+           String(p.globalDfMod) === state.globalDfMod) {
+            matchedKey = key;
+        }
+    });
+    const profileKey = matchedKey || "custom";
+    if(profileKey !== "custom") createProfileButtons(profileKey);
+    updateProfileDetails(profileKey, state);
+    saveCurrentState(profileKey);
+}
+
+// 커스텀 프로파일 적용
+function applyCustomProfile() {
+    fetch("/get_params")
+    .then(r => r.json())
+    .then(data => {
+        const state = {
+            distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
+            accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
+            minTR: String(data.minTR || MIN_TR_OPTIONS[0]),
+            globalDfMod: String(data.globalDfMod || GLOBAL_DF_OPTIONS[0])
+        };
+
+        createProfileButtons("custom");
+        createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
+        createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
+        createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
+        createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
+
+        updateProfileDetails("custom", state);
+        saveCurrentState("custom");
+    })
+    .catch(err => console.error("커스텀 로드 에러:", err));
+}
+
+// 페이지 로드
+function onLoad() {
+    fetch("/get_params")
+    .then(r => r.json())
+    .then(data => {
+        const state = {
+            distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
+            accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
+            minTR: String(data.minTR || MIN_TR_OPTIONS[0]),
+            globalDfMod: String(data.globalDfMod || GLOBAL_DF_OPTIONS[0]),
+            currentProfile: data.currentProfile || "custom"
+        };
+
+        if(state.currentProfile === "custom") {
+            applyCustomProfile();
+        } else {
+            applyProfile(state.currentProfile);
+        }
+    })
+    .catch(err => console.error("Load error:", err));
+}
 </script>
 </body>
 </html>
