@@ -108,16 +108,14 @@ def update_json():
                 data[str_key] = str_val
                 continue
 
-            if str_key == "distanceProfile":
-                data[str_key] = str_val
-                continue
+            elif str_key == "distanceProfile":
+                data["DynamicTRGap"] = str_val
 
-            if str_key == "accelProfile":
-                data[str_key] = str_val
-                continue
+            elif str_key == "accelProfile":
+                data["AccelControl"] = str_val
 
-            # JSON 저장
-            data[str_key] = str_val
+            else:    # JSON 저장
+                data[str_key] = str_val
 
             # params 저장 (매핑된 키만)
             if str_key in param_key_map:
