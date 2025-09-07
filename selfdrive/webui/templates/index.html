@@ -275,8 +275,6 @@ function applyCustomProfile() {
     .catch(err => console.error("커스텀 로드 에러:", err));
 }
 
-// 2. createProfileButtons 안에서 클릭 이벤트
-customBtn.onclick = applyCustomProfile;
 
 function onLoad() {
     console.log("페이지 로드 시작");
