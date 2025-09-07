@@ -176,7 +176,7 @@ function applyProfile(name) {
     saveCurrentState(name);
 }
 
-// 현재 값과 프로파일 비교 → 커스텀 감지
+// 커스텀 감지
 function detectCustom() {
     const state = getCurrentState();
     let matchedKey = null;
@@ -203,24 +203,24 @@ function detectCustom() {
 // 페이지 로드
 function onLoad() {
     fetch("/get_params")
-    .then(r=>r.json())
-    .then(data=>{
-        let profileKey = data.currentProfile || Object.keys(PROFILES).find(key => {
-            const p = PROFILES[key];
-            return p.distanceProfile === data.distanceProfile &&
-                   p.accelProfile === data.accelProfile &&
-                   p.minTR === data.minTR &&
-                   p.globalDfMod === data.globalDfMod;
-        });
-        const profile = PROFILES[profileKey] || data;
+    .then(r => r.json())
+    .then(data => {
+        let profileKey = data.currentProfile;
+        let profile;
+        if(profileKey && PROFILES.hasOwnProperty(profileKey)) {
+            profile = PROFILES[profileKey];
+        } else {
+            profileKey = "custom";
+            profile = data; // 커스텀 값 그대로 사용
+        }
 
-        createProfileButtons(profileKey || "custom");
+        createProfileButtons(profileKey);
         createButtons("dist_buttons", DIST_OPTIONS, profile.distanceProfile, "distanceProfile");
         createButtons("accel_buttons", ACCEL_OPTIONS, profile.accelProfile, "accelProfile");
         createSelect("minTR_select", MIN_TR_OPTIONS, profile.minTR, "minTR");
         createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod, "globalDfMod");
 
-        document.getElementById("current_profile").textContent = profileKey ? (PROFILE_NAMES[profileKey] || "커스텀") : "커스텀";
+        document.getElementById("current_profile").textContent = PROFILE_NAMES[profileKey];
     })
     .catch(err => console.error("Load error:", err));
 }
