@@ -84,8 +84,8 @@ function getCurrentState() {
     return {
         distanceProfile: document.querySelector("#dist_buttons .selected")?.textContent || DIST_OPTIONS[0],
         accelProfile: document.querySelector("#accel_buttons .selected")?.textContent || ACCEL_OPTIONS[0],
-        minTR: document.getElementById("minTR_select").value,
-        globalDfMod: document.getElementById("globalDF_select").value
+        minTR: String(document.getElementById("minTR_select").value),
+        globalDfMod: String(document.getElementById("globalDF_select").value)
     };
 }
 
@@ -121,7 +121,7 @@ function createProfileButtons(selectedProfile) {
     const customBtn = document.createElement("button");
     customBtn.textContent = PROFILE_NAMES["custom"];
     if (selectedProfile === "custom") customBtn.classList.add("selected");
-    customBtn.onclick = applyCustomProfile; // 재귀 제거
+    customBtn.onclick = () => applyCustomProfile();
     container.appendChild(customBtn);
 }
 
@@ -129,10 +129,11 @@ function createProfileButtons(selectedProfile) {
 function createButtons(containerId, options, selectedValue) {
     const container = document.getElementById(containerId);
     container.innerHTML = "";
+    const strSelected = String(selectedValue);
     options.forEach(opt => {
         const btn = document.createElement("button");
         btn.textContent = opt;
-        if(opt === selectedValue) btn.classList.add("selected");
+        if(opt === strSelected) btn.classList.add("selected");
         btn.onclick = () => {
             Array.from(container.children).forEach(b=>b.classList.remove("selected"));
             btn.classList.add("selected");
@@ -146,11 +147,12 @@ function createButtons(containerId, options, selectedValue) {
 function createSelect(containerId, options, selectedValue) {
     const select = document.getElementById(containerId);
     select.innerHTML = "";
+    const strSelected = String(selectedValue);
     options.forEach(opt => {
         const option = document.createElement("option");
         option.value = opt;
         option.textContent = opt;
-        if(opt === selectedValue) option.selected = true;
+        if(opt === strSelected) option.selected = true;
         select.appendChild(option);
     });
     select.onchange = detectCustomAndSave;
@@ -179,13 +181,13 @@ function detectCustomAndSave() {
         const p = PROFILES[key];
         if(p.distanceProfile === state.distanceProfile &&
            p.accelProfile === state.accelProfile &&
-           p.minTR === state.minTR &&
-           p.globalDfMod === state.globalDfMod) {
+           String(p.minTR) === state.minTR &&
+           String(p.globalDfMod) === state.globalDfMod) {
             matchedKey = key;
         }
     });
     const profileKey = matchedKey || "custom";
-    createProfileButtons(profileKey);
+    if(profileKey !== "custom") createProfileButtons(profileKey);
     document.getElementById("current_profile").textContent = PROFILE_NAMES[profileKey];
     saveCurrentState(profileKey);
 }
@@ -198,8 +200,8 @@ function applyCustomProfile() {
         const state = {
             distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
             accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
-            minTR: data.minTR || MIN_TR_OPTIONS[0],
-            globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0]
+            minTR: String(data.minTR || MIN_TR_OPTIONS[0]),
+            globalDfMod: String(data.globalDfMod || GLOBAL_DF_OPTIONS[0])
         };
 
         createProfileButtons("custom");
@@ -222,8 +224,8 @@ function onLoad() {
         const state = {
             distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
             accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
-            minTR: data.minTR || MIN_TR_OPTIONS[0],
-            globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0],
+            minTR: String(data.minTR || MIN_TR_OPTIONS[0]),
+            globalDfMod: String(data.globalDfMod || GLOBAL_DF_OPTIONS[0]),
             currentProfile: data.currentProfile || "custom"
         };
 
