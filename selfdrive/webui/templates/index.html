@@ -115,7 +115,6 @@ function createProfileButtons(selectedProfile) {
         btn.onclick = () => applyProfile(key);
         container.appendChild(btn);
     });
-    // 커스텀 버튼
     const customBtn = document.createElement("button");
     customBtn.textContent = PROFILE_NAMES["custom"];
     if (selectedProfile === "custom") customBtn.classList.add("selected");
@@ -197,6 +196,7 @@ function onLoad() {
     fetch("/get_params")
     .then(r => r.json())
     .then(data => {
+        // 커스텀 포함 모든 항목을 params.json 값으로 초기화
         const state = {
             distanceProfile: data.distanceProfile || DIST_OPTIONS[0],
             accelProfile: data.accelProfile || ACCEL_OPTIONS[0],
