@@ -86,19 +86,20 @@ def update_json():
     if not new_data:
         return jsonify({"error": "No JSON received"}), 400
 
-    # 기존 파라미터 로드
     data = load_params()
 
     for key, value in new_data.items():
         try:
-            # 항상 문자열 변환 후 저장
+            # key 강제 str 변환
+            str_key = str(key)
             str_val = str(value)
-            params.put(key, str_val)
-            data[key] = str_val
+            # currentProfile은 params.put 안 함
+            if str_key != "currentProfile":
+                params.put(str_key, str_val)
+            data[str_key] = str_val
         except Exception as e:
             print(f"Error updating {key} in params: {e}")
 
-    # 업데이트 반영 후 저장
     save_params(data)
     return jsonify({"status": "ok"})
 
