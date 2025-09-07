@@ -108,6 +108,14 @@ def update_json():
                 data[str_key] = str_val
                 continue
 
+            if str_key == "distanceProfile":
+                data[str_key] = str_val
+                continue
+
+            if str_key == "accelProfile":
+                data[str_key] = str_val
+                continue
+
             # JSON 저장
             data[str_key] = str_val
 
