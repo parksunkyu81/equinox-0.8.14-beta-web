@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>OpenPilot Control Web</title>
 <style>
-/* 공통 스타일 */
 body { font-family: Arial, sans-serif; background: #000; margin: 0; padding: 10px; color: #fff; }
 .section-box { background: #333; border: 2px solid #555; border-radius: 10px; padding: 15px; margin-bottom: 15px; box-shadow: 0 2px 6px rgba(0,0,0,0.6);}
 .section-box h2 { margin-top:0; font-size:18px; margin-bottom:10px; color:#4caf50; }
@@ -13,8 +12,6 @@ button { display:block; width:100%; margin:6px 0; padding:12px; font-size:16px; 
 button:hover { background:#666; transform: scale(1.02);}
 button.selected { background:#ffeb3b; color:#000; font-weight:bold; border-color:#aaa;}
 select { width:100%; padding:10px; font-size:16px; border-radius:6px; border:1px solid #888; background:#444; color:#fff; margin-top:8px;}
-
-/* 반응형 조정 */
 @media (max-width: 480px) {
     .section-box { padding: 12px; margin-bottom: 12px; }
     .section-box h2 { font-size:16px; }
@@ -131,7 +128,7 @@ function createProfileButtons(selectedProfile) {
 }
 
 // 버튼 생성
-function createButtons(containerId, options, selectedValue, keyName) {
+function createButtons(containerId, options, selectedValue) {
     const container = document.getElementById(containerId);
     container.innerHTML = "";
     options.forEach(opt => {
@@ -141,14 +138,14 @@ function createButtons(containerId, options, selectedValue, keyName) {
         btn.onclick = () => {
             Array.from(container.children).forEach(b=>b.classList.remove("selected"));
             btn.classList.add("selected");
-            detectCustom();
+            detectCustomAndSave();
         };
         container.appendChild(btn);
     });
 }
 
 // Select 생성
-function createSelect(containerId, options, selectedValue, keyName) {
+function createSelect(containerId, options, selectedValue) {
     const select = document.getElementById(containerId);
     select.innerHTML = "";
     options.forEach(opt => {
@@ -158,7 +155,7 @@ function createSelect(containerId, options, selectedValue, keyName) {
         if(opt === selectedValue) option.selected = true;
         select.appendChild(option);
     });
-    select.onchange = detectCustom;
+    select.onchange = detectCustomAndSave;
 }
 
 // 프로파일 적용
@@ -167,17 +164,17 @@ function applyProfile(name) {
     if (!profile) return;
 
     createProfileButtons(name);
-    createButtons("dist_buttons", DIST_OPTIONS, profile.distanceProfile, "distanceProfile");
-    createButtons("accel_buttons", ACCEL_OPTIONS, profile.accelProfile, "accelProfile");
-    createSelect("minTR_select", MIN_TR_OPTIONS, profile.minTR, "minTR");
-    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod, "globalDfMod");
+    createButtons("dist_buttons", DIST_OPTIONS, profile.distanceProfile);
+    createButtons("accel_buttons", ACCEL_OPTIONS, profile.accelProfile);
+    createSelect("minTR_select", MIN_TR_OPTIONS, profile.minTR);
+    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod);
     document.getElementById("current_profile").textContent = PROFILE_NAMES[name];
 
     saveCurrentState(name);
 }
 
-// 커스텀 감지
-function detectCustom() {
+// 커스텀 감지 + 즉시 저장
+function detectCustomAndSave() {
     const state = getCurrentState();
     let matchedKey = null;
     Object.keys(PROFILES).forEach(key => {
@@ -189,15 +186,10 @@ function detectCustom() {
             matchedKey = key;
         }
     });
-    if(matchedKey) {
-        createProfileButtons(matchedKey);
-        document.getElementById("current_profile").textContent = PROFILE_NAMES[matchedKey];
-        saveCurrentState(matchedKey);
-    } else {
-        createProfileButtons("custom");
-        document.getElementById("current_profile").textContent = PROFILE_NAMES["custom"];
-        saveCurrentState("custom");
-    }
+    const profileKey = matchedKey || "custom";
+    createProfileButtons(profileKey);
+    document.getElementById("current_profile").textContent = PROFILE_NAMES[profileKey];
+    saveCurrentState(profileKey);
 }
 
 // 페이지 로드
@@ -205,20 +197,31 @@ function onLoad() {
     fetch("/get_params")
     .then(r => r.json())
     .then(data => {
-        let profileKey = data.currentProfile;
-        let profile;
-        if(profileKey && PROFILES.hasOwnProperty(profileKey)) {
-            profile = PROFILES[profileKey];
-        } else {
-            profileKey = "custom";
-            profile = data; // 커스텀 값 그대로 사용
-        }
+        const state = {
+            distanceProfile: data.distanceProfile || DIST_OPTIONS[0],
+            accelProfile: data.accelProfile || ACCEL_OPTIONS[0],
+            minTR: data.minTR || MIN_TR_OPTIONS[0],
+            globalDfMod: data.globalDfMod || GLOBAL_DF_OPTIONS[0]
+        };
+
+        let matchedKey = null;
+        Object.keys(PROFILES).forEach(key => {
+            const p = PROFILES[key];
+            if(p.distanceProfile === state.distanceProfile &&
+               p.accelProfile === state.accelProfile &&
+               p.minTR === state.minTR &&
+               p.globalDfMod === state.globalDfMod) {
+                matchedKey = key;
+            }
+        });
+
+        const profileKey = matchedKey || "custom";
 
         createProfileButtons(profileKey);
-        createButtons("dist_buttons", DIST_OPTIONS, profile.distanceProfile, "distanceProfile");
-        createButtons("accel_buttons", ACCEL_OPTIONS, profile.accelProfile, "accelProfile");
-        createSelect("minTR_select", MIN_TR_OPTIONS, profile.minTR, "minTR");
-        createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod, "globalDfMod");
+        createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
+        createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
+        createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
+        createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
 
         document.getElementById("current_profile").textContent = PROFILE_NAMES[profileKey];
     })
