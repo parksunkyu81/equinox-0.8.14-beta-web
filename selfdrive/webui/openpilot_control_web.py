@@ -18,13 +18,16 @@ sm_lock = threading.Lock()
 def sm_updater():
     while True:
         try:
-            sm.update(0)  # 최대 0초 blocking
-            with sm_lock:
-                tr_cache["mpcTR"] = float(sm['dynamicFollowData'].mpcTR)
-        except Exception:
+            sm.update(100)  # 100ms 대기하면서 최신 메시지 받기
+            if sm.alive['dynamicFollowData'] and sm.updated['dynamicFollowData']:
+                val = float(sm['dynamicFollowData'].mpcTR)
+                with sm_lock:
+                    tr_cache["mpcTR"] = val
+        except Exception as e:
+            print(f"[TR ERROR] {e}")
             with sm_lock:
                 tr_cache["mpcTR"] = 0.0
-        time.sleep(0.05)  # 20Hz 정도로 갱신
+        time.sleep(0.05)  # 20Hz 업데이트
 
 sm_thread = threading.Thread(target=sm_updater, daemon=True)
 sm_thread.start()
@@ -105,6 +108,7 @@ def update_json():
 @app.route("/get_tr", methods=["GET"])
 def get_tr():
     with sm_lock:
+        print(f"[DEBUG] /get_tr -> mpcTR = {tr_cache['mpcTR']}")
         return jsonify(tr_cache)
 
 # ------------------ 서버 실행 ------------------
