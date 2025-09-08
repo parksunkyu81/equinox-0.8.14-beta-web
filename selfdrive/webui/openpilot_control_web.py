@@ -18,29 +18,23 @@ sm_lock = threading.Lock()
 def sm_updater():
     while True:
         try:
-            sm.update(100)
-            alive = sm.alive.get('dynamicFollowData', False)
-            updated = sm.updated.get('dynamicFollowData', False)
-            print(f"[DEBUG] alive={alive}, updated={updated}")
+            sm.update(500)
+            #alive = sm.alive.get('dynamicFollowData', False)
+            #updated = sm.updated.get('dynamicFollowData', False)
+            #print(f"[DEBUG] alive={alive}, updated={updated}")
 
-            if alive and updated:
-                data = sm['dynamicFollowData']
-                #print(f"[DEBUG] dynamicFollowData full content: {data}")
+            data = sm['dynamicFollowData']
+            #print(f"[DEBUG] dynamicFollowData full content: {data}")
 
-                if hasattr(data, 'mpcTR'):
-                    try:
-                        val = float(data.mpcTR)
-                        with sm_lock:
-                            tr_cache["mpcTR"] = val
-                        #print(f"[DEBUG] mpcTR updated: {val}")
-                    except Exception as e:
-                        #print(f"[TR ERROR] mpcTR conversion failed: {e}")
-                        with sm_lock:
-                            tr_cache["mpcTR"] = 0.0
-                else:
-                    print("[TR ERROR] mpcTR field does not exist in dynamicFollowData")
-                    with sm_lock:
-                        tr_cache["mpcTR"] = 0.0
+            try:
+                val = float(data.mpcTR)
+                with sm_lock:
+                    tr_cache["mpcTR"] = val
+                # print(f"[DEBUG] mpcTR updated: {val}")
+            except Exception as e:
+                # print(f"[TR ERROR] mpcTR conversion failed: {e}")
+                with sm_lock:
+                    tr_cache["mpcTR"] = 0.0
 
         except Exception as e:
             print(f"[TR ERROR] Exception in sm_updater: {e}")
