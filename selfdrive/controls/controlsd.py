@@ -847,6 +847,11 @@ class Controls:
             # 액츄에이터 제한 적용
             actuators.accel = clip(actuators.accel, -3.0, 2.0)"""
 
+            # 엔진브레이크 적용 accel = 0.0 (20250908)
+            if bool(self.sm['dynamicFollowData'].forceAccelZero):
+                actuators.accel = 0.0  # 차량 제어 명령 차단
+                self.comma_pedal = 0.0  # 표시도 0으로 맞춤
+
             # ======================================================================================= #
 
             # Steering PID loop and lateral MPC
@@ -1222,11 +1227,11 @@ class Controls:
         cs_send.carState = CS
         cs_send.carState.events = car_events
 
-        if bool(self.sm['dynamicFollowData'].engineBrake):
+        """if bool(self.sm['dynamicFollowData'].engineBrake):
             cs_send.carState.adaptiveCruise = False
             cs_send.carState.gas = 0.0
         else:
-            cs_send.carState.adaptiveCruise = True
+            cs_send.carState.adaptiveCruise = True"""
 
 
         self.pm.send('carState', cs_send)

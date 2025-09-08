@@ -276,6 +276,7 @@ class DynamicFollow:
             dat.dynamicFollowData.mpcTR = tr_value  # float
             dat.dynamicFollowData.profilePred = int(self.model_profile or 0)  # int
             dat.dynamicFollowData.engineBrake = bool(self.engine_brake_active)  # bool
+            dat.dynamicFollowData.forceAccelZero = bool(self.force_accel_zero)  # bool
             bb = float(getattr(self, "brake_bias", self.driver_style.get("brake_bias", 1.0)))
             ab = float(getattr(self, "accel_bias", self.driver_style.get("accel_bias", 1.0)))
             dat.dynamicFollowData.brakeBias = bb
@@ -487,7 +488,7 @@ class DynamicFollow:
 
         # ---- 리드 차량 신뢰성 보정 ----
         LEAD_MAX_DIST = 70.0  # 멀리 있는 차량 무시
-        SNG_BOOST_TIME = 1.5  # PSK, SNG 부스트 적용 시간
+        SNG_BOOST_TIME = 2.0  # PSK, SNG 부스트 적용 시간
         lead_confident = bool(self.lead_data.status and x_lead < LEAD_MAX_DIST)
 
         # 내부 상태 초기화
@@ -581,7 +582,7 @@ class DynamicFollow:
             t_total = SNG_BOOST_TIME   # 부스트 적용 시간 - 1.5 sec
             t_elapsed = t_total - t_remain
             boost_factor = 0.5 * (1 - math.cos(math.pi * min(1.0, t_elapsed / t_total)))
-            self.sng_boost_accel = boost_factor * 0.25
+            self.sng_boost_accel = boost_factor * 0.5  # DEF 0.25 (초반 속도 둔함)
 
         self._prev_x_lead = x_lead
 
@@ -718,7 +719,9 @@ class DynamicFollow:
     def _update_driver_style(self, CS, lead_distance=None, road_curve_factor=0.0):
         now = sec_since_boot()
         accel = float(getattr(CS, "aEgo", 0.0))
+        print("_update_driver_stype accel ============ :", accel)
         brake_pressed = bool(getattr(CS, "brakePressed", False))
+        print("_update_driver_stype brake_pressed ============ :", accel)
 
         """
         [점수 기반 운전 성향 계산]
