@@ -420,6 +420,7 @@ class DynamicFollow:
 
         # 🚦 ===== Auto 모드 (앞차 있음) =====
         if self.is_auto_profile:
+            # 운전자 성향 기반 TR 계산
             brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
             y_short = Y_DIST_TABLE["short"]
             y_long = Y_DIST_TABLE["long"]
@@ -433,22 +434,19 @@ class DynamicFollow:
             w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
             y_accel = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
 
+            # 브레이크와 가속 혼합
             y_dist = [b * 0.7 + a * 0.3 for b, a in zip(y_brake, y_accel)]
             TR_target = interp(v_ego, X_VEL, y_dist)
             TR_out = TR_target
 
-            df_profile = self.df_profiles.to_idx[Params().get("DynamicTRGap", encoding="utf8")]
-            if df_profile == self.df_profiles.long:
-                y_dist = Y_DIST_TABLE["long"]
-            elif df_profile == self.df_profiles.medium:
-                y_dist = Y_DIST_TABLE["medium"]
-            elif df_profile == self.df_profiles.short:
-                y_dist = Y_DIST_TABLE["short"]
-            else:
-                y_dist = Y_DIST_TABLE["medium"]
-
-            if v_ego > 25 / 3.6:   # 차량 속도가 25 km/h 이상일 때 아래 코드를 실행
-                TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile, y_table_override=y_dist)
+            # EB 적용 속도 조건: 25 km/h 이상에서만 엔진 브레이크 사용
+            if v_ego > 25 / 3.6:
+                TR_out = self.engine_brake_mod(
+                    TR_out,
+                    TR_target,
+                    None,  # df_profile은 None, 테이블 오버라이드 사용
+                    y_table_override=y_dist
+                )
 
             return max(self.min_TR, TR_out) * self.tr_safety_scale
 
@@ -630,11 +628,14 @@ class DynamicFollow:
         # 현재 TR 계산
         TR_current = (x_lead / max(v_ego, 0.5)) if v_ego > 0.1 else 99.0
 
-        # 목표 TR 동적 계산
+        # 목표 TR 동적 계산 (안전하게 수정)
         if y_table_override is not None:
             table = y_table_override
         else:
-            table = getattr(Y_DIST_TABLE, df_profile, Y_DIST_TABLE["medium"])
+            # df_profile이 문자열이 아니면 기본값 사용
+            key = df_profile if isinstance(df_profile, str) else "medium"
+            # Y_DIST_TABLE이 dict이면 get() 사용
+            table = Y_DIST_TABLE.get(key, Y_DIST_TABLE["medium"])
 
         TR_adj = interp(v_ego, X_VEL, table)
         TR_target_dyn = max(TR_target, TR_adj)
@@ -668,15 +669,13 @@ class DynamicFollow:
         # EB 리덕션 팩터 (속도별 자연스러운 강도)
         reduction_factor = 1.0
         if eb_active:
-            # 속도 기반 EB 강화
-            if v_ego < 20.0 / 3.6:  # 저속: 부드럽게
+            if v_ego < 20.0 / 3.6:  # 저속
                 reduction_factor = max(reduction_factor, 1.10)
-            elif v_ego < 50.0 / 3.6:  # 중속: 보통
+            elif v_ego < 50.0 / 3.6:  # 중속
                 reduction_factor = max(reduction_factor, 1.20)
-            else:  # 고속: 강하게
+            else:  # 고속
                 reduction_factor = max(reduction_factor, 1.30)
 
-            # 앞차 가까이/감속 시 EB 강화
             if lead_confident and v_rel < 0:
                 if x_lead < 15.0:
                     reduction_factor = max(reduction_factor, 1.50)
