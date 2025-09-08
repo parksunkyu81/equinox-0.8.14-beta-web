@@ -42,14 +42,15 @@ select { width:100%; padding:10px; font-size:22px; border-radius:6px; border:1px
 #profile_buttons {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;           /* 버튼 사이 간격 축소 (기존 10px → 6px) */
+    gap: 3px; /* 기존 6px → 50% 축소 */
 }
 
 #profile_buttons button {
-    flex: 1 1 calc(50% - 6px); /* 한 줄 2개, 간격 반영 */
+    flex: 1 1 calc(50% - 3px); /* 간격 반영 */
     box-sizing: border-box;
-    height: 49px;           /* 기존 70px → 30% 축소 */
-    font-size: 18px;        /* 기존 26px → 30% 축소 */
+    height: 49px;        /* 기존 유지 */
+    font-size: 18px;     /* 기존 유지 */
+    margin-bottom: 3px;  /* 버튼 아래 공간 50% 축소 */
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
