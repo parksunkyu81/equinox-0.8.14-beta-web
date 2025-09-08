@@ -760,7 +760,7 @@ class DynamicFollow:
 
         # ---- 가속 점수 ----
         # 1) accel 정규화 (가속만 반영, 감속은 무시)
-        norm_accel = max(0.0, min(1.0, accel / 0.7))  # 0.7을 최대치로 정규화
+        norm_accel = max(0.0, min(1.0, accel / 0.6))  # 0.7을 최대치로 정규화
 
         # 2) jerk 계산 (급가속 이벤트)
         if not hasattr(self, "_last_accel"):
@@ -788,7 +788,7 @@ class DynamicFollow:
         alpha = 0.2
         self._accel_bias_smoothed = alpha * accel_bias + (1.0 - alpha) * self._accel_bias_smoothed
 
-        accel_bias = self._accel_bias_smoothed
+        accel_bias = self._accel_bias_smoothed/2  #PSK
         print("_update_driver_stype accel_bias ============ :", accel_bias)
 
         # ---- EMA smoothing ----
