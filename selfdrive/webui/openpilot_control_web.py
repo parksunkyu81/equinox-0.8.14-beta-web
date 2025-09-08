@@ -12,71 +12,43 @@ PARAM_FILE = "/data/params.json"
 
 # ------------------ SubMaster 캐시 ------------------
 sm = messaging.SubMaster(['dynamicFollowData'])
-
-# initialize cache with default keys to avoid KeyError
-tr_cache = {
-    "mpcTR": 0.0,
-    "engineBrake": False,
-    "brakeBias": 0.0,
-    "accelBias": 0.0
-}
+tr_cache = {"mpcTR": 0.0}
 sm_lock = threading.Lock()
 
 def sm_updater():
-    """
-    Continuously update tr_cache from dynamicFollowData. Use getattr with defaults
-    and always keep keys present in tr_cache.
-    """
     while True:
         try:
-            # timeout in ms for messages (same as before)
             sm.update(100)
             alive = sm.alive.get('dynamicFollowData', False)
             updated = sm.updated.get('dynamicFollowData', False)
+            print(f"[DEBUG] alive={alive}, updated={updated}")
 
             if alive and updated:
                 data = sm['dynamicFollowData']
+                print(f"[DEBUG] dynamicFollowData full content: {data}")
 
-                # Safely extract fields with defaults (keep previous value if conversion fails)
-                try:
-                    mpcTR_val = float(getattr(data, 'mpcTR', tr_cache.get('mpcTR', 0.0)))
-                except Exception:
-                    mpcTR_val = tr_cache.get('mpcTR', 0.0)
-
-                try:
-                    engineBrake_val = bool(getattr(data, 'engineBrake', tr_cache.get('engineBrake', False)))
-                except Exception:
-                    engineBrake_val = tr_cache.get('engineBrake', False)
-
-                try:
-                    brakeBias_val = float(getattr(data, 'brakeBias', tr_cache.get('brakeBias', 0.0)))
-                    #print(f"[DEBUG] brakeBias_val cache updated: {brakeBias_val}")
-                except Exception:
-                    brakeBias_val = tr_cache.get('brakeBias', 0.0)
-
-                try:
-                    accelBias_val = float(getattr(data, 'accelBias', tr_cache.get('accelBias', 0.0)))
-                    #print(f"[DEBUG] accelBias_val cache updated: {accelBias_val}")
-                except Exception:
-                    accelBias_val = tr_cache.get('accelBias', 0.0)
-
-                with sm_lock:
-                    tr_cache["mpcTR"] = mpcTR_val
-                    tr_cache["engineBrake"] = engineBrake_val
-                    tr_cache["brakeBias"] = brakeBias_val
-                    tr_cache["accelBias"] = accelBias_val
-
-                # optional debug
-                #print(f"[DEBUG] dynamicFollowData cache updated: {tr_cache}")
+                if hasattr(data, 'mpcTR'):
+                    try:
+                        val = float(data.mpcTR)
+                        with sm_lock:
+                            tr_cache["mpcTR"] = val
+                        print(f"[DEBUG] mpcTR updated: {val}")
+                    except Exception as e:
+                        print(f"[TR ERROR] mpcTR conversion failed: {e}")
+                        with sm_lock:
+                            tr_cache["mpcTR"] = 0.0
+                else:
+                    print("[TR ERROR] mpcTR field does not exist in dynamicFollowData")
+                    with sm_lock:
+                        tr_cache["mpcTR"] = 0.0
 
         except Exception as e:
-            # keep previous values in cache; print error for debugging
             print(f"[TR ERROR] Exception in sm_updater: {e}")
+            with sm_lock:
+                tr_cache["mpcTR"] = 0.0
 
-        # sleep to avoid busy loop; tuning 0.05s like before
         time.sleep(0.05)
 
-# start updater thread
 sm_thread = threading.Thread(target=sm_updater, daemon=True)
 sm_thread.start()
 
@@ -153,12 +125,10 @@ def update_json():
     save_params(data)
     return jsonify({"status":"ok"})
 
-
-# ------------------ Flask 엔드포인트 ------------------
-@app.route("/get_dynamic_data", methods=["GET"])
-def get_dynamic_data():
+@app.route("/get_tr", methods=["GET"])
+def get_tr():
     with sm_lock:
-        print(f"[DEBUG] /get_data -> data = {tr_cache['mpcTR']}")
+        print(f"[DEBUG] /get_tr -> mpcTR = {tr_cache['mpcTR']}")
         return jsonify(tr_cache)
 
 # ------------------ 서버 실행 ------------------
