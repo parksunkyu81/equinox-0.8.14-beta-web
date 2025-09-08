@@ -55,6 +55,40 @@ select { width:100%; padding:10px; font-size:22px; border-radius:6px; border:1px
     overflow: hidden;
     text-overflow: ellipsis;
 }
+
+#dist_buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px; /* 버튼 가로/옆 간격 그대로 */
+}
+
+#dist_buttons button {
+    flex: 1 1 calc(45% - 5px); /* 기존 50% → 45%로 10% 축소 */
+    box-sizing: border-box;
+    height: 49px;      /* 버튼 높이 그대로 */
+    font-size: 18px;   /* 버튼 글자 크기 그대로 */
+    margin-bottom: 2px;/* 기존 5px → 4px로 20% 축소 */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#accel_buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px; /* 버튼 가로/옆 간격 그대로 */
+}
+
+#accel_buttons button {
+    flex: 1 1 calc(45% - 5px); /* 기존 50% → 45%로 10% 축소 */
+    box-sizing: border-box;
+    height: 49px;      /* 버튼 높이 그대로 */
+    font-size: 18px;   /* 버튼 글자 크기 그대로 */
+    margin-bottom: 2px;/* 기존 5px → 4px로 20% 축소 */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 </style>
 </head>
 <body onload="onLoad()">
