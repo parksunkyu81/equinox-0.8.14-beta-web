@@ -59,27 +59,28 @@ X_VEL = [0,
          110/3.6, 120/3.6, 130/3.6]
 
 Y_DIST_TABLE = {
-    "medium": [1.0,   # 0 km/h
-               1.0, 1.0, 1.0,      # ~30 km/h
-               1.3, 1.35, 1.4,     # 40~60 km/h → 조금 더 여유
-               1.6, 1.8,           # 70~80 km/h → 여유 확대
-               2.2, 2.5,           # 90~100 km/h
-               2.7, 2.8, 2.8],     # 110 km/h 이상 → 안정성 최우선
+    "medium": [0.9,   # 0 km/h (1.0 → 0.9)
+               0.9, 0.9, 0.9,     # ~30 km/h (10% 축소)
+               1.3, 1.35, 1.4,    # 40~60 km/h
+               1.6, 1.8,
+               2.2, 2.5,
+               2.7, 2.8, 2.8],
 
-    "long":   [1.2,
-               1.2, 1.2, 1.25,
+    "long":   [1.08,  # (1.2 → 1.08)
+               1.08, 1.08, 1.125,
                1.3, 1.35, 1.4,
                1.6, 1.8,
                2.3, 2.6,
                2.8, 2.9, 2.9],
 
-    "short":  [1.0,
-               1.0, 1.05, 1.1,
+    "short":  [0.9,   # (1.0 → 0.9)
+               0.9, 0.945, 0.99,
                1.2, 1.25, 1.3,
                1.4, 1.5,
                1.9, 2.2,
                2.5, 2.7, 2.8]
 }
+
 """
 | 장점                  | 설명                                              |
 | ------------------- | ----------------------------------------------- |
@@ -162,7 +163,7 @@ class DynamicFollow:
         # --- SNG 설정(정지/출발) ---
         self.sng_TR = 0.9  # 완전 정지 시 TR
         self.sng_start_TR = 1.0  # 바퀴만 굴러도(출발 직후) TR
-        self.sng_speed = getattr(self, "sng_speed", 20 / CV.MS_TO_KPH)  # SNG 해제 속도(≈20km/h)
+        self.sng_speed = getattr(self, "sng_speed", 25 / CV.MS_TO_KPH)  # SNG 해제 속도(≈25km/h)
         self.sng_noise_v_threshold = 0.12  # m/s (≈0.4 km/h)
 
         # ==== 운전자 성향(연속 보간용) ====
@@ -498,7 +499,7 @@ class DynamicFollow:
 
         # ---- 리드 차량 신뢰성 보정 ----
         LEAD_MAX_DIST = 70.0  # 멀리 있는 차량 무시
-        SNG_BOOST_TIME = 1.5  # PSK, SNG 부스트 적용 시간
+        SNG_BOOST_TIME = 2.5  # PSK, SNG 부스트 적용 시간
         lead_confident = bool(self.lead_data.status and x_lead < LEAD_MAX_DIST)
 
         # 내부 상태 초기화
