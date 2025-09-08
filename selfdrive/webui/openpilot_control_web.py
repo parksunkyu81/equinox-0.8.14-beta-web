@@ -50,11 +50,13 @@ def sm_updater():
 
                 try:
                     brakeBias_val = float(getattr(data, 'brakeBias', tr_cache.get('brakeBias', 0.0)))
+                    print(f"[DEBUG] brakeBias_val cache updated: {brakeBias_val}")
                 except Exception:
                     brakeBias_val = tr_cache.get('brakeBias', 0.0)
 
                 try:
                     accelBias_val = float(getattr(data, 'accelBias', tr_cache.get('accelBias', 0.0)))
+                    print(f"[DEBUG] accelBias_val cache updated: {accelBias_val}")
                 except Exception:
                     accelBias_val = tr_cache.get('accelBias', 0.0)
 
