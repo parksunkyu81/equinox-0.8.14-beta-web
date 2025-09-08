@@ -32,9 +32,9 @@ def sm_updater():
                         val = float(data.mpcTR)
                         with sm_lock:
                             tr_cache["mpcTR"] = val
-                        print(f"[DEBUG] mpcTR updated: {val}")
+                        #print(f"[DEBUG] mpcTR updated: {val}")
                     except Exception as e:
-                        print(f"[TR ERROR] mpcTR conversion failed: {e}")
+                        #print(f"[TR ERROR] mpcTR conversion failed: {e}")
                         with sm_lock:
                             tr_cache["mpcTR"] = 0.0
                 else:
