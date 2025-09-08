@@ -38,6 +38,22 @@ select { width:100%; padding:10px; font-size:22px; border-radius:6px; border:1px
     button { padding:10px; font-size:14px; }
     select { padding:8px; font-size:14px; }
 }
+
+#profile_buttons {
+    display: flex;
+    flex-wrap: wrap;        /* 여러 줄로 감싸기 허용 */
+    gap: 10px;              /* 버튼 사이 간격 */
+}
+
+#profile_buttons button {
+    flex: 1 1 calc(50% - 10px); /* 한 줄에 2개씩, 간격 고려 */
+    box-sizing: border-box;
+    height: 70px;           /* 기존 고정 높이 유지 */
+    font-size: 26px;        /* 기존 글자 크기 유지 */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 </style>
 </head>
 <body onload="onLoad()">
