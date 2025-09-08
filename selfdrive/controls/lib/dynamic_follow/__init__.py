@@ -59,28 +59,16 @@ X_VEL = [0,
          110/3.6, 120/3.6, 130/3.6]
 
 Y_DIST_TABLE = {
-    "medium": [0.9,   # 0 km/h (1.0 → 0.9)
-               0.9, 0.9, 0.9,     # ~30 km/h (10% 축소)
-               1.3, 1.35, 1.4,    # 40~60 km/h
-               1.6, 1.8,
-               2.2, 2.5,
-               2.7, 2.8, 2.8],
-
-    "long":   [1.08,  # (1.2 → 1.08)
-               1.08, 1.08, 1.125,
-               1.3, 1.35, 1.4,
-               1.6, 1.8,
-               2.3, 2.6,
-               2.8, 2.9, 2.9],
-
-    "short":  [0.9,   # (1.0 → 0.9)
-               0.9, 0.945, 0.99,
-               1.2, 1.25, 1.3,
-               1.4, 1.5,
-               1.9, 2.2,
-               2.5, 2.7, 2.8]
+    "medium": [
+        1.0, 1.1, 1.1, 1.15, 1.4, 1.5, 1.6, 1.9, 2.1, 2.6, 2.9, 3.1, 3.2, 3.2
+    ],
+    "long": [
+        1.2, 1.25, 1.3, 1.35, 1.5, 1.6, 1.7, 2.0, 2.3, 2.8, 3.2, 3.5, 3.7, 3.8
+    ],
+    "short": [
+        1.0, 1.05, 1.1, 1.15, 1.3, 1.4, 1.5, 1.7, 1.9, 2.4, 2.7, 3.0, 3.2, 3.3
+    ]
 }
-
 """
 | 장점                  | 설명                                              |
 | ------------------- | ----------------------------------------------- |
@@ -163,7 +151,7 @@ class DynamicFollow:
         # --- SNG 설정(정지/출발) ---
         self.sng_TR = 0.9  # 완전 정지 시 TR
         self.sng_start_TR = 1.0  # 바퀴만 굴러도(출발 직후) TR
-        self.sng_speed = getattr(self, "sng_speed", 25 / CV.MS_TO_KPH)  # SNG 해제 속도(≈25km/h)
+        self.sng_speed = getattr(self, "sng_speed", 20 / CV.MS_TO_KPH)  # SNG 해제 속도(≈20km/h)
         self.sng_noise_v_threshold = 0.12  # m/s (≈0.4 km/h)
 
         # ==== 운전자 성향(연속 보간용) ====
@@ -420,7 +408,6 @@ class DynamicFollow:
 
         # 🚦 ===== Auto 모드 (앞차 있음) =====
         if self.is_auto_profile:
-            # 운전자 성향 기반 TR 계산
             brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
             y_short = Y_DIST_TABLE["short"]
             y_long = Y_DIST_TABLE["long"]
@@ -434,19 +421,12 @@ class DynamicFollow:
             w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
             y_accel = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
 
-            # 브레이크와 가속 혼합
             y_dist = [b * 0.7 + a * 0.3 for b, a in zip(y_brake, y_accel)]
             TR_target = interp(v_ego, X_VEL, y_dist)
             TR_out = TR_target
 
-            # EB 적용 속도 조건: 25 km/h 이상에서만 엔진 브레이크 사용
-            if v_ego > 25 / 3.6:
-                TR_out = self.engine_brake_mod(
-                    TR_out,
-                    TR_target,
-                    None,  # df_profile은 None, 테이블 오버라이드 사용
-                    y_table_override=y_dist
-                )
+            if v_ego > 20 / 3.6:
+                TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
 
             return max(self.min_TR, TR_out) * self.tr_safety_scale
 
@@ -464,7 +444,7 @@ class DynamicFollow:
         TR_target = interp(v_ego, X_VEL, y_dist)
         TR_out = TR_target
 
-        if v_ego > 25 / 3.6:
+        if v_ego > 20 / 3.6:
             TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile)
 
         return max(self.min_TR, TR_out) * self.tr_safety_scale
@@ -496,7 +476,7 @@ class DynamicFollow:
 
     - 이제 멀리 있는 차량 감지 시 차량 속도가 목표 속도로 정상 상승합니다.
     """
-    """def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
+    def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         now = sec_since_boot()
 
         # 입력
@@ -507,7 +487,7 @@ class DynamicFollow:
 
         # ---- 리드 차량 신뢰성 보정 ----
         LEAD_MAX_DIST = 70.0  # 멀리 있는 차량 무시
-        SNG_BOOST_TIME = 2.5  # PSK, SNG 부스트 적용 시간
+        SNG_BOOST_TIME = 1.5  # PSK, SNG 부스트 적용 시간
         lead_confident = bool(self.lead_data.status and x_lead < LEAD_MAX_DIST)
 
         # 내부 상태 초기화
@@ -599,113 +579,6 @@ class DynamicFollow:
         if now < getattr(self, "_sng_boost_until", 0.0):
             t_remain = self._sng_boost_until - now
             t_total = SNG_BOOST_TIME   # 부스트 적용 시간 - 1.5 sec
-            t_elapsed = t_total - t_remain
-            boost_factor = 0.5 * (1 - math.cos(math.pi * min(1.0, t_elapsed / t_total)))
-            self.sng_boost_accel = boost_factor * 0.25
-
-        self._prev_x_lead = x_lead
-
-        return TR_new"""
-
-    def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
-        now = sec_since_boot()
-
-        # 차량/앞차 정보
-        v_ego = float(self.car_data.v_ego)
-        x_lead = float(self.lead_data.x_lead) if self.lead_data.x_lead is not None else 9e9
-        v_lead = float(self.lead_data.v_lead) if self.lead_data.v_lead is not None else 9e9
-        v_rel = v_lead - v_ego if self.lead_data.v_lead is not None else 9e9
-
-        LEAD_MAX_DIST = 70.0
-        SNG_BOOST_TIME = 2.5
-        lead_confident = bool(self.lead_data.status and x_lead < LEAD_MAX_DIST)
-
-        # 내부 상태 초기화
-        if not hasattr(self, "_eb_hold_until"): self._eb_hold_until = 0.0
-        if not hasattr(self, "_prev_x_lead"): self._prev_x_lead = x_lead
-        if not hasattr(self, "_sng_boost_until"): self._sng_boost_until = 0.0
-
-        # 현재 TR 계산
-        TR_current = (x_lead / max(v_ego, 0.5)) if v_ego > 0.1 else 99.0
-
-        # 목표 TR 동적 계산 (안전하게 수정)
-        if y_table_override is not None:
-            table = y_table_override
-        else:
-            # df_profile이 문자열이 아니면 기본값 사용
-            key = df_profile if isinstance(df_profile, str) else "medium"
-            # Y_DIST_TABLE이 dict이면 get() 사용
-            table = Y_DIST_TABLE.get(key, Y_DIST_TABLE["medium"])
-
-        TR_adj = interp(v_ego, X_VEL, table)
-        TR_target_dyn = max(TR_target, TR_adj)
-
-        TR_high = TR_target_dyn + 0.3
-        TR_trigger = TR_high + 1.0
-
-        # EB 지속 시간 계산
-        base_hold_s = 0.6
-        dynamic_hold = min(3.0, max(0.0, (x_lead / max(v_ego, 0.1)) - 0.5))
-        hold_s = base_hold_s + dynamic_hold
-
-        # EB 발동 판단
-        trigger = lead_confident and (TR_current < TR_trigger) and (v_rel <= 0.5 or x_lead < 25.0)
-        eb_active = now < self._eb_hold_until
-
-        if trigger:
-            self._eb_hold_until = now + hold_s
-            eb_active = True
-        elif (TR_current > TR_high * 1.2) and (now >= self._eb_hold_until):
-            eb_active = False
-
-        # 거의 정지 상태에서 앞차 출발 시 EB 끄고 부스트
-        sng = v_ego < (1.0 / 3.6)
-        lead_moving = lead_confident and ((v_rel > 0.3) or (v_lead > 0.3) or ((x_lead - self._prev_x_lead) > 0.25))
-        if sng and lead_moving:
-            eb_active = False
-            self._eb_hold_until = now
-            self._sng_boost_until = now + SNG_BOOST_TIME
-
-        # EB 리덕션 팩터 (속도별 자연스러운 강도)
-        reduction_factor = 1.0
-        if eb_active:
-            if v_ego < 20.0 / 3.6:  # 저속
-                reduction_factor = max(reduction_factor, 1.10)
-            elif v_ego < 50.0 / 3.6:  # 중속
-                reduction_factor = max(reduction_factor, 1.20)
-            else:  # 고속
-                reduction_factor = max(reduction_factor, 1.30)
-
-            if lead_confident and v_rel < 0:
-                if x_lead < 15.0:
-                    reduction_factor = max(reduction_factor, 1.50)
-                elif x_lead < 25.0:
-                    reduction_factor = max(reduction_factor, 1.30)
-                elif x_lead < 40.0:
-                    reduction_factor = max(reduction_factor, 1.15)
-
-        # 최종 TR 계산
-        TR_new = TR_base / reduction_factor
-        TR_new = max(TR_new, TR_target_dyn * 0.5)
-        TR_new = max(TR_new, 0.6)
-        if v_ego < 10.0 / 3.6: TR_new = max(TR_new, 1.1)
-
-        # 상태 저장
-        self.engine_brake_active = eb_active
-        self.engine_brake_speed = (x_lead / TR_high) if TR_high > 0.1 else 0.0
-
-        # 안전거리 내 accel=0 강제
-        self.force_accel_zero = False
-        if eb_active and lead_confident and not (sng and lead_moving):
-            safe_dist = v_ego * TR_target_dyn
-            if x_lead < min(safe_dist, 50.0) and (v_rel <= 0.0 or x_lead < 20.0):
-                self.force_accel_zero = True
-
-        # 출발 부스트
-        self.sng_boost_accel = 0.0
-        if now < getattr(self, "_sng_boost_until", 0.0):
-            t_remain = self._sng_boost_until - now
-            t_total = SNG_BOOST_TIME
             t_elapsed = t_total - t_remain
             boost_factor = 0.5 * (1 - math.cos(math.pi * min(1.0, t_elapsed / t_total)))
             self.sng_boost_accel = boost_factor * 0.25
