@@ -10,26 +10,6 @@ app = Flask(__name__)
 params = Params()
 PARAM_FILE = "/data/params.json"
 
-sm = messaging.SubMaster(['dynamicFollowData'])
-latest_tr = 0.0
-
-def update_tr_loop():
-    global latest_tr
-    while True:
-        sm.update(200)  # 최대 200ms 블로킹
-        if sm.alive.get('dynamicFollowData', False):
-            data = sm['dynamicFollowData']
-            try:
-                latest_tr = float(getattr(data, 'mpcTR', 0.0))
-            except Exception:
-                latest_tr = 0.0
-        time.sleep(0.1)  # 100ms 주기
-
-threading.Thread(target=update_tr_loop, daemon=True).start()
-
-# 4️⃣ 백그라운드 스레드 실행
-threading.Thread(target=update_tr_loop, daemon=True).start()
-
 # ------------------ 파일 I/O 안전 처리 ------------------
 save_lock = threading.Lock()
 
@@ -102,10 +82,6 @@ def update_json():
             print(f"Error updating {key}: {e}")
     save_params(data)
     return jsonify({"status":"ok"})
-
-@app.route("/get_tr", methods=["GET"])
-def get_tr():
-    return jsonify({"mpcTR": latest_tr})
 
 # ------------------ 서버 실행 ------------------
 def main():
