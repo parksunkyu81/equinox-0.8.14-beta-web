@@ -24,6 +24,7 @@ def update_tr_loop():
         if sm.alive['dynamicFollowData']:
             try:
                 latest_tr = float(sm['dynamicFollowData'].mpcTR)
+                print("mpcTR ================= : ",latest_tr)
             except Exception:
                 latest_tr = 0.0
         time.sleep(0.05)  # 50ms 주기
