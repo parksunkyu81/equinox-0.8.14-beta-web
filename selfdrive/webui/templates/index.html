@@ -283,18 +283,18 @@ function onLoad() {
     .catch(err => console.error("Load error:", err));
 }
 
-// TR 값 실시간 갱신
-function fetchTR() {
-    fetch("/get_tr")
-    .then(r => r.json())
-    .then(data => {
-        document.getElementById("tr_value").textContent = parseFloat(data.mpcTR).toFixed(2);
-    })
-    .catch(err => console.error("TR fetch error:", err));
+async function fetchTR() {
+    try {
+        const res = await fetch("/get_tr");
+        const data = await res.json();
+        document.getElementById("tr_value").innerText = data.mpcTR.toFixed(2);
+    } catch (e) {
+        document.getElementById("tr_value").innerText = "ERR";
+    }
 }
 
-// 500ms마다 TR 값 갱신
-setInterval(fetchTR, 1000);
+// 0.1초마다 갱신
+setInterval(fetchTR, 100);
 </script>
 </body>
 </html>
