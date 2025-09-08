@@ -90,6 +90,39 @@ select { width:100%; padding:10px; font-size:22px; border-radius:6px; border:1px
     text-overflow: ellipsis;
 }
 
+input[type="range"] {
+    width: 100%;
+    margin-top: 5px;
+    -webkit-appearance: none;
+    height: 12px;
+    border-radius: 6px;
+    background: #444;
+    outline: none;
+    pointer-events: none;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    pointer-events: none;
+}
+
+p {
+    color: #ccc;
+}
+
+@media (max-width: 700px) {
+    .radio-group {
+        flex-direction: column;
+    }
+    .select-inline {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+}
 
 </style>
 </head>
