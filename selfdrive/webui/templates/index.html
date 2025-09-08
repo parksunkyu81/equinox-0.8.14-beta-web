@@ -349,6 +349,19 @@ function onLoad() {
     .catch(err => console.error("Load error:", err));
 }
 
+function updateDriverStyle(brake, accel) {
+    // 브레이크 민감도
+    const brakeSlider = document.getElementById("brake_slider");
+    const brakeVal = document.getElementById("brake_val");
+    brakeSlider.value = brake;
+    brakeVal.textContent = brake.toFixed(2);
+
+    // 가속 민감도
+    const accelSlider = document.getElementById("accel_slider");
+    const accelVal = document.getElementById("accel_val");
+    accelSlider.value = accel;
+    accelVal.textContent = accel.toFixed(2);
+}
 
 // DATA 값 실시간 갱신
 async function updateDynamicData() {
@@ -367,6 +380,9 @@ async function updateDynamicData() {
       ebSpan.textContent = "OFF";
       ebSpan.style.color = "limegreen";
     }
+
+    // 🚗 운전자 성향 업데이트
+    updateDriverStyle(data.brakeBias, data.accelBias);
 
     //document.getElementById('bb_value').textContent = data.brakeBias.toFixed(2);
     //document.getElementById('ab_value').textContent = data.accelBias.toFixed(2);
