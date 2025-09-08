@@ -746,11 +746,36 @@ class DynamicFollow:
         print("_update_driver_stype brake_bias ============ :", brake_bias)
 
         # ---- 가속 점수 ----
-        accel_factor = max(0.0, min(1.0, accel / 1.5))
-        sudden_accel = 0.5 if accel > 1.8 else 0.0
-        curve_factor = road_curve_factor * 1.0
-        accel_score = accel_factor * 0.4 + curve_factor * 0.4 + sudden_accel * 0.2
-        accel_bias = clip(1.2 - accel_score * 1.0, 0.7, 1.2)
+        # 1) accel 정규화 (가속만 반영, 감속은 무시)
+        norm_accel = max(0.0, min(1.0, accel / 0.7))  # 0.7을 최대치로 정규화
+
+        # 2) jerk 계산 (급가속 이벤트)
+        if not hasattr(self, "_last_accel"):
+            self._last_accel = accel
+        jerk = accel - self._last_accel
+        self._last_accel = accel
+        norm_jerk = max(0.0, min(1.0, jerk / 1.0))  # jerk 기준치 1.0 m/s³
+
+        # 3) curve factor 정규화
+        norm_curve = max(0.0, min(1.0, abs(road_curve_factor) / 0.02))
+
+        # 4) 가중합
+        accel_score = (0.5 * norm_accel) + (0.3 * norm_curve) + (0.2 * norm_jerk)
+
+        # 5) 비선형 맵핑 (작은 값엔 완만, 큰 값엔 급격)
+        mapped = accel_score ** 1.5
+
+        # 6) bias 계산 (1.2 → 0.75 사이로 보간)
+        bias_raw = 1.2 * (1.0 - mapped) + 0.75 * mapped
+        accel_bias = clip(bias_raw, 0.75, 1.2)
+
+        # 7) 스무딩 적용 (EMA)
+        if not hasattr(self, "_accel_bias_smoothed"):
+            self._accel_bias_smoothed = 1.2  # 초기값
+        alpha = 0.2
+        self._accel_bias_smoothed = alpha * accel_bias + (1.0 - alpha) * self._accel_bias_smoothed
+
+        accel_bias = self._accel_bias_smoothed
         print("_update_driver_stype accel_bias ============ :", accel_bias)
 
         # ---- EMA smoothing ----
