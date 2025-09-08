@@ -437,8 +437,18 @@ class DynamicFollow:
             TR_target = interp(v_ego, X_VEL, y_dist)
             TR_out = TR_target
 
-            if v_ego > 20 / 3.6:
-                TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+            df_profile = self.df_profiles.to_idx[Params().get("DynamicTRGap", encoding="utf8")]
+            if df_profile == self.df_profiles.long:
+                y_dist = Y_DIST_TABLE["long"]
+            elif df_profile == self.df_profiles.medium:
+                y_dist = Y_DIST_TABLE["medium"]
+            elif df_profile == self.df_profiles.short:
+                y_dist = Y_DIST_TABLE["short"]
+            else:
+                y_dist = Y_DIST_TABLE["medium"]
+
+            if v_ego > 25 / 3.6:   # 차량 속도가 20 km/h 이상일 때 아래 코드를 실행
+                TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile, y_table_override=y_dist)
 
             return max(self.min_TR, TR_out) * self.tr_safety_scale
 
@@ -456,7 +466,7 @@ class DynamicFollow:
         TR_target = interp(v_ego, X_VEL, y_dist)
         TR_out = TR_target
 
-        if v_ego > 20 / 3.6:
+        if v_ego > 25 / 3.6:
             TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile)
 
         return max(self.min_TR, TR_out) * self.tr_safety_scale
