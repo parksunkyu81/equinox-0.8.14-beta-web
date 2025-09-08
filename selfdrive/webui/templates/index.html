@@ -286,23 +286,22 @@ function onLoad() {
 
 
 // DATA 값 실시간 갱신
-function loadDynamic() {
-  fetch("/get_dynamic_data")
-    .then(r => r.json())
-    .then(data => {
+async function updateDynamicData() {
+  try {
+    const resp = await fetch('/get_dynamic_data');
+    const data = await resp.json();
 
-      // 실시간 값 표시
-      document.getElementById("tr_value").textContent = parseFloat(data.mpcTR).toFixed(2);
-      document.getElementById("eb_value").textContent = data.engineBrake;
-      //document.getElementById("accelBias_val").textContent = parseFloat(data.accelBias).toFixed(2);
-      //document.getElementById("brakeBias_val").textContent = parseFloat(data.brakeBias).toFixed(2)
-
-    })
-    .catch(err => console.error("loadDynamic error:", err));
+    document.getElementById('tr_value').textContent = data.mpcTR.toFixed(2);
+    document.getElementById('eb_value').textContent = data.engineBrake ? "ON" : "OFF";
+    //document.getElementById('bb_value').textContent = data.brakeBias.toFixed(2);
+    //document.getElementById('ab_value').textContent = data.accelBias.toFixed(2);
+  } catch (err) {
+    console.error("Error fetching dynamic data:", err);
+  }
 }
 
-// 500ms마다 TR 값 갱신
-setInterval(loadDynamic, 500);
+// 1초마다 갱신
+setInterval(updateDynamicData, 1000);
 </script>
 </body>
 </html>
