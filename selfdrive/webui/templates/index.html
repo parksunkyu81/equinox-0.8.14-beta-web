@@ -38,50 +38,6 @@ select { width:100%; padding:10px; font-size:19.2px; border-radius:6px; border:1
     button { padding:10px; font-size:14px; }
     select { padding:8px; font-size:14px; }
 }
-
-input[type="range"] {
-    width: 100%;
-    margin-top: 5px;
-    -webkit-appearance: none;
-    height: 12px;
-    border-radius: 6px;
-    background: #444;
-    outline: none;
-    pointer-events: none;
-}
-
-input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: #fff;
-    pointer-events: none;
-}
-
-p {
-    color: #ccc;
-}
-
-@media (max-width: 700px) {
-    .radio-group {
-        flex-direction: column;
-    }
-    .select-inline {
-        flex-direction: column;
-        align-items: flex-start;
-    }
-}
-
-/* 컬러 바 (브레이크 성향) */
-#brake_slider {
-    background: linear-gradient(to right, red, yellow, green);
-}
-
-/* 컬러 바 (가속 성향) */
-#accel_slider {
-    background: linear-gradient(to right, red, orange, green);
-}
 </style>
 </head>
 <body onload="onLoad()">
@@ -95,29 +51,8 @@ p {
 
 <div class="section-box">
     <h2>MPC TR: </h2>
-    <div id="tr_box" style="margin-top:10px; padding:8px; background:#222; border-radius:6px; color:#4caf50; font-size:25px; display:flex; justify-content:center; align-items:center; height:40px;">
+    <div id="tr_box" style="margin-top:10px; padding:8px; background:#222; border-radius:6px; color:#4caf50; font-size:30px; display:flex; justify-content:center; align-items:center; height:50px;">
         <span id="tr_value">-</span>
-    </div>
-</div>
-
-<!-- 운전자 성향 -->
-<div class="section-box">
-    <h2>운전자 성향</h2>
-    <div>
-        <label style="color: #fff; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
-        <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
-        <p style="font-size: 18px; display: flex; justify-content: space-between;">
-            <span style="color: red;">0.8: 매우 타이트</span>
-            <span style="color: green;">2.0: 매우 보수적</span>
-        </p>
-    </div>
-    <div>
-        <label style="color: #fff; font-size: 18px;">가속 민감도: <span id="accel_val">0</span></label>
-        <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
-        <p style="font-size: 18px; display: flex; justify-content: space-between;">
-            <span style="color: red;">0.7: 매우 공격적</span>
-            <span style="color: green;">1.2: 매우 여유</span>
-        </p>
     </div>
 </div>
 
@@ -195,8 +130,7 @@ function updateProfileDetails(profileName, state) {
         <strong style="color:orange;">Distance Profile:</strong> ${state.distanceProfile}<br>
         <strong style="color:orange;">Accel Profile:</strong> ${state.accelProfile}<br>
         <strong style="color:orange;">Min TR:</strong> ${state.minTR}<br>
-        <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}<br>
-        <strong style="color:orange;">EB:</strong> <span id="eb_value">-</span>
+        <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}
     `;
 }
 
@@ -349,50 +283,18 @@ function onLoad() {
     .catch(err => console.error("Load error:", err));
 }
 
-function updateDriverStyle(brake, accel) {
-    // 브레이크 민감도
-    const brakeSlider = document.getElementById("brake_slider");
-    const brakeVal = document.getElementById("brake_val");
-    brakeSlider.value = brake;
-    brakeVal.textContent = brake.toFixed(2);
-
-    // 가속 민감도
-    const accelSlider = document.getElementById("accel_slider");
-    const accelVal = document.getElementById("accel_val");
-    accelSlider.value = accel;
-    accelVal.textContent = accel.toFixed(2);
+// TR 값 실시간 갱신
+function fetchTR() {
+    fetch("/get_tr")
+    .then(r => r.json())
+    .then(data => {
+        document.getElementById("tr_value").textContent = parseFloat(data.mpcTR).toFixed(2);
+    })
+    .catch(err => console.error("TR fetch error:", err));
 }
 
-// DATA 값 실시간 갱신
-async function updateDynamicData() {
-  try {
-    const resp = await fetch('/get_dynamic_data');
-    const data = await resp.json();
-
-    document.getElementById('tr_value').textContent = data.mpcTR.toFixed(2);
-    document.getElementById('eb_value').textContent = data.engineBrake ? "ON" : "OFF";
-    // EB 상태
-    const ebSpan = document.getElementById('eb_value');
-    if (data.engineBrake) {
-      ebSpan.textContent = "ON";
-      ebSpan.style.color = "red";
-    } else {
-      ebSpan.textContent = "OFF";
-      ebSpan.style.color = "limegreen";
-    }
-
-    // 🚗 운전자 성향 업데이트
-    updateDriverStyle(data.brakeBias, data.accelBias);
-
-    //document.getElementById('bb_value').textContent = data.brakeBias.toFixed(2);
-    //document.getElementById('ab_value').textContent = data.accelBias.toFixed(2);
-  } catch (err) {
-    console.error("Error fetching dynamic data:", err);
-  }
-}
-
-// 1초마다 갱신
-setInterval(updateDynamicData, 1000);
+// 500ms마다 TR 값 갱신
+setInterval(fetchTR, 500);
 </script>
 </body>
 </html>
