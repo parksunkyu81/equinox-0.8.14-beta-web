@@ -25,7 +25,7 @@ def sm_updater():
 
             if alive and updated:
                 data = sm['dynamicFollowData']
-                print(f"[DEBUG] dynamicFollowData full content: {data}")
+                #print(f"[DEBUG] dynamicFollowData full content: {data}")
 
                 if hasattr(data, 'mpcTR'):
                     try:
