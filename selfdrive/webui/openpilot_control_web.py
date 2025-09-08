@@ -10,24 +10,22 @@ app = Flask(__name__)
 params = Params()
 PARAM_FILE = "/data/params.json"
 
-# 1️⃣ SubMaster 생성
 sm = messaging.SubMaster(['dynamicFollowData'])
-
-# 2️⃣ 최신 mpcTR 값 캐시용 변수
 latest_tr = 0.0
 
-# 3️⃣ 백그라운드 스레드에서 주기적으로 SubMaster 갱신
 def update_tr_loop():
     global latest_tr
     while True:
-        sm.update(100)  # 100ms 대기, 블로킹 최소화
-        if sm.alive['dynamicFollowData']:
+        sm.update(200)  # 최대 200ms 블로킹
+        if sm.alive.get('dynamicFollowData', False):
+            data = sm['dynamicFollowData']
             try:
-                latest_tr = float(sm['dynamicFollowData'].mpcTR)
-                print("mpcTR ================= : ",latest_tr)
+                latest_tr = float(getattr(data, 'mpcTR', 0.0))
             except Exception:
                 latest_tr = 0.0
-        time.sleep(0.05)  # 50ms 주기
+        time.sleep(0.1)  # 100ms 주기
+
+threading.Thread(target=update_tr_loop, daemon=True).start()
 
 # 4️⃣ 백그라운드 스레드 실행
 threading.Thread(target=update_tr_loop, daemon=True).start()
@@ -105,7 +103,6 @@ def update_json():
     save_params(data)
     return jsonify({"status":"ok"})
 
-# 5️⃣ Flask 라우트에서 캐시된 값만 반환
 @app.route("/get_tr", methods=["GET"])
 def get_tr():
     return jsonify({"mpcTR": latest_tr})
