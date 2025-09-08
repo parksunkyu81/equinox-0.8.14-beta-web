@@ -57,7 +57,7 @@ from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 # -----------------------------
 # 이쿼녹스 토크 디폴트값 (요청값)
 # -----------------------------
-LAT_ACCEL_FACTOR_ANCHOR = 2.6
+LAT_ACCEL_FACTOR_ANCHOR = 2.8   # 2.6 → 2.8 (초기 반응 앞당김)
 FRICTION_ANCHOR = 0.175
 
 # -----------------------------
@@ -87,7 +87,7 @@ FRICTION_SANITY = 0.5   # friction sanity band ±50%
 OFFSET_SANITY_ABS = 0.5 # |latAccelOffset| ≤ 0.5 (empirical safe bound)
 
 STEER_MIN_THRESHOLD = 0.02
-MIN_FILTER_DECAY = 50
+MIN_FILTER_DECAY = 20           # 50 → 20, 필터 반응 속도 증가
 MAX_FILTER_DECAY = 250
 LAT_ACC_THRESHOLD = 3.0  # absolute lateral acceleration limit (m/s^2)
 
@@ -112,8 +112,8 @@ EMA_ALPHA = 0.1     # 세션 간 누적 비율
 
 # ✅ 비대칭 적응(곡선 즉응성 향상)
 CURVE_YAWRATE_MIN = 0.05      # 곡률 감지 최소 요레이트(rad/s)
-CURVE_UP_FAST_MULT = 0.35     # 상승 시 감쇠 배수(작을수록 빠름) ≈ 3배 빠르게
-CURVE_DOWN_SLOW_MULT = 1.5    # 하강 시 감쇠 배수(클수록 느림)
+CURVE_UP_FAST_MULT = 0.45       # 0.35 → 0.45, 상승 시 반응 완만화
+CURVE_DOWN_SLOW_MULT = 1.5      # 하강 시 느리게 유지
 STRAIGHT_WARMUP_MAX_W = 0.45  # 워밍업 중 직선 블렌딩 상한(기존 0.6)
 
 MAX_RESETS = 5.0
