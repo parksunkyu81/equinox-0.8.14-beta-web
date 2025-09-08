@@ -90,23 +90,7 @@ select { width:100%; padding:10px; font-size:22px; border-radius:6px; border:1px
     text-overflow: ellipsis;
 }
 
-// 브레이크 슬라이더 색상 (0.8 빨강 → 2.0 녹색)
-function getBrakeSliderColor(value) {
-    const min = 0.8, max = 2.0;
-    const ratio = (value - min) / (max - min);
-    const red = Math.round(255 * (1 - ratio));
-    const green = Math.round(255 * ratio);
-    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
-}
 
-// 가속 슬라이더 색상 (0.7 빨강 → 1.2 녹색)
-function getAccelSliderColor(value) {
-    const min = 0.7, max = 1.2;
-    const ratio = (value - min) / (max - min);
-    const red = Math.round(255 * (1 - ratio));
-    const green = Math.round(255 * ratio);
-    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
-}
 </style>
 </head>
 <body onload="onLoad()">
@@ -346,6 +330,10 @@ function applyCustomProfile() {
 
 // 페이지 로드
 function onLoad() {
+
+    loadDriverStyle();
+    setInterval(loadDriverStyle, 10000);
+
     fetch("/get_params")
     .then(r => r.json())
     .then(data => {
@@ -398,6 +386,7 @@ function getBrakeSliderColor(value) {
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
 
+
 // 가속 슬라이더 색상 (0.7 빨강 → 1.2 녹색)
 function getAccelSliderColor(value) {
     const min = 0.7, max = 1.2;
@@ -407,11 +396,7 @@ function getAccelSliderColor(value) {
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
 
-// 페이지 로딩 시 1회 실행 + 10초마다 자동 갱신
-window.onload = function() {
-    loadDriverStyle();
-    setInterval(loadDriverStyle, 10000);
-};
+
 </script>
 </body>
 </html>
