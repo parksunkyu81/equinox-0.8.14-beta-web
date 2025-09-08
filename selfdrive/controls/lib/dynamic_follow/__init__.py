@@ -447,7 +447,7 @@ class DynamicFollow:
             else:
                 y_dist = Y_DIST_TABLE["medium"]
 
-            if v_ego > 25 / 3.6:   # 차량 속도가 20 km/h 이상일 때 아래 코드를 실행
+            if v_ego > 25 / 3.6:   # 차량 속도가 25 km/h 이상일 때 아래 코드를 실행
                 TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile, y_table_override=y_dist)
 
             return max(self.min_TR, TR_out) * self.tr_safety_scale
