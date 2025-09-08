@@ -65,7 +65,7 @@ def sm_updater():
                     tr_cache["accelBias"] = accelBias_val
 
                 # optional debug
-                # print(f"[DEBUG] dynamicFollowData cache updated: {tr_cache}")
+                print(f"[DEBUG] dynamicFollowData cache updated: {tr_cache}")
 
         except Exception as e:
             # keep previous values in cache; print error for debugging
