@@ -501,7 +501,7 @@ class DynamicFollow:
 
         # ---- 리드 차량 신뢰성 보정 ----
         LEAD_MAX_DIST = 70.0  # 멀리 있는 차량 무시
-        SNG_BOOST_TIME = 2.0  # PSK, SNG 부스트 적용 시간
+        SNG_BOOST_TIME = 1.2  # PSK, SNG 부스트 적용 시간
         lead_confident = bool(self.lead_data.status and x_lead < LEAD_MAX_DIST)
 
         # 내부 상태 초기화
