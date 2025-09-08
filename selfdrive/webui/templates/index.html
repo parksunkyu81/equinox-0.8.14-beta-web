@@ -58,6 +58,20 @@ input[type="range"]::-webkit-slider-thumb {
     background: #fff;
     pointer-events: none;
 }
+
+p {
+    color: #ccc;
+}
+
+@media (max-width: 700px) {
+    .radio-group {
+        flex-direction: column;
+    }
+    .select-inline {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+}
 </style>
 </head>
 <body onload="onLoad()">
