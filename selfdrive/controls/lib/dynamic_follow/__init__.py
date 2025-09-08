@@ -746,11 +746,11 @@ class DynamicFollow:
         print("_update_driver_stype brake_bias ============ :", brake_bias)
 
         # ---- 가속 점수 ----
-        accel_factor = max(0.0, min(1.0, accel / 3.0))
-        sudden_accel = 0.5 if accel > 2.5 else 0.0
-        curve_factor = road_curve_factor * 0.5
+        accel_factor = max(0.0, min(1.0, accel / 1.5))
+        sudden_accel = 0.5 if accel > 1.8 else 0.0
+        curve_factor = road_curve_factor * 1.0
         accel_score = accel_factor * 0.4 + curve_factor * 0.4 + sudden_accel * 0.2
-        accel_bias = clip(1.2 - accel_score * 0.5, 0.7, 1.2)
+        accel_bias = clip(1.2 - accel_score * 1.0, 0.7, 1.2)
         print("_update_driver_stype accel_bias ============ :", accel_bias)
 
         # ---- EMA smoothing ----
