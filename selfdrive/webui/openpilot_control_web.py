@@ -169,6 +169,7 @@ def gps_listener():
 
 # ------------------ 서버 실행 ------------------
 def main():
+    threading.Thread(target=gps_listener, daemon=True).start()
     app.run(host="0.0.0.0", port=8080, threaded=True)
 
 if __name__ == "__main__":
