@@ -526,12 +526,12 @@ void NvgWindow::drawHud(QPainter &p) {
   QString infoText;
   QString liveValidStr;
 
-  //bool torqueLiveValid = controls_state.getTorqueLiveValid();
+  /*bool torqueLiveValid = controls_state.getTorqueLiveValid();
   if (torqueLiveValid) {
         liveValidStr = "ON";
   } else {
         liveValidStr = "OFF";
-  }
+  }*/
 
   infoText.sprintf("LiveValid:%s (AccelFactor:%.4f / Friction:%.4f / BucketPoint:%.0f) SR(%.2f) SAD(%.2f)",
                      qPrintable(liveValidStr), // QString → const char*
@@ -1649,10 +1649,10 @@ void NvgWindow::drawDebugText(QPainter &p) {
   QString isHighwayStr;
 
   bool isHighway = controls_state.getIsHighway();
-  if (torqueLiveValid) {
+  if (isHighway) {
         isHighwayStr = "Highway";
   } else {
-        isHighwayStr = "city street";
+        isHighwayStr = "city drive";
   }
 
   QString strProfile = QString("Accel profile : %1, Distance profile : %2")
