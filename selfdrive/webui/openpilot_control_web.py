@@ -20,11 +20,13 @@ last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
 # ------------------ 파일 I/O 안전 처리 ------------------
 save_lock = threading.Lock()
 
-# ---------------- TMap 교통 ----------------
+# ------------------- Tmap 교통상황 ---------------------- #
+
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"
-TRAFFIC_UPDATE_INTERVAL = 15  # 15초 간격
+TRAFFIC_UPDATE_INTERVAL = 10  # 초
 ZOOM_LEVEL = 14
-latest_traffic = {"features": []}
+
+latest_traffic = {"features": []}  # 현재 위치 가장 가까운 도로 하나
 
 # ---------------- 유틸리티 ----------------
 def haversine(lat1, lon1, lat2, lon2):
@@ -49,10 +51,11 @@ def nmea_to_decimal(coord, direction, is_lat=True):
         if direction in ["S", "W"]:
             decimal = -decimal
         return decimal
-    except:
+    except Exception:
         return None
 
 def segments_from_coords(coords):
+    """GeoJSON 좌표 정규화"""
     if not coords:
         return []
     if isinstance(coords[0], (int, float)):
@@ -65,6 +68,7 @@ def segments_from_coords(coords):
     return segs
 
 def get_current_gps():
+    """현재 GPS 위치 반환"""
     lat, lon = last_gps_status.get("lat"), last_gps_status.get("lon")
     if lat is not None and lon is not None:
         return lat, lon
@@ -86,10 +90,11 @@ def gps_listener():
             if line.startswith("$GPRMC"):
                 parts = line.split(",")
                 if len(parts) >= 12 and parts[2] == "A":
-                    lat = nmea_to_decimal(parts[3], parts[4])
-                    lon = nmea_to_decimal(parts[5], parts[6])
+                    lat = nmea_to_decimal(parts[3], parts[4], is_lat=True)
+                    lon = nmea_to_decimal(parts[5], parts[6], is_lat=False)
                     speed_knots = float(parts[7]) if parts[7] else 0.0
                     speed_kmh = round(speed_knots * 1.852, 2)
+
                     last_gps_status = {
                         "lat": round(lat, 6) if lat else None,
                         "lon": round(lon, 6) if lon else None,
@@ -99,22 +104,23 @@ def gps_listener():
         except BlockingIOError:
             pass
         except Exception as e:
-            last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
             print(f"[GPS] Error: {e}")
+            last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
 
         if time.time() - last_received_time > 3:
             last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
 
         time.sleep(0.1)
 
-# ---------------- TMap API 호출 ----------------
-def fetch_traffic(lat, lon):
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel={ZOOM_LEVEL}"
+# ---------------- TMap API ----------------
+    def fetch_traffic(lat, lon):
+        url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel={ZOOM_LEVEL}"
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=8)
     r.raise_for_status()
     return r.json()
 
+# ---------------- Traffic Updater ----------------
 # ---------------- Traffic Updater ----------------
 def traffic_updater():
     global latest_traffic
@@ -123,16 +129,19 @@ def traffic_updater():
         if lat is None or lon is None:
             time.sleep(TRAFFIC_UPDATE_INTERVAL)
             continue
+
         try:
             data = fetch_traffic(lat, lon)
             features = data.get("features", [])
+
             if not features:
                 latest_traffic = {"features": []}
                 time.sleep(TRAFFIC_UPDATE_INTERVAL)
                 continue
 
+            # 가중 평균 계산
             weighted_speed_sum = 0
-            congestion_counts = {0:0,1:0,2:0,3:0,4:0}
+            congestion_counts = {0:0, 1:0, 2:0, 3:0, 4:0}
             road_type_counts = {}
             total_weight = 0
 
@@ -140,6 +149,8 @@ def traffic_updater():
                 props = f.get("properties", {})
                 geom = f.get("geometry", {})
                 coords_list = segments_from_coords(geom.get("coordinates", []))
+
+                # segment별 최소 거리 계산
                 min_dist = float('inf')
                 for seg in coords_list:
                     for point in seg:
@@ -148,57 +159,102 @@ def traffic_updater():
                         if dist < min_dist:
                             min_dist = dist
 
-                if min_dist <= 1000:
+                if min_dist <= 1000:  # 1km 반경
                     weight = 1 / (min_dist + 1)
                     total_weight += weight
+
                     speed = props.get("speed")
                     if speed is not None:
                         weighted_speed_sum += speed * weight
+
                     congestion = props.get("congestion")
                     if congestion in congestion_counts:
                         congestion_counts[congestion] += weight
+
                     road_type = props.get("roadType")
                     if road_type:
                         road_type_counts[road_type] = road_type_counts.get(road_type, 0) + weight
 
             if total_weight > 0:
                 avg_speed = round(weighted_speed_sum / total_weight, 2)
-                max_congestion = max(congestion_counts.items(), key=lambda x:x[1])[0]
-                most_common_road_type = max(road_type_counts.items(), key=lambda x:x[1])[0]
-                latest_traffic = {"features":[{
-                    "speed": avg_speed,
-                    "congestion": max_congestion,
-                    "roadType": most_common_road_type
-                }]}
+                max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
+                most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
+                latest_traffic = {
+                    "features": [{
+                        "speed": avg_speed,
+                        "congestion": max_congestion,
+                        "roadType": most_common_road_type
+                    }]
+                }
             else:
-                latest_traffic = {"features":[]}
+                latest_traffic = {"features": []}
+
         except Exception as e:
             print("[Traffic update error]", e)
 
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
 
-# ---------------- 한글 변환 ----------------
+
+# -------------------------------------------------------- #
+
+def load_params():
+    if os.path.exists(PARAM_FILE):
+        try:
+            with open(PARAM_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"AccelControl": "AUTO", "DynamicTRGap": "AUTO", "minTR": "1.0", "globalDfMod": "1.0"}
+
+def save_params(data):
+    with save_lock:
+        try:
+            with open(PARAM_FILE, "w") as f:
+                json.dump(data, f)
+        except Exception as e:
+            print("Error saving params:", e)
+
+# ------------------ Flask 엔드포인트 ------------------
+# 혼잡도 한글 변환
 def get_congestion_text(congestion):
-    return {0:"자료없음",1:"원활",2:"서행",3:"지체",4:"정체"}.get(congestion,"-")
+    return {
+        0: "자료없음",
+        1: "원활",
+        2: "서행",
+        3: "지체",
+        4: "정체"
+    }.get(congestion, "-")
 
+# 도로유형 한글 변환
 def get_road_type_text(road_type):
-    return {"001":"고속도로","002":"도시고속도로","004":"주요도로",
-            "005":"터널","006":"한강교량","007":"한강주변도로","013":"수도권 주요국도"}.get(road_type,"-")
+    return {
+        "001": "고속도로",
+        "002": "도시고속도로",
+        "004": "주요도로",
+        "005": "터널",
+        "006": "한강교량",
+        "007": "한강주변도로",
+        "013": "수도권 주요국도"
+    }.get(road_type, "-")
 
-# ---------------- Flask 엔드포인트 ----------------
+
+# 현재 도로 상태 반환
 @app.route("/current_road_status")
 def current_road_status():
     if not latest_traffic:
-        return jsonify({"error":"No traffic data"}),503
-    transformed=[]
-    for f in latest_traffic.get("features",[]):
+        return jsonify({"error": "No traffic data"}), 503
+
+    # 한글로 변환
+    transformed = []
+    for f in latest_traffic.get("features", []):
         transformed.append({
             "speed": f.get("speed"),
             "congestion": get_congestion_text(f.get("congestion")),
             "roadType": get_road_type_text(f.get("roadType")),
             "trafficIndex": f.get("trafficIndex")
         })
-    return jsonify({"features":transformed})
+
+    return jsonify({"features": transformed})
 
 @app.route("/")
 def index():
