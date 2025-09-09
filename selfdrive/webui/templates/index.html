@@ -248,20 +248,21 @@ function saveCurrentState(profileName){
     fetch("/update_params",{method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(state)}).catch(err=>console.error("params.put save error:",err));
 }
 
+// ----- 프로파일 버튼 생성 -----
 function createProfileButtons(selectedProfile){
-    const container=document.getElementById("profile_buttons");
-    container.innerHTML="";
-    Object.keys(PROFILES).forEach(key=>{
-        const btn=document.createElement("button");
-        btn.textContent=PROFILE_NAMES[key];
-        if(key===selectedProfile) btn.classList.add("selected");
-        btn.onclick=()=>applyProfile(key);
+    const container = document.getElementById("profile_buttons");
+    container.innerHTML = "";
+    Object.keys(PROFILES).forEach(key => {
+        const btn = document.createElement("button");
+        btn.textContent = PROFILE_NAMES[key];
+        if (key === selectedProfile) btn.classList.add("selected");
+        btn.onclick = () => applyProfile(key);
         container.appendChild(btn);
     });
-    const customBtn=document.createElement("button");
-    customBtn.textContent=PROFILE_NAMES["custom"];
-    if(selectedProfile==="custom") customBtn.classList.add("selected");
-    customBtn.onclick=()=>applyCustomProfile();
+    const customBtn = document.createElement("button");
+    customBtn.textContent = PROFILE_NAMES["custom"];
+    if (selectedProfile === "custom") customBtn.classList.add("selected");
+    customBtn.onclick = () => applyCustomProfile();
     container.appendChild(customBtn);
 }
 
