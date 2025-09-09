@@ -107,7 +107,7 @@ def fetch_traffic(lat, lon):
 def traffic_updater():
     global latest_traffic
     while True:
-        lat, lon = last_gps_status.get("lat"), last_gps_status.get("lon")
+        lat, lon = get_current_gps()  # ✅ 현재 GPS 좌표 가져오기
         if lat and lon:  # GPS가 있어야 요청
             try:
                 data = fetch_traffic(lat, lon)
@@ -237,10 +237,10 @@ def nmea_to_decimal(coord, direction):
     return decimal
 
 
-"""def get_current_gps():
+def get_current_gps():
     if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
         return last_gps_status["lat"], last_gps_status["lon"]
-    return None, None"""
+    return None, None
 
 
 def gps_listener():
