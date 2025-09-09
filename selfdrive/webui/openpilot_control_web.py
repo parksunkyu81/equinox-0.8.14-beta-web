@@ -2,12 +2,11 @@ import json
 import threading
 import time
 import socket
-from flask import Flask, jsonify, request, render_template, Response
+from flask import Flask, jsonify, request, render_template
 from common.params import Params
 import os
 import math
 import requests
-import cereal.messaging as messaging
 
 app = Flask(__name__)
 params = Params()
@@ -16,16 +15,16 @@ PARAM_FILE = "/data/params.json"
 # ---------------- GPS 수신 관련 ----------------
 GPS_PORT = 11123
 last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
-gps_error_count = 0
-gps_thread_active = True
 GPS_ERROR_LIMIT = 10
+gps_error_count = 0
+gps_thread_active = True  # 스레드 상태
 
 # ------------------ 파일 I/O 안전 처리 ------------------
 save_lock = threading.Lock()
 
 # ---------------- TMap 교통 ----------------
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"
-TRAFFIC_UPDATE_INTERVAL = 15  # 15초 간격
+TRAFFIC_UPDATE_INTERVAL = 15
 ZOOM_LEVEL = 14
 latest_traffic = {"features": []}
 
@@ -75,14 +74,15 @@ def get_current_gps():
 
 # ---------------- GPS Listener ----------------
 def gps_listener():
-    global last_gps_status
+    global last_gps_status, gps_thread_active
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("", GPS_PORT))
     sock.setblocking(False)
     print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
-    last_received_time = 0
-    while True:
+    last_received_time = time.time()
+
+    while gps_thread_active:
         try:
             data, _ = sock.recvfrom(1024)
             line = data.decode("utf-8", errors="ignore").strip()
@@ -207,6 +207,23 @@ def current_road_status():
 def index():
     return render_template("index.html")
 
+def load_params():
+    if os.path.exists(PARAM_FILE):
+        try:
+            with open(PARAM_FILE,"r") as f:
+                return json.load(f)
+        except:
+            pass
+    return {"AccelControl":"AUTO","DynamicTRGap":"AUTO","minTR":"1.0","globalDfMod":"1.0"}
+
+def save_params(data):
+    with save_lock:
+        try:
+            with open(PARAM_FILE,"w") as f:
+                json.dump(data,f)
+        except Exception as e:
+            print("Error saving params:", e)
+
 @app.route("/get_params", methods=["GET"])
 def get_params():
     return jsonify(load_params())
@@ -215,56 +232,26 @@ def get_params():
 def update_params():
     data = load_params()
     new_data = request.json
-    for key in ["AccelControl", "DynamicTRGap", "minTR", "globalDfMod"]:
+    for key in ["AccelControl","DynamicTRGap","minTR","globalDfMod"]:
         if key in new_data:
             val = new_data[key]
             try:
-                if key in ["minTR", "globalDfMod"]:
+                if key in ["minTR","globalDfMod"]:
                     val = float(val)
                     data[key] = f"{val:.2f}"
-                    params.put(key, str(val))
+                    params.put(key,str(val))
                 else:
                     data[key] = str(val)
-                    params.put(key, str(val))
+                    params.put(key,str(val))
             except Exception as e:
                 print(f"Error updating {key}: {e}")
     save_params(data)
     return jsonify({"status":"ok"})
 
-@app.route("/update_json", methods=["POST"])
-def update_json():
-    new_data = request.json
-    if not new_data:
-        return jsonify({"error":"No JSON received"}), 400
-    data = load_params()
-    param_key_map = {
-        "accelProfile":"AccelControl",
-        "distanceProfile":"DynamicTRGap",
-        "minTR":"minTR",
-        "globalDfMod":"globalDfMod"
-    }
-    for key, value in new_data.items():
-        try:
-            if key in param_key_map:
-                data[param_key_map[key]] = str(value)
-                params.put(param_key_map[key], str(value))
-            else:
-                data[key] = str(value)
-        except Exception as e:
-            print(f"Error updating {key}: {e}")
-    save_params(data)
-    return jsonify({"status":"ok"})
-
-# ---------------- GPS 상태 ----------------
-GPS_ERROR_LIMIT = 10
-gps_error_count = 0
-gps_thread_active = True  # 스레드 활성 상태
-
 @app.route("/gps_status")
 def gps_status():
     global gps_error_count, gps_thread_active
 
-    # 스레드 중지 상태면 더 이상 카운트 증가하지 않음
     if not gps_thread_active:
         return jsonify({"error": "GPS listener stopped due to repeated failures"}), 503
 
@@ -278,87 +265,6 @@ def gps_status():
             gps_thread_active = False
             print("[GPS] Error limit reached, stopping GPS listener thread.")
         return jsonify({"error": "No GPS data"}), 503
-
-# ---------------- GPS 상태 가져오기 ----------------
-
-def nmea_to_decimal(coord, direction):
-    """NMEA 좌표를 소수점 좌표로 변환"""
-    if not coord or coord == "0":
-        return None
-    if "." not in coord:
-        return None
-    parts = coord.split(".")
-    degrees_len = 2 if len(parts[0]) <= 4 else 3
-    degrees = float(coord[:degrees_len])
-    minutes = float(coord[degrees_len:])
-    decimal = degrees + minutes / 60.0
-    if direction in ["S", "W"]:
-        decimal = -decimal
-    return decimal
-
-
-def get_current_gps():
-    if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
-        return last_gps_status["lat"], last_gps_status["lon"]
-    return None, None
-
-
-def gps_listener():
-    global last_gps_status, gps_thread_active
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("", GPS_PORT))
-    sock.setblocking(False)
-    print(f"[GPS] Listening on UDP port {GPS_PORT}...")
-
-    last_received_time = 0
-
-    while gps_thread_active:  # 플래그 체크
-        try:
-            data, addr = sock.recvfrom(1024)
-            line = data.decode("utf-8", errors="ignore").strip()
-            if line.startswith("$GPRMC"):
-                parts = line.split(",")
-                if len(parts) >= 12 and parts[2] == "A":  # 위치 유효
-                    lat = nmea_to_decimal(parts[3], parts[4])
-                    lon = nmea_to_decimal(parts[5], parts[6])
-                    speed_knots = float(parts[7]) if parts[7] else None
-                    speed_kmh = round(speed_knots * 1.852, 2) if speed_knots is not None else None
-
-                    last_gps_status = {
-                        "lat": round(lat, 6) if lat is not None else None,
-                        "lon": round(lon, 6) if lon is not None else None,
-                        "speed": speed_kmh
-                    }
-                    last_received_time = time.time()
-        except BlockingIOError:
-            pass
-        except Exception as e:
-            last_gps_status = {"lat": None, "lon": None, "speed": None}
-            print(f"[GPS] Error: {e}")
-
-        if time.time() - last_received_time > 3:
-            last_gps_status = {"lat": None, "lon": None, "speed": None}
-
-        time.sleep(0.1)
-
-    print("[GPS] Listener thread terminated.")
-
-def load_params():
-    if os.path.exists(PARAM_FILE):
-        try:
-            with open(PARAM_FILE, "r") as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {"AccelControl": "AUTO", "DynamicTRGap": "AUTO", "minTR": "1.0", "globalDfMod": "1.0"}
-
-def save_params(data):
-    with save_lock:
-        try:
-            with open(PARAM_FILE, "w") as f:
-                json.dump(data, f)
-        except Exception as e:
-            print("Error saving params:", e)
 
 # ------------------ 서버 실행 ------------------
 def main():
