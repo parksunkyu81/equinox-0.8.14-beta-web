@@ -104,11 +104,12 @@ def fetch_traffic(lat, lon):
     return r.json()
 
 # === Traffic Updater ===
+# Traffic Updater: 데이터 갱신만 담당
 def traffic_updater():
     global latest_traffic
     while True:
-        lat, lon = get_current_gps()  # ✅ 현재 GPS 좌표 가져오기
-        if lat and lon:  # GPS가 있어야 요청
+        lat, lon = get_current_gps()
+        if lat and lon:
             try:
                 data = fetch_traffic(lat, lon)
                 features = data.get("features", [])
@@ -130,13 +131,14 @@ def traffic_updater():
 
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
 
-        @app.route("/current_road_status")
-        def current_road_status():
-            return app.response_class(
-                response=json.dumps(latest_traffic, ensure_ascii=False),
-                status=200,
-                mimetype="application/json"
-            )
+# Flask 라우트는 traffic_updater() 밖에서 단 한 번 정의
+@app.route("/current_road_status")
+def current_road_status():
+    return app.response_class(
+        response=json.dumps(latest_traffic, ensure_ascii=False),
+        status=200,
+        mimetype="application/json"
+    )
 
 
 # -------------------------------------------------------- #
