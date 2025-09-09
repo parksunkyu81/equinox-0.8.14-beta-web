@@ -26,8 +26,8 @@ save_lock = threading.Lock()
 # ------------------- Tmap 교통상황 ---------------------- #
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"  # 발급 받은 AppKey로 교체
-SAMPLE_INTERVAL = 5  # 선분 샘플링 간격(m)
-SEARCH_RADIUS = 150   # GPS 주변 탐색 반경(m)
+SAMPLE_INTERVAL = 2  # 샘플링 간격 2m
+SEARCH_RADIUS = 150  # GPS 주변 탐색 반경
 TRAFFIC_UPDATE_INTERVAL = 2  # 초 단위 갱신
 
 # ---------------- GPS 가져오기 ----------------
@@ -58,7 +58,7 @@ def sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL):
 
 # ---------------- TMap traffic API 호출 ----------------
 def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel=10"
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius={SEARCH_RADIUS}&zoomLevel=15"
     headers = {"appKey": TMAP_APPKEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=5)
     r.raise_for_status()
@@ -66,76 +66,55 @@ def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
 
 # ---------------- 좌표 안전 처리 ----------------
 def normalize_coords(coords):
-    if not coords:
-        return []
-    if isinstance(coords[0], (int, float)):
-        return [coords]
-    if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (int, float)):
-        return coords
+    if not coords: return []
+    # 단일 점
+    if isinstance(coords[0], (int, float)): return [coords]
+    # 선형 좌표
+    if isinstance(coords[0], (list, tuple)) and all(isinstance(c, (int,float)) for c in coords[0]): return coords
+    # 멀티선형
     if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (list, tuple)):
-        return coords[0]
+        return [pt for line in coords for pt in line if len(pt) >= 2]
     return []
 
 # ---------------- 도로 상태 계산 ----------------
 def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     nearest = None
     min_dist = float("inf")
-
-    # 코드 → 한글 매핑
-    congestion_map = {
-        0: "정보없음",
-        1: "원활",
-        2: "서행",
-        3: "지체",
-        4: "정체"
-    }
-
-    roadtype_map = {
-        "001": "고속도로",
-        "002": "도시고속도로",
-        "004": "주요도로",
-        "005": "터널",
-        "006": "한강교량",
-        "007": "한강주변도로",
-        "013": "수도권 주요국도"
-    }
+    congestion_map = {0:"정보없음",1:"원활",2:"서행",3:"지체",4:"정체"}
+    roadtype_map = {"001":"고속도로","002":"도시고속도로","004":"주요도로","005":"터널",
+                    "006":"한강교량","007":"한강주변도로","013":"수도권 주요국도"}
 
     for f in features:
         coords_raw = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
 
         coords = normalize_coords(coords_raw)
-        if len(coords) < 2:
-            continue
+        if len(coords) < 2: continue
 
-        for i in range(len(coords) - 1):
+        for i in range(len(coords)-1):
             lon1, lat1 = coords[i][:2]
-            lon2, lat2 = coords[i + 1][:2]
-            points = sample_line(lat1, lon1, lat2, lon2)
+            lon2, lat2 = coords[i+1][:2]
+            points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
             for plat, plon in points:
                 dist = haversine(lat, lon, plat, plon)
                 if dist < min_dist and dist <= radius:
                     min_dist = dist
                     nearest = props
 
-    if nearest is None:
-        return None
+    if nearest is None: return None
 
     return {
         "speed": nearest.get("speed"),
-        "congestion": congestion_map.get(nearest.get("congestion"), "정보없음"),
-        "roadType": roadtype_map.get(str(nearest.get("roadType")), "알수없음")
+        "congestion": congestion_map.get(nearest.get("congestion"), nearest.get("congestion","정보없음")),
+        "roadType": roadtype_map.get(str(nearest.get("roadType")), str(nearest.get("roadType"),"알수없음"))
     }
 
-
-
-# ---------------- 백그라운드 트래픽 갱신 ----------------
+# ---------------- 트래픽 갱신 개선 ----------------
 def traffic_updater():
     global latest_traffic
     while True:
         lat, lon = get_current_gps()
         if lat is None or lon is None:
-            print("[Traffic update] Skipped: no GPS yet")
             time.sleep(1)
             continue
 
@@ -145,34 +124,20 @@ def traffic_updater():
                 nearby_features = []
                 for f in data["features"]:
                     coords = normalize_coords(f.get("geometry", {}).get("coordinates", []))
-                    if not coords:
-                        continue
-
-                    for i in range(len(coords) - 1):
+                    if not coords: continue
+                    for i in range(len(coords)-1):
                         lon1, lat1 = coords[i][:2]
-                        lon2, lat2 = coords[i + 1][:2]
-                        points = sample_line(lat1, lon1, lat2, lon2)
-
+                        lon2, lat2 = coords[i+1][:2]
+                        points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
                         if any(haversine(lat, lon, plat, plon) <= SEARCH_RADIUS for plat, plon in points):
-                            # geometry + properties (roadType 등) 모두 유지
                             props = f.get("properties", {})
                             nearby_features.append({
                                 "geometry": f.get("geometry", {}),
-                                "properties": {
-                                    "roadType": props.get("roadType"),
-                                    "trafficIndex": props.get("trafficIndex"),
-                                    "speed": props.get("speed"),
-                                    **props  # 혹시 다른 속성도 다 같이 유지
-                                }
+                                "properties": {**props}
                             })
                             break
-
-                latest_traffic = {"features": nearby_features}
-                print(f"[Traffic update] {len(nearby_features)} nearby features updated")
-
-            else:
-                print(f"[Traffic update] Empty features: {data}")
-
+                if nearby_features:
+                    latest_traffic = {"features": nearby_features}
         except Exception as e:
             print("[Traffic update error]:", e)
 
