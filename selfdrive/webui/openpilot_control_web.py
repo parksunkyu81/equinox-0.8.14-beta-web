@@ -17,8 +17,8 @@ PARAM_FILE = "/data/params.json"
 GPS_PORT = 11123
 last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
 
-# ---------------- 최신 트래픽 캐시 초기값 ----------------
-latest_traffic = {"features": []}  # 빈 구조라도 존재하도록 초기화
+# ---------------- 최신 트래픽 캐시 ----------------
+latest_traffic_cache = {"features": []}
 
 # ------------------ 파일 I/O 안전 처리 ------------------
 save_lock = threading.Lock()
@@ -26,15 +26,9 @@ save_lock = threading.Lock()
 # ------------------- Tmap 교통상황 ---------------------- #
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"  # 발급 받은 AppKey로 교체
-SAMPLE_INTERVAL = 2  # 샘플링 간격 2m
-SEARCH_RADIUS = 150  # GPS 주변 탐색 반경
-TRAFFIC_UPDATE_INTERVAL = 2  # 초 단위 갱신
+SEARCH_RADIUS = 200  # m
+TRAFFIC_UPDATE_INTERVAL = 5  # 초
 
-# ---------------- GPS 가져오기 ----------------
-def get_current_gps():
-    if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
-        return last_gps_status["lat"], last_gps_status["lon"]
-    return None, None
 
 # ---------------- 거리 계산 ----------------
 def haversine(lat1, lon1, lat2, lon2):
@@ -42,127 +36,104 @@ def haversine(lat1, lon1, lat2, lon2):
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
     dphi = math.radians(lat2 - lat1)
     dlambda = math.radians(lon2 - lon1)
-    a = math.sin(dphi/2)**2 + math.cos(phi1)*math.cos(phi2)*math.sin(dlambda/2)**2
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
     return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
-# ---------------- 선분 샘플링 ----------------
-def sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL):
-    distance = haversine(lat1, lon1, lat2, lon2)
-    n_points = max(1, int(distance / interval_m))
-    points = [
-        (lat1 + (lat2 - lat1) * i / n_points,
-         lon1 + (lon2 - lon1) * i / n_points)
-        for i in range(n_points + 1)
-    ]
-    return points
+
+# ---------------- 좌표 normalize ----------------
+def normalize_coords(coords):
+    if not coords:
+        return []
+    if isinstance(coords[0], (int, float)):
+        return [coords]
+    if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (int, float)):
+        return coords
+    if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (list, tuple)):
+        return coords[0]
+    return []
+
 
 # ---------------- TMap traffic API 호출 ----------------
-def fetch_traffic_sync(lat, lon, TMAP_APPKEY=None):
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius={SEARCH_RADIUS}&zoomLevel=15"
-    headers = {"appKey": TMAP_APPKEY, "Accept": "application/json"}
+def fetch_traffic_sync(lat, lon):
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel=10"
+    headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=5)
     r.raise_for_status()
     return r.json()
 
-# ---------------- 좌표 안전 처리 ----------------
-def normalize_coords(coords):
-    if not coords: return []
-    # 단일 점
-    if isinstance(coords[0], (int, float)): return [coords]
-    # 선형 좌표
-    if isinstance(coords[0], (list, tuple)) and all(isinstance(c, (int,float)) for c in coords[0]): return coords
-    # 멀티선형
-    if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (list, tuple)):
-        return [pt for line in coords for pt in line if len(pt) >= 2]
-    return []
 
 # ---------------- 도로 상태 계산 ----------------
-def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
+def get_nearest_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     nearest = None
     min_dist = float("inf")
-    congestion_map = {0:"정보없음",1:"원활",2:"서행",3:"지체",4:"정체"}
-    roadtype_map = {"001":"고속도로","002":"도시고속도로","004":"주요도로","005":"터널",
-                    "006":"한강교량","007":"한강주변도로","013":"수도권 주요국도"}
+
+    congestion_map = {0: "정보없음", 1: "원활", 2: "서행", 3: "지체", 4: "정체"}
+    roadtype_map = {"001": "고속도로", "002": "도시고속도로", "004": "주요도로", "005": "터널",
+                    "006": "한강교량", "007": "한강주변도로", "013": "수도권 주요국도"}
 
     for f in features:
-        coords_raw = f.get("geometry", {}).get("coordinates", [])
-        props = f.get("properties", {})
-
-        coords = normalize_coords(coords_raw)
-        if len(coords) < 2: continue
-
-        for i in range(len(coords)-1):
+        coords = normalize_coords(f.get("geometry", {}).get("coordinates", []))
+        if len(coords) < 2:
+            continue
+        # 양 끝점만 거리 계산 → 부하 최소화
+        for i in range(len(coords) - 1):
             lon1, lat1 = coords[i][:2]
-            lon2, lat2 = coords[i+1][:2]
-            points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
-            for plat, plon in points:
+            lon2, lat2 = coords[i + 1][:2]
+            for plat, plon in [(lat1, lon1), (lat2, lon2)]:
                 dist = haversine(lat, lon, plat, plon)
                 if dist < min_dist and dist <= radius:
                     min_dist = dist
-                    nearest = props
+                    nearest = f.get("properties", {})
 
-    if nearest is None: return None
+    if nearest is None:
+        return {"speed": None, "congestion": "정보없음", "roadType": "정보없음"}
 
     return {
         "speed": nearest.get("speed"),
-        "congestion": congestion_map.get(nearest.get("congestion"), nearest.get("congestion","정보없음")),
-        "roadType": roadtype_map.get(str(nearest.get("roadType")), str(nearest.get("roadType"),"알수없음"))
+        "congestion": congestion_map.get(nearest.get("congestion"), "정보없음"),
+        "roadType": roadtype_map.get(str(nearest.get("roadType")), "알수없음")
     }
 
-# ---------------- 트래픽 갱신 개선 ----------------
+
+# ---------------- 트래픽 업데이트 스레드 ----------------
 def traffic_updater():
-    global latest_traffic
+    global latest_traffic_cache
     while True:
-        lat, lon = get_current_gps()
+        lat, lon = last_gps_status["lat"], last_gps_status["lon"]
         if lat is None or lon is None:
             time.sleep(1)
             continue
-
         try:
-            data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
+            data = fetch_traffic_sync(lat, lon)
             if "features" in data and data["features"]:
+                # radius 내 feature만 저장
                 nearby_features = []
                 for f in data["features"]:
                     coords = normalize_coords(f.get("geometry", {}).get("coordinates", []))
-                    if not coords: continue
-                    for i in range(len(coords)-1):
+                    if not coords:
+                        continue
+                    # 단순히 양 끝점 거리 확인
+                    for i in range(len(coords) - 1):
                         lon1, lat1 = coords[i][:2]
-                        lon2, lat2 = coords[i+1][:2]
-                        points = sample_line(lat1, lon1, lat2, lon2, interval_m=SAMPLE_INTERVAL)
-                        if any(haversine(lat, lon, plat, plon) <= SEARCH_RADIUS for plat, plon in points):
-                            props = f.get("properties", {})
-                            nearby_features.append({
-                                "geometry": f.get("geometry", {}),
-                                "properties": {**props}
-                            })
+                        lon2, lat2 = coords[i + 1][:2]
+                        if haversine(lat, lon, lat1, lon1) <= SEARCH_RADIUS or haversine(lat, lon, lat2,
+                                                                                         lon2) <= SEARCH_RADIUS:
+                            nearby_features.append(f)
                             break
-                if nearby_features:
-                    latest_traffic = {"features": nearby_features}
+                latest_traffic_cache = {"features": nearby_features}
         except Exception as e:
-            print("[Traffic update error]:", e)
-
+            print("[Traffic update error]", e)
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
 
 
 # ---------------- Flask 라우트 ----------------
 @app.route("/current_road_status")
 def current_road_status():
-    lat, lon = get_current_gps()
+    lat, lon = last_gps_status["lat"], last_gps_status["lon"]
     if lat is None or lon is None:
-        return Response(json.dumps({"error": "No GPS data"}, ensure_ascii=False),
-                        mimetype="application/json"), 503
-
-    if "features" not in latest_traffic or not latest_traffic["features"]:
-        return Response(json.dumps({"error": "No traffic data yet"}, ensure_ascii=False),
-                        mimetype="application/json"), 503
-
-    road = get_current_road_status(lat, lon, latest_traffic.get("features", []))
-    if road is None:
-        return Response(json.dumps({"error": "No nearby road found"}, ensure_ascii=False),
-                        mimetype="application/json"), 404
-
-    # 🔹 즉시 반환
-    return Response(json.dumps(road, ensure_ascii=False), mimetype="application/json")
+        return jsonify({"error": "No GPS data"}), 503
+    road = get_nearest_road_status(lat, lon, latest_traffic_cache.get("features", []))
+    return jsonify(road)
 
 
 
