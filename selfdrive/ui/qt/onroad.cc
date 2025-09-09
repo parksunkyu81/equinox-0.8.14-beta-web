@@ -847,20 +847,26 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     float textSize1 = 40.f;
 
     // === 엔진브레이크 ON/OFF 표시 ===
-    if (engineBrake_bool) {
+    if (engineBrake_bool && commaPedalPercent == 0) {
+      // EB 켜져 있고, 페달도 0 → 빨강 (투명도 유지)
       str3 = QString("EB:ON");
-      engineBrakeColor = QColor(120, 255, 120, 200);   // 초록
+      engineBrakeColor = QColor(254, 32, 32, 180);   // 빨강 반투명
+    } else if (engineBrake_bool) {
+      // EB 켜져 있으나 페달 있음 → 검정 투명
+      str3 = QString("EB:ON");
+      engineBrakeColor = QColor(0, 0, 0, 150);       // 검정 반투명
     } else {
+      // EB 꺼짐
       str3 = QString("EB:OFF");
-      engineBrakeColor = QColor(254, 32, 32, 200);     // 빨강
+      engineBrakeColor = QColor(0, 0, 0, 150);       // 검정 반투명
     }
 
     // 원 색상도 EB 상태에 따라 변경
     p.setPen(Qt::NoPen);
-    if (engineBrake_bool) {
-      p.setBrush(QColor(120, 255, 120, 200));   // 초록
+    if (engineBrake_bool && commaPedalPercent == 0) {
+      p.setBrush(QColor(254, 32, 32, 180));          // 빨강
     } else {
-      p.setBrush(QColor(254, 32, 32, 200));     // 빨강
+      p.setBrush(QColor(0, 0, 0, 100));              // 기본 검정 투명
     }
     p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
 
@@ -874,14 +880,12 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
     QColor pedalColor = QColor(155, 255, 155, 200);   // 연두
     if (commaPedalPercent == 0) {
-      pedalColor = QColor(254, 32, 32, 200);          // 페달 0일 때 빨강
-      // 원 색상도 빨강으로
-      p.setBrush(QColor(254, 32, 32, 200));
-      p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
+      pedalColor = QColor(0, 0, 0, 150);             // 페달 0일 때도 검정 투명
     }
     drawTextWithColor(p, x, y2 + 50, str4, pedalColor);
 
     p.setOpacity(1.0);
+
 
 
 
