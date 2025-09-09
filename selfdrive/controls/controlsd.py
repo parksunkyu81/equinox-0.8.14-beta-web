@@ -99,7 +99,7 @@ class Controls:
             self.sm = messaging.SubMaster(
                 ['deviceState', 'pandaStates', 'peripheralState', 'modelV2', 'liveCalibration',
                  'driverMonitoringState', 'longitudinalPlan', 'lateralPlan', 'liveLocationKalman', 'dynamicFollowData',
-                 'managerState', 'liveParameters', 'radarState',
+                 'managerState', 'liveParameters', 'radarState', 'roadLimitSpeed',
                  'liveTorqueParameters'] + self.camera_packets + joystick_packet,
                 ignore_alive=ignore, ignore_avg_freq=['radarState', 'longitudinalPlan'])
 
@@ -1191,6 +1191,9 @@ class Controls:
         # comma pedal degree (20250826)
         controlsState.commaPedalPercent = float(self.comma_pedal)
         #print(f"comma_pedal={self.comma_pedal:.2f}")
+
+        # is highway check (20250909)
+        controlsState.isHighway = bool(self.sm['roadLimitSpeed'].isHighway)
 
         controlsState.totalCameraOffset = totalCameraOffset
 

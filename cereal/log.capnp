@@ -635,6 +635,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   brakeBias @94 :Float32;
   accelBias @95 :Float32;
   accelProfile @96 :Text;
+  isHighway @97 :Bool;
 
   enum OpenpilotState @0xdbe58b96d2d1ac61 {
     disabled @0;

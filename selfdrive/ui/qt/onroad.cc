@@ -1646,10 +1646,18 @@ void NvgWindow::drawDebugText(QPainter &p) {
   // --- min_tr, tr_safety_scale ---
   float min_tr = controls_state.getMinTR();
   float tr_safety_scale = controls_state.getGlobalDfMod();
+  QString isHighwayStr;
 
-  QString strAccel  = QString("Accel profile       : %1").arg(accel_profile);
-  QString strDist   = QString("Distance profile    : %1").arg(distance_profile);
+  bool isHighway = controls_state.getIsHighway();
+  if (torqueLiveValid) {
+        isHighwayStr = "Highway";
+  } else {
+        isHighwayStr = "city street";
+  }
+
+  QString strProfile; strProfile.sprintf("Accel profile : %1, Distance profile : %1", accel_profile, distance_profile);
   QString strTR; strTR.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
+  QString strIsHighway = QString("Road type : %1").arg(distance_profile);
 
   // --- draw ---
   configFont(p, "Open Sans", 35, "Bold");
@@ -1682,6 +1690,11 @@ void NvgWindow::drawDebugText(QPainter &p) {
   bottom_y += 60;
   textRect = QRect(text_x, bottom_y, textWidth, textHeight);
   p.drawText(textRect, Qt::AlignLeft, strTR);
+
+  // 5) 도로 정보 (주황색)
+  bottom_y += 60;
+  textRect = QRect(text_x, bottom_y, textWidth, textHeight);
+  p.drawText(textRect, Qt::AlignLeft, isHighwayStr);
 }
 
 

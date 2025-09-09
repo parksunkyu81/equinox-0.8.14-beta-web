@@ -578,7 +578,7 @@ class DynamicFollow:
             safe_dist = v_ego * TR_target_dyn
 
             # 도로 타입 판정 (PSK)
-            road_type = bool(self.sm['RoadLimitSpeed'].isHighway)
+            road_type = bool(self.sm['roadLimitSpeed'].isHighway)
 
             if road_type == False:  # 시내
                 # 시내에서는 좁은 거리에서도 적극 제동
