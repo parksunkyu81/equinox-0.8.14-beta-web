@@ -131,9 +131,16 @@ def traffic_updater():
 def current_road_status():
     lat, lon = last_gps_status["lat"], last_gps_status["lon"]
     if lat is None or lon is None:
-        return jsonify({"error": "No GPS data"}), 503
+        return Response(
+            json.dumps({"error": "GPS 데이터 없음"}, ensure_ascii=False),
+            mimetype="application/json; charset=utf-8"
+            , status=503)
+
     road = get_nearest_road_status(lat, lon, latest_traffic_cache.get("features", []))
-    return jsonify(road)
+    return Response(
+        json.dumps(road, ensure_ascii=False),
+        mimetype="application/json; charset=utf-8"
+    )
 
 
 
