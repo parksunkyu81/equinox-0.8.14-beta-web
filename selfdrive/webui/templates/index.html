@@ -323,12 +323,13 @@ let gpsInterval = null;
 
 // 안전하고 견고한 업데이트 함수
 function startGPSAutoUpdate(intervalMs = 1000) {
-    // 기존 타이머 정리
     if (gpsInterval) clearInterval(gpsInterval);
 
     gpsInterval = setInterval(async () => {
+        let gpsToPass = null; // 초기값
+        let gpsErrorMsg = null;
+
         try {
-            // 타임아웃 처리(네트워크 응답이 오래 걸리면 요청 취소)
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 5000);
 
@@ -339,52 +340,42 @@ function startGPSAutoUpdate(intervalMs = 1000) {
 
             const data = await res.json();
 
-            // 숫자형으로 안전하게 변환 (문자열로 올 수도 있으므로)
             const lat = (typeof data.lat === "number") ? data.lat : (parseFloat(data.lat) || null);
             const lon = (typeof data.lon === "number") ? data.lon : (parseFloat(data.lon) || null);
             const speed = (typeof data.speed === "number") ? data.speed : (parseFloat(data.speed) || null);
 
-            latestGpsData = { lat, lon, speed, raw: data };
-
-            // 콘솔에 보기 쉽게 찍기
-            //console.log("latestGpsData:", latestGpsData);
-
-            // 현재 선택된 프로파일 식별 (안전하게 처리)
-            const selectedBtn = document.querySelector("#profile_buttons .selected");
-            let profileKey = "custom";
-            if (selectedBtn && selectedBtn.textContent) {
-                const selText = selectedBtn.textContent.trim();
-                profileKey = Object.keys(PROFILE_NAMES).find(k => (PROFILE_NAMES[k] === selText)) || "custom";
+            if (lat !== null && lon !== null && speed !== null) {
+                latestGpsData = { lat, lon, speed, raw: data };
+                gpsToPass = latestGpsData;
+            } else {
+                gpsErrorMsg = "GPS 신호 없음";
             }
-
-            // 현재 상태 취득
-            const state = getCurrentState();
-
-            // GPS가 유효할 때만 전달 (없으면 null로 전달)
-            const gpsToPass = (lat !== null && lon !== null && speed !== null) ? latestGpsData : null;
-
-            // 화면 갱신 (updateProfileDetails 내부에서 gpsData 방어적으로 사용해야 함)
-            updateProfileDetails(profileKey, state, gpsToPass);
 
         } catch (err) {
-            // AbortError면 타임아웃, 그 외는 네트워크/파싱 에러
             if (err.name === "AbortError") {
-                console.warn("GPS fetch aborted (timeout).");
+                gpsErrorMsg = "GPS 요청 시간 초과";
             } else {
-                console.error("startGPSAutoUpdate error:", err);
+                gpsErrorMsg = "GPS 오류: " + err.message;
             }
-
-            // 에러가 나더라도 가능한 정보로 UI 갱신 시도 (latestGpsData가 있으면 사용)
-            try {
-                const selectedBtn = document.querySelector("#profile_buttons .selected");
-                const profileKey = (selectedBtn && selectedBtn.textContent)
-                    ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
-                    : "custom";
-                updateProfileDetails(profileKey, getCurrentState(), latestGpsData || null);
-            } catch (e2) {
-                console.error("Failed to update profile details after GPS error:", e2);
-            }
+            console.error(err);
         }
+
+        // 화면 갱신
+        try {
+            const selectedBtn = document.querySelector("#profile_buttons .selected");
+            const profileKey = (selectedBtn && selectedBtn.textContent)
+                ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
+                : "custom";
+
+            const state = getCurrentState();
+
+            // gpsToPass가 없으면 에러 메시지를 전달
+            updateProfileDetails(profileKey, state, gpsToPass, gpsErrorMsg);
+
+        } catch (e2) {
+            console.error("Failed to update profile details after GPS error:", e2);
+        }
+
     }, intervalMs);
 }
 
