@@ -101,12 +101,12 @@ def calc_cruise_accel_limits(v_ego: float, has_lead: bool):
           style_val = float(Params().get("DriverAccelStyle", encoding="utf8"))
       except Exception:
           style_val = 1.0
-      tbl = MODE_TABLES["TRAFFIC"]
+      tbl = MODE_TABLES["TRAFFIC"]  # AUTO 모드일 경우, 기본은 "TRAFFIC" 테이블 사용
       a_cruise_max_follow = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_FOLLOW"])
       a_cruise_max_nolead = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_NOLEAD"])
-      a_cruise_max = min(a_cruise_max_follow, a_cruise_max_nolead) * style_val
+      a_cruise_max = min(a_cruise_max_follow, a_cruise_max_nolead) * style_val  # style_val 곱해서 운전자 성향 반영
   else:
-      tbl = MODE_TABLES[profile]
+      tbl = MODE_TABLES[profile]  # 운전자 성향은 반영하지 않음
       a_cruise_max_follow = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_FOLLOW"])
       a_cruise_max_nolead = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_NOLEAD"])
       a_cruise_max = min(a_cruise_max_follow, a_cruise_max_nolead)
