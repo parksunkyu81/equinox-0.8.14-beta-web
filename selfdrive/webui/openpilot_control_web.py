@@ -16,7 +16,6 @@ PARAM_FILE = "/data/params.json"
 # ---------------- GPS 수신 관련 ----------------
 GPS_PORT = 11123
 last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
-last_api_gps = {"lat": None, "lon": None}
 
 # ------------------ 파일 I/O 안전 처리 ------------------
 save_lock = threading.Lock()
@@ -24,16 +23,12 @@ save_lock = threading.Lock()
 # ------------------- Tmap 교통상황 ---------------------- #
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"
-TRAFFIC_UPDATE_INTERVAL = 5  # 초 (API 호출 간격, 5~10 추천)
-SEARCH_RADIUS = 300          # m (주변 도로 반경)
-SAMPLE_INTERVAL = 5          # m (선분 샘플링 간격)
-ZOOM_LEVEL = 14              # TMap ZoomLevel
+TRAFFIC_UPDATE_INTERVAL = 5  # 초
+SEARCH_RADIUS = 300          # m
+SAMPLE_INTERVAL = 5          # m
+ZOOM_LEVEL = 14
 
-# === Flask ===
-app = Flask(__name__)
-latest_traffic = {"features": []}
-
-# === 거리 계산 ===
+# === 거리 계산 (haversine) ===
 def haversine(lat1, lon1, lat2, lon2):
     R = 6371000
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
@@ -42,41 +37,65 @@ def haversine(lat1, lon1, lat2, lon2):
     a = math.sin(dphi/2)**2 + math.cos(phi1)*math.cos(phi2)*math.sin(dlambda/2)**2
     return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1-a))
 
-# === 좌표 정규화 ===
-def segments_from_coords(coords):
-    if not coords:
-        return []
-    if isinstance(coords[0], (int, float)):
-        return [[coords]]
-    if isinstance(coords[0], (list, tuple)) and isinstance(coords[0][0], (int, float)):
-        return [list(coords)]
-    segs = []
-    for item in coords:
-        segs.extend(segments_from_coords(item))
-    return segs
+# === NMEA 변환 ===
+def nmea_to_decimal(coord, direction, is_lat=True):
+    if not coord or coord == "0":
+        return None
+    try:
+        if is_lat:
+            degrees = float(coord[:2])
+            minutes = float(coord[2:])
+        else:  # 경도
+            degrees = float(coord[:3])
+            minutes = float(coord[3:])
+        decimal = degrees + minutes / 60.0
+        if direction in ["S", "W"]:
+            decimal = -decimal
+        return decimal
+    except Exception:
+        return None
 
-# === bbox 필터 (빠른 제외) ===
-def bbox_too_far(lat, lon, seg, radius_m):
-    lons = [p[0] for p in seg if isinstance(p[0], (int,float))]
-    lats = [p[1] for p in seg if isinstance(p[1], (int,float))]
-    if not lons or not lats:
-        return True
-    min_lon, max_lon = min(lons), max(lons)
-    min_lat, max_lat = min(lats), max(lats)
-    deg_margin = radius_m / 111000.0
-    if lat < (min_lat - deg_margin) or lat > (max_lat + deg_margin):
-        return True
-    if lon < (min_lon - deg_margin) or lon > (max_lon + deg_margin):
-        return True
-    return False
+# === GPS Listener ===
+def gps_listener():
+    global last_gps_status
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("", GPS_PORT))
+    sock.setblocking(False)
+    print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
-# === 선분 샘플링 ===
-def sample_line(lat1, lon1, lat2, lon2, interval_m=5):
-    dist = haversine(lat1, lon1, lat2, lon2)
-    n = max(1, int(dist / interval_m))
-    return [(lat1 + (lat2 - lat1) * i / n, lon1 + (lon2 - lon1) * i / n) for i in range(n+1)]
+    last_received_time = 0
+    while True:
+        try:
+            data, addr = sock.recvfrom(1024)
+            line = data.decode("utf-8", errors="ignore").strip()
+            if line.startswith("$GPRMC"):
+                parts = line.split(",")
+                if len(parts) >= 12 and parts[2] == "A":  # 위치 유효
+                    lat = nmea_to_decimal(parts[3], parts[4], is_lat=True)
+                    lon = nmea_to_decimal(parts[5], parts[6], is_lat=False)
+                    speed_knots = float(parts[7]) if parts[7] else None
+                    speed_kmh = round(speed_knots * 1.852, 2) if speed_knots is not None else None
 
-# === Tmap API 호출 ===
+                    last_gps_status = {
+                        "lat": round(lat, 6) if lat else None,
+                        "lon": round(lon, 6) if lon else None,
+                        "speed": speed_kmh or 0.0
+                    }
+                    last_received_time = time.time()
+                    print("[GPS] Updated:", last_gps_status)
+        except BlockingIOError:
+            pass
+        except Exception as e:
+            print(f"[GPS] Error: {e}")
+            last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
+
+        # 3초 이상 데이터 없으면 초기화
+        if time.time() - last_received_time > 3:
+            last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
+
+        time.sleep(0.1)
+
+# === Tmap API ===
 def fetch_traffic(lat, lon):
     url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel={ZOOM_LEVEL}"
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
@@ -84,67 +103,40 @@ def fetch_traffic(lat, lon):
     r.raise_for_status()
     return r.json()
 
-# === GPS 모듈 (openpilot에서 받아오기 or 테스트용) ===
-def get_current_gps():
-    # TODO: 실제 OpenPilot GPS 연동 필요
-    # 임시 테스트용 (서울시청)
-    return 37.5665, 126.9780
-
-# === 도로 상태 업데이트 ===
+# === Traffic Updater ===
 def traffic_updater():
     global latest_traffic
     while True:
-        lat, lon = get_current_gps()
-        print('lat : ', lat)
-        print('lon : ', lon)
-        try:
-            data = fetch_traffic(lat, lon)
-            features = data.get("features", []) or []
-            nearby = []
+        lat, lon = last_gps_status.get("lat"), last_gps_status.get("lon")
+        if lat and lon:  # GPS가 있어야 요청
+            try:
+                data = fetch_traffic(lat, lon)
+                features = data.get("features", [])
+                nearby = []
 
-            for f in features:
-                geom = f.get("geometry", {}) or {}
-                props = f.get("properties", {}) or {}
-                segments = segments_from_coords(geom.get("coordinates", []))
+                for f in features:
+                    props = f.get("properties", {})
+                    nearby.append({
+                        "speed": props.get("speed"),
+                        "congestion": props.get("congestion"),
+                        "roadType": props.get("roadType"),
+                        "trafficIndex": props.get("trafficIndex")
+                    })
 
-                for seg in segments:
-                    if bbox_too_far(lat, lon, seg, SEARCH_RADIUS):
-                        continue
-                    # 선분 거리 검사
-                    for i in range(len(seg)-1):
-                        lon1, lat1 = seg[i][0], seg[i][1]
-                        lon2, lat2 = seg[i+1][0], seg[i+1][1]
-                        for plat, plon in sample_line(lat1, lon1, lat2, lon2, SAMPLE_INTERVAL):
-                            if haversine(lat, lon, plat, plon) <= SEARCH_RADIUS:
-                                nearby.append({
-                                    "speed": props.get("speed"),
-                                    "congestion": props.get("congestion"),
-                                    "roadType": props.get("roadType"),
-                                    "trafficIndex": props.get("trafficIndex")
-                                })
-                                break
-                        else:
-                            continue
-                        break
-
-            latest_traffic = {"features": nearby}
-            print(f"[Traffic update] {len(nearby)} nearby features (total raw: {len(features)})")
-
-        except Exception as e:
-            print("[Traffic update error]", e)
+                latest_traffic = {"features": nearby}
+                print(f"[Traffic] {len(nearby)} roads near ({lat},{lon})")
+            except Exception as e:
+                print("[Traffic error]", e)
 
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
 
-# === Flask Endpoint ===
-@app.route("/current_road_status")
-def current_road_status():
-    return app.response_class(
-        response=json.dumps(latest_traffic, ensure_ascii=False),
-        status=200,
-        mimetype="application/json"
-    )
-
-
+        @app.route("/current_road_status")
+        def current_road_status():
+            return app.response_class(
+                response=json.dumps(latest_traffic, ensure_ascii=False),
+                status=200,
+                mimetype="application/json"
+            )
 
 
 # -------------------------------------------------------- #
