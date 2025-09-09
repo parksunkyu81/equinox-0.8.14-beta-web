@@ -333,6 +333,8 @@ function startGPSAutoUpdate() {
                 ? Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent)
                 : "custom";
 
+            console.log("latestGpsData:", latestGpsData);
+
             // GPS 포함해서 프로파일 정보 갱신
             updateProfileDetails(profileKey, getCurrentState(), latestGpsData);
 
