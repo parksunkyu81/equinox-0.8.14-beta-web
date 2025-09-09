@@ -526,7 +526,7 @@ void NvgWindow::drawHud(QPainter &p) {
   QString infoText;
   QString liveValidStr;
 
-  bool torqueLiveValid = controls_state.getTorqueLiveValid();
+  //bool torqueLiveValid = controls_state.getTorqueLiveValid();
   if (torqueLiveValid) {
         liveValidStr = "ON";
   } else {
@@ -818,7 +818,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.setOpacity(1.0);*/
 
   // 2. long control state
-  x = radius / 2 + (bdr_s * 2) + (radius + 50);
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 3);
   int longControlState = (int)controls_state.getLongControlState();
   const char* long_state[] = {"off", "pid", "stopping", "starting"};
   p.setPen(Qt::NoPen);
@@ -836,8 +836,8 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.setOpacity(1.0);
 
 
-  // 3. Engine brake
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
+  // 2. Engine brake
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 1);
 
   bool engineBrake_bool = controls_state.getEngineBrake();
   int commaPedalPercent = (int)controls_state.getCommaPedalPercent();
@@ -873,7 +873,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
 
   // 4. PEDAL
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 3);
+  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
   float accel = car_control.getActuators().getAccel();
 
   p.setPen(Qt::NoPen);
@@ -1655,9 +1655,11 @@ void NvgWindow::drawDebugText(QPainter &p) {
         isHighwayStr = "city street";
   }
 
-  QString strProfile; strProfile.sprintf("Accel profile : %1, Distance profile : %1", accel_profile, distance_profile);
+  QString strProfile = QString("Accel profile : %1, Distance profile : %2")
+                         .arg(accel_profile)
+                         .arg(distance_profile);
   QString strTR; strTR.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
-  QString strIsHighway = QString("Road type : %1").arg(distance_profile);
+  QString strIsHighway = QString("Road type : %1").arg(isHighwayStr);
 
   // --- draw ---
   configFont(p, "Open Sans", 35, "Bold");
@@ -1679,22 +1681,17 @@ void NvgWindow::drawDebugText(QPainter &p) {
   // 2) Accel profile (주황색)
   p.setPen(QColor(255, 140, 0, 255));
   textRect = QRect(text_x, bottom_y, textWidth, textHeight);
-  p.drawText(textRect, Qt::AlignLeft, strAccel);
+  p.drawText(textRect, Qt::AlignLeft, strProfile);
 
-  // 3) Distance profile (주황색)
-  bottom_y += 60;
-  textRect = QRect(text_x, bottom_y, textWidth, textHeight);
-  p.drawText(textRect, Qt::AlignLeft, strDist);
-
-  // 4) TR 정보 (주황색)
+  // 3) TR 정보 (주황색)
   bottom_y += 60;
   textRect = QRect(text_x, bottom_y, textWidth, textHeight);
   p.drawText(textRect, Qt::AlignLeft, strTR);
 
-  // 5) 도로 정보 (주황색)
+  // 4) 도로 정보 (주황색)
   bottom_y += 60;
   textRect = QRect(text_x, bottom_y, textWidth, textHeight);
-  p.drawText(textRect, Qt::AlignLeft, isHighwayStr);
+  p.drawText(textRect, Qt::AlignLeft, strIsHighway);
 }
 
 
