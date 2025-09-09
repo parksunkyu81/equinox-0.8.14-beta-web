@@ -308,21 +308,22 @@ function applyProfile(name){
     saveCurrentState(name);
 }
 
+// ----- 커스텀 감지 -----
 function detectCustomAndSave(){
-    const state=getCurrentState();
-    let matchedKey=null;
+    const state = getCurrentState();
+    let matchedKey = null;
     Object.keys(PROFILES).forEach(key=>{
-        const p=PROFILES[key];
-        if(p.distanceProfile===state.distanceProfile &&
-           p.accelProfile===state.accelProfile &&
-           String(p.minTR)===state.minTR &&
-           String(p.globalDfMod)===state.globalDfMod){
-            matchedKey=key;
+        const p = PROFILES[key];
+        if (p.distanceProfile === state.distanceProfile &&
+            p.accelProfile === state.accelProfile &&
+            String(p.minTR) === state.minTR &&
+            String(p.globalDfMod) === state.globalDfMod){
+            matchedKey = key;
         }
     });
-    const profileKey=matchedKey||"custom";
-    if(profileKey!=="custom") createProfileButtons(profileKey);
-    updateProfileDetails(profileKey,state);
+    const profileKey = matchedKey || "custom";
+    createProfileButtons(profileKey); // 버튼 갱신
+    updateProfileDetails(profileKey, state);
     saveCurrentState(profileKey);
 }
 
