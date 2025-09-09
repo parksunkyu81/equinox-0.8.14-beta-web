@@ -439,6 +439,8 @@ function getAccelSliderColor(value) {
 }
 
 // -------------------- GPS 1초 갱신 --------------------
+let gpsInterval = null;
+
 function startGPSAutoUpdate() {
     if(gpsInterval) clearInterval(gpsInterval);
     gpsInterval = setInterval(async () => {
@@ -455,6 +457,12 @@ function startGPSAutoUpdate() {
         }
     }, 1000); // 1초 주기
 }
+
+// 페이지 로드 시 자동 호출
+window.onload = function() {
+    startGPSAutoUpdate();
+};
+
 </script>
 </body>
 </html>
