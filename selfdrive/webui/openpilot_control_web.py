@@ -16,6 +16,9 @@ PARAM_FILE = "/data/params.json"
 # ---------------- GPS 수신 관련 ----------------
 GPS_PORT = 11123
 last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
+gps_error_count = 0
+gps_thread_active = True
+GPS_ERROR_LIMIT = 10
 
 # ------------------ 파일 I/O 안전 처리 ------------------
 save_lock = threading.Lock()
@@ -255,9 +258,16 @@ def update_json():
 # ---------------- GPS 상태 ----------------
 @app.route("/gps_status")
 def gps_status():
+    global gps_error_count, gps_thread_active
     if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
+        gps_error_count = 0  # 정상 데이터 수신 시 카운트 초기화
         return jsonify(last_gps_status)
     else:
+        gps_error_count += 1
+        print(f"[GPS] No data received, error count: {gps_error_count}")
+        if gps_error_count >= GPS_ERROR_LIMIT:
+            gps_thread_active = False  # GPS 스레드 종료
+            print("[GPS] Error limit reached, stopping GPS listener thread.")
         return jsonify({"error": "No GPS data"}), 503
 
 # ---------------- GPS 상태 가져오기 ----------------
@@ -285,15 +295,15 @@ def get_current_gps():
 
 
 def gps_listener():
-    global last_gps_status
+    global last_gps_status, gps_thread_active
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("", GPS_PORT))
-    sock.setblocking(False)  # 논블로킹 모드 (데이터 없으면 바로 넘어감, 프로그램 멈추지 않음)
+    sock.setblocking(False)
     print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
     last_received_time = 0
 
-    while True:
+    while gps_thread_active:  # 플래그 체크
         try:
             data, addr = sock.recvfrom(1024)
             line = data.decode("utf-8", errors="ignore").strip()
@@ -311,24 +321,18 @@ def gps_listener():
                         "speed": speed_kmh
                     }
                     last_received_time = time.time()
-                    #print("[GPS] Updated:", last_gps_status)
-                else:
-                    # GPS 데이터 무효
-                    last_gps_status = {"lat": None, "lon": None, "speed": None}
-                    print("[GPS] Invalid GPS signal, set to None")
         except BlockingIOError:
-            # 데이터 없음
             pass
         except Exception as e:
-            # 기타 오류 발생 시 초기화
             last_gps_status = {"lat": None, "lon": None, "speed": None}
-            print(f"[GPS] Error: {e}, resetting to None")
+            print(f"[GPS] Error: {e}")
 
-        # 마지막 수신 5초 경과 시 초기화
         if time.time() - last_received_time > 3:
             last_gps_status = {"lat": None, "lon": None, "speed": None}
 
-        time.sleep(0.1)  # CPU 부담 줄이기
+        time.sleep(0.1)
+
+    print("[GPS] Listener thread terminated.")
 
 def load_params():
     if os.path.exists(PARAM_FILE):
