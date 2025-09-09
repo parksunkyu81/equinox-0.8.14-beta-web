@@ -7,14 +7,12 @@
 <style>
 body {
     font-family: Arial, sans-serif; background: #000; margin: 0; padding: 10px; color: #fff;
-    min-height: 100vh;   /* 화면 크기만큼 딱 채움 */
-    overflow-x: hidden;  /* 가로 스크롤 제거 */
-    overflow-y: auto;    /* 세로 스크롤은 필요할 때만 */
+    min-height: 100vh;
+    overflow-x: hidden;
+    overflow-y: auto;
 }
 .section-box { background: #333; border: 2px solid #555; border-radius: 10px; padding: 15px; margin-bottom: 15px; box-shadow: 0 2px 6px rgba(0,0,0,0.6);}
-.section-box:last-of-type {
-  margin-bottom: 0;    /* 마지막 섹션 아래 여백 제거 */
-}
+.section-box:last-of-type { margin-bottom: 0; }
 .section-box h2 { margin-top:0; font-size:18px; margin-bottom:10px; color:#4caf50; }
 button {
     display:block;
@@ -38,58 +36,17 @@ select { width:100%; padding:10px; font-size:22px; border-radius:6px; border:1px
     button { padding:10px; font-size:14px; }
     select { padding:8px; font-size:14px; }
 }
-
-#profile_buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 7px; /* 버튼 가로/옆 간격 그대로 */
-}
-
-#profile_buttons button {
-    flex: 1 1 calc(45% - 5px); /* 기존 50% → 45%로 10% 축소 */
+#profile_buttons, #dist_buttons, #accel_buttons { display: flex; flex-wrap: wrap; gap: 7px; }
+#profile_buttons button, #dist_buttons button, #accel_buttons button {
+    flex: 1 1 calc(45% - 5px);
     box-sizing: border-box;
-    height: 49px;      /* 버튼 높이 그대로 */
-    font-size: 18px;   /* 버튼 글자 크기 그대로 */
-    margin-bottom: 2px;/* 기존 5px → 4px로 20% 축소 */
+    height: 49px;
+    font-size: 18px;
+    margin-bottom: 2px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
-
-#dist_buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 7px; /* 버튼 가로/옆 간격 그대로 */
-}
-
-#dist_buttons button {
-    flex: 1 1 calc(45% - 5px); /* 기존 50% → 45%로 10% 축소 */
-    box-sizing: border-box;
-    height: 49px;      /* 버튼 높이 그대로 */
-    font-size: 18px;   /* 버튼 글자 크기 그대로 */
-    margin-bottom: 2px;/* 기존 5px → 4px로 20% 축소 */
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-#accel_buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 7px; /* 버튼 가로/옆 간격 그대로 */
-}
-
-#accel_buttons button {
-    flex: 1 1 calc(45% - 5px); /* 기존 50% → 45%로 10% 축소 */
-    box-sizing: border-box;
-    height: 49px;      /* 버튼 높이 그대로 */
-    font-size: 18px;   /* 버튼 글자 크기 그대로 */
-    margin-bottom: 2px;/* 기존 5px → 4px로 20% 축소 */
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
 input[type="range"] {
     width: 100%;
     margin-top: 5px;
@@ -100,7 +57,6 @@ input[type="range"] {
     outline: none;
     pointer-events: none;
 }
-
 input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
     width: 18px;
@@ -109,33 +65,20 @@ input[type="range"]::-webkit-slider-thumb {
     background: #fff;
     pointer-events: none;
 }
-
-p {
-    color: #ccc;
-}
-
+p { color: #ccc; }
 @media (max-width: 700px) {
-    .radio-group {
-        flex-direction: column;
-    }
-    .select-inline {
-        flex-direction: column;
-        align-items: flex-start;
-    }
+    .radio-group { flex-direction: column; }
+    .select-inline { flex-direction: column; align-items: flex-start; }
 }
-
 </style>
 </head>
 <body>
 
 <div class="section-box">
     <h2>현재 프로파일</h2>
-    <div id="profile_details" style="font-size:16px; color:#fff; margin-top:8px; line-height:1.4;">
-        <!-- 세부 내용 표시 -->
-    </div>
+    <div id="profile_details" style="font-size:16px; color:#fff; margin-top:8px; line-height:1.4;"></div>
 </div>
 
-<!-- 운전자 성향 -->
 <div class="section-box">
     <h2>운전자 성향</h2>
     <div>
@@ -186,42 +129,33 @@ p {
     </div>
 </div>
 
-<!-- GPS 상태 -->
 <div class="section-box">
     <h2>GPS 상태</h2>
-    <div id="gps-data" style="font-size:15px;color:#fff; margin-top:10px; background:#222; padding:10px; border-radius:8px; color:#fff;">
-    Loading...
-    </div>
+    <div id="gps-data" style="font-size:15px;color:#fff; margin-top:10px; background:#222; padding:10px; border-radius:8px;">Loading...</div>
 </div>
 
 <script>
 // 옵션 정의
-const DIST_OPTIONS = ["LONG", "MEDIUM", "SHORT", "AUTO"];
-const ACCEL_OPTIONS = ["ECO", "NORMAL", "SPORT", "TRAFFIC", "AUTO"];
+const DIST_OPTIONS = ["LONG","MEDIUM","SHORT","AUTO"];
+const ACCEL_OPTIONS = ["ECO","NORMAL","SPORT","TRAFFIC","AUTO"];
 const MIN_TR_OPTIONS = ["0.6","0.7","0.8","0.9","1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0"];
 const GLOBAL_DF_OPTIONS = ["1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0","2.1","2.2","2.3","2.4","2.5"];
 
-// 프로파일 정의
 const PROFILES = {
-    city_heavy: {distanceProfile: "SHORT", accelProfile: "TRAFFIC", minTR: "0.8", globalDfMod: "0.9"},
-    city_free: {distanceProfile: "MEDIUM", accelProfile: "NORMAL", minTR: "1.2", globalDfMod: "1.0"},
-    auto_city: {distanceProfile: "AUTO", accelProfile: "AUTO", minTR: "1.5", globalDfMod: "1.8"},
-    highway_heavy: {distanceProfile: "MEDIUM", accelProfile: "ECO", minTR: "1.5", globalDfMod: "1.2"},
-    highway_free: {distanceProfile: "LONG", accelProfile: "SPORT", minTR: "2.0", globalDfMod: "1.3"},
-    auto_highway: {distanceProfile: "AUTO", accelProfile: "AUTO", minTR: "1.2", globalDfMod: "1.5"}
+    city_heavy: {distanceProfile:"SHORT", accelProfile:"TRAFFIC", minTR:"0.8", globalDfMod:"0.9"},
+    city_free: {distanceProfile:"MEDIUM", accelProfile:"NORMAL", minTR:"1.2", globalDfMod:"1.0"},
+    auto_city: {distanceProfile:"AUTO", accelProfile:"AUTO", minTR:"1.5", globalDfMod:"1.8"},
+    highway_heavy: {distanceProfile:"MEDIUM", accelProfile:"ECO", minTR:"1.5", globalDfMod:"1.2"},
+    highway_free: {distanceProfile:"LONG", accelProfile:"SPORT", minTR:"2.0", globalDfMod:"1.3"},
+    auto_highway: {distanceProfile:"AUTO", accelProfile:"AUTO", minTR:"1.2", globalDfMod:"1.5"}
 };
 
 const PROFILE_NAMES = {
-    city_heavy: "막히는 시내",
-    city_free: "안 막히는 시내",
-    auto_city: "자동 시내",
-    highway_heavy: "막히는 고속도로",
-    highway_free: "안 막히는 고속도로",
-    auto_highway: "자동 고속도로",
-    custom: "커스텀"
+    city_heavy:"막히는 시내", city_free:"안 막히는 시내", auto_city:"자동 시내",
+    highway_heavy:"막히는 고속도로", highway_free:"안 막히는 고속도로",
+    auto_highway:"자동 고속도로", custom:"커스텀"
 };
 
-// 현재 상태 가져오기
 function getCurrentState() {
     return {
         distanceProfile: document.querySelector("#dist_buttons .selected")?.textContent || DIST_OPTIONS[0],
@@ -231,64 +165,47 @@ function getCurrentState() {
     };
 }
 
-// 세부정보 표시
-function updateProfileDetails(profileName, state) {
+function updateProfileDetails(profileName,state){
     const detailsDiv = document.getElementById("profile_details");
-    detailsDiv.innerHTML = `
-        <strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName] || "커스텀"}<br>
+    detailsDiv.innerHTML = `<strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName]||"커스텀"}<br>
         <strong style="color:orange;">Distance Profile:</strong> ${state.distanceProfile}<br>
         <strong style="color:orange;">Accel Profile:</strong> ${state.accelProfile}<br>
         <strong style="color:orange;">Min TR:</strong> ${state.minTR}<br>
-        <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}
-    `;
+        <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}`;
 }
 
-// 서버 저장
-function saveCurrentState(profileName) {
+function saveCurrentState(profileName){
     const state = getCurrentState();
-    fetch("/update_json", {
-        method: "POST",
-        headers: {"Content-Type":"application/json"},
-        body: JSON.stringify({currentProfile: profileName, ...state})
-    }).catch(err => console.error("JSON save error:", err));
-    fetch("/update_params", {
-        method: "POST",
-        headers: {"Content-Type":"application/json"},
-        body: JSON.stringify(state)
-    }).catch(err => console.error("params.put save error:", err));
+    fetch("/update_json",{method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({currentProfile:profileName,...state})}).catch(err=>console.error("JSON save error:",err));
+    fetch("/update_params",{method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(state)}).catch(err=>console.error("params.put save error:",err));
 }
 
-// 프로파일 버튼 생성
-function createProfileButtons(selectedProfile) {
-    const container = document.getElementById("profile_buttons");
-    container.innerHTML = "";
-
-    Object.keys(PROFILES).forEach(key => {
-        const btn = document.createElement("button");
-        btn.textContent = PROFILE_NAMES[key];
-        if (key === selectedProfile) btn.classList.add("selected");
-        btn.onclick = () => applyProfile(key);
+function createProfileButtons(selectedProfile){
+    const container=document.getElementById("profile_buttons");
+    container.innerHTML="";
+    Object.keys(PROFILES).forEach(key=>{
+        const btn=document.createElement("button");
+        btn.textContent=PROFILE_NAMES[key];
+        if(key===selectedProfile) btn.classList.add("selected");
+        btn.onclick=()=>applyProfile(key);
         container.appendChild(btn);
     });
-
-    // 커스텀 버튼
-    const customBtn = document.createElement("button");
-    customBtn.textContent = PROFILE_NAMES["custom"];
-    if (selectedProfile === "custom") customBtn.classList.add("selected");
-    customBtn.onclick = () => applyCustomProfile();
+    const customBtn=document.createElement("button");
+    customBtn.textContent=PROFILE_NAMES["custom"];
+    if(selectedProfile==="custom") customBtn.classList.add("selected");
+    customBtn.onclick=()=>applyCustomProfile();
     container.appendChild(customBtn);
 }
 
-// 버튼 생성
-function createButtons(containerId, options, selectedValue) {
-    const container = document.getElementById(containerId);
-    container.innerHTML = "";
-    const strSelected = String(selectedValue);
-    options.forEach(opt => {
-        const btn = document.createElement("button");
-        btn.textContent = opt;
-        if(opt === strSelected) btn.classList.add("selected");
-        btn.onclick = () => {
+function createButtons(containerId,options,selectedValue){
+    const container=document.getElementById(containerId);
+    container.innerHTML="";
+    const strSelected=String(selectedValue);
+    options.forEach(opt=>{
+        const btn=document.createElement("button");
+        btn.textContent=opt;
+        if(opt===strSelected) btn.classList.add("selected");
+        btn.onclick=()=>{
             Array.from(container.children).forEach(b=>b.classList.remove("selected"));
             btn.classList.add("selected");
             detectCustomAndSave();
@@ -297,173 +214,154 @@ function createButtons(containerId, options, selectedValue) {
     });
 }
 
-// Select 생성
-function createSelect(containerId, options, selectedValue) {
-    const select = document.getElementById(containerId);
-    select.innerHTML = "";
-    const strSelected = String(selectedValue);
-    options.forEach(opt => {
-        const option = document.createElement("option");
-        option.value = opt;
-        option.textContent = opt;
-        if(opt === strSelected) option.selected = true;
+function createSelect(containerId,options,selectedValue){
+    const select=document.getElementById(containerId);
+    select.innerHTML="";
+    const strSelected=String(selectedValue);
+    options.forEach(opt=>{
+        const option=document.createElement("option");
+        option.value=opt;
+        option.textContent=opt;
+        if(opt===strSelected) option.selected=true;
         select.appendChild(option);
     });
-    select.onchange = detectCustomAndSave;
+    select.onchange=detectCustomAndSave;
 }
 
-// 기본 프로파일 적용
-function applyProfile(name) {
-    const profile = PROFILES[name];
-    if (!profile) return;
-
+function applyProfile(name){
+    const profile=PROFILES[name];
+    if(!profile) return;
     createProfileButtons(name);
-    createButtons("dist_buttons", DIST_OPTIONS, profile.distanceProfile);
-    createButtons("accel_buttons", ACCEL_OPTIONS, profile.accelProfile);
-    createSelect("minTR_select", MIN_TR_OPTIONS, profile.minTR);
-    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod);
-
-    updateProfileDetails(name, getCurrentState());
+    createButtons("dist_buttons",DIST_OPTIONS,profile.distanceProfile);
+    createButtons("accel_buttons",ACCEL_OPTIONS,profile.accelProfile);
+    createSelect("minTR_select",MIN_TR_OPTIONS,profile.minTR);
+    createSelect("globalDF_select",GLOBAL_DF_OPTIONS,profile.globalDfMod);
+    updateProfileDetails(name,getCurrentState());
     saveCurrentState(name);
 }
 
-// 커스텀 감지 + 저장
-function detectCustomAndSave() {
-    const state = getCurrentState();
-    let matchedKey = null;
-    Object.keys(PROFILES).forEach(key => {
-        const p = PROFILES[key];
-        if(p.distanceProfile === state.distanceProfile &&
-           p.accelProfile === state.accelProfile &&
-           String(p.minTR) === state.minTR &&
-           String(p.globalDfMod) === state.globalDfMod) {
-            matchedKey = key;
+function detectCustomAndSave(){
+    const state=getCurrentState();
+    let matchedKey=null;
+    Object.keys(PROFILES).forEach(key=>{
+        const p=PROFILES[key];
+        if(p.distanceProfile===state.distanceProfile &&
+           p.accelProfile===state.accelProfile &&
+           String(p.minTR)===state.minTR &&
+           String(p.globalDfMod)===state.globalDfMod){
+            matchedKey=key;
         }
     });
-    const profileKey = matchedKey || "custom";
-    if(profileKey !== "custom") createProfileButtons(profileKey);
-    updateProfileDetails(profileKey, state);
+    const profileKey=matchedKey||"custom";
+    if(profileKey!=="custom") createProfileButtons(profileKey);
+    updateProfileDetails(profileKey,state);
     saveCurrentState(profileKey);
 }
 
-// 커스텀 프로파일 적용
-function applyCustomProfile() {
-    fetch("/get_params")
-    .then(r => r.json())
-    .then(data => {
-        const state = {
-            distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
-            accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
-            minTR: String(data.minTR || MIN_TR_OPTIONS[0]),
-            globalDfMod: String(data.globalDfMod || GLOBAL_DF_OPTIONS[0])
-        };
+function applyCustomProfile(){
+    // 기본 버튼 생성 (fetch 실패해도 표시)
+    createProfileButtons("custom");
+    createButtons("dist_buttons", DIST_OPTIONS, DIST_OPTIONS[0]);
+    createButtons("accel_buttons", ACCEL_OPTIONS, ACCEL_OPTIONS[0]);
+    createSelect("minTR_select", MIN_TR_OPTIONS, MIN_TR_OPTIONS[0]);
+    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, GLOBAL_DF_OPTIONS[0]);
+    updateProfileDetails("custom", getCurrentState());
+    saveCurrentState("custom");
 
-        createProfileButtons("custom");
+    fetch("/get_params")
+    .then(r=>r.json())
+    .then(data=>{
+        const state={
+            distanceProfile:data.DynamicTRGap||DIST_OPTIONS[0],
+            accelProfile:data.AccelControl||ACCEL_OPTIONS[0],
+            minTR:String(data.minTR||MIN_TR_OPTIONS[0]),
+            globalDfMod:String(data.globalDfMod||GLOBAL_DF_OPTIONS[0])
+        };
         createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
         createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
         createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
         createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
-
         updateProfileDetails("custom", state);
         saveCurrentState("custom");
     })
-    .catch(err => console.error("커스텀 로드 에러:", err));
+    .catch(err=>console.error("커스텀 로드 에러:",err));
 }
 
-// 페이지 로드
-function onLoad() {
+async function loadDriverStyle(){
+    try{
+        const response=await fetch('/static/df_driver_style.json?ts='+Date.now());
+        const data=await response.json();
+        document.getElementById('brake_val').textContent=data.brake_bias.toFixed(2);
+        document.getElementById('accel_val').textContent=data.accel_bias.toFixed(2);
+        const brakeSlider=document.getElementById('brake_slider');
+        const accelSlider=document.getElementById('accel_slider');
+        brakeSlider.value=data.brake_bias;
+        accelSlider.value=data.accel_bias;
+        brakeSlider.style.background=getBrakeSliderColor(data.brake_bias);
+        accelSlider.style.background=getAccelSliderColor(data.accel_bias);
+    }catch(err){ console.error('JSON 불러오기 실패:',err);}
+}
+
+function getBrakeSliderColor(value){
+    const min=0.8,max=2.0,ratio=(value-min)/(max-min);
+    const red=Math.round(255*(1-ratio)),green=Math.round(255*ratio);
+    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
+}
+
+function getAccelSliderColor(value){
+    const min=0.7,max=1.2,ratio=(value-min)/(max-min);
+    const red=Math.round(255*(1-ratio)),green=Math.round(255*ratio);
+    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
+}
+
+let gpsInterval=null;
+function startGPSAutoUpdate(){
+    if(gpsInterval) clearInterval(gpsInterval);
+    gpsInterval=setInterval(async ()=>{
+        try{
+            const res=await fetch("/gps_status");
+            const data=await res.json();
+            document.getElementById("gps-data").textContent=
+                `"lat": ${data.lat.toFixed(4)}, "lon": ${data.lon.toFixed(4)}, "speed": ${data.speed.toFixed(2)}`;
+        }catch(e){
+            console.error(e);
+            document.getElementById("gps-data").textContent="GPS 데이터를 불러올 수 없습니다.";
+        }
+    },1000);
+}
+
+function onLoad(){
+    // 기본 버튼 표시
+    createProfileButtons("custom");
+    createButtons("dist_buttons", DIST_OPTIONS, DIST_OPTIONS[0]);
+    createButtons("accel_buttons", ACCEL_OPTIONS, ACCEL_OPTIONS[0]);
+    createSelect("minTR_select", MIN_TR_OPTIONS, MIN_TR_OPTIONS[0]);
+    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, GLOBAL_DF_OPTIONS[0]);
+    updateProfileDetails("custom", getCurrentState());
 
     loadDriverStyle();
-    setInterval(loadDriverStyle, 10000);
+    setInterval(loadDriverStyle,10000);
 
     fetch("/get_params")
-    .then(r => r.json())
-    .then(data => {
-        const state = {
-            distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
-            accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
-            minTR: String(data.minTR || MIN_TR_OPTIONS[0]),
-            globalDfMod: String(data.globalDfMod || GLOBAL_DF_OPTIONS[0]),
-            currentProfile: data.currentProfile || "custom"
+    .then(r=>r.json())
+    .then(data=>{
+        const state={
+            distanceProfile:data.DynamicTRGap||DIST_OPTIONS[0],
+            accelProfile:data.AccelControl||ACCEL_OPTIONS[0],
+            minTR:String(data.minTR||MIN_TR_OPTIONS[0]),
+            globalDfMod:String(data.globalDfMod||GLOBAL_DF_OPTIONS[0]),
+            currentProfile:data.currentProfile||"custom"
         };
-
-        if(state.currentProfile === "custom") {
-            applyCustomProfile();
-        } else {
-            applyProfile(state.currentProfile);
-        }
+        if(state.currentProfile==="custom") applyCustomProfile();
+        else applyProfile(state.currentProfile);
     })
-    .catch(err => console.error("Load error:", err));
+    .catch(err=>console.error("Load error:",err));
 }
 
-// 운전자 성향 불러오기
-async function loadDriverStyle() {
-    try {
-        const response = await fetch('/static/df_driver_style.json?ts=' + Date.now());
-        const data = await response.json();
-
-        document.getElementById('brake_val').textContent = data.brake_bias.toFixed(2);
-        document.getElementById('accel_val').textContent = data.accel_bias.toFixed(2);
-
-        const brakeSlider = document.getElementById('brake_slider');
-        const accelSlider = document.getElementById('accel_slider');
-        brakeSlider.value = data.brake_bias;
-        accelSlider.value = data.accel_bias;
-
-        // 슬라이더 색상 적용 (끝값 빨강→녹색)
-        brakeSlider.style.background = getBrakeSliderColor(data.brake_bias);
-        accelSlider.style.background = getAccelSliderColor(data.accel_bias);
-
-    } catch (err) {
-        console.error('JSON 불러오기 실패:', err);
-    }
-}
-
-// 브레이크 슬라이더 색상 (0.8 빨강 → 2.0 녹색)
-function getBrakeSliderColor(value) {
-    const min = 0.8, max = 2.0;
-    const ratio = (value - min) / (max - min);
-    const red = Math.round(255 * (1 - ratio));
-    const green = Math.round(255 * ratio);
-    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
-}
-
-
-// 가속 슬라이더 색상 (0.7 빨강 → 1.2 녹색)
-function getAccelSliderColor(value) {
-    const min = 0.7, max = 1.2;
-    const ratio = (value - min) / (max - min);
-    const red = Math.round(255 * (1 - ratio));
-    const green = Math.round(255 * ratio);
-    return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
-}
-
-// -------------------- GPS 1초 갱신 --------------------
-let gpsInterval = null;
-
-function startGPSAutoUpdate() {
-    if(gpsInterval) clearInterval(gpsInterval);
-    gpsInterval = setInterval(async () => {
-        try {
-            const res = await fetch("/gps_status");
-            const data = await res.json();
-            // 소수점 4자리로 표시
-            document.getElementById("gps-data").textContent =
-                `"lat": ${data.lat.toFixed(4)}, "lon": ${data.lon.toFixed(4)}, "speed": ${data.speed.toFixed(2)}`;
-        } catch (e) {
-            console.error(e);
-            document.getElementById("gps-data").textContent =
-                "GPS 데이터를 불러올 수 없습니다.";
-        }
-    }, 1000); // 1초 주기
-}
-
-// 페이지 로드 시 자동 호출
-window.onload = function() {
-    onLoad();               // 프로파일, 버튼 초기화
+window.onload=function(){
+    onLoad();
     startGPSAutoUpdate();
 };
-
 </script>
 </body>
 </html>
