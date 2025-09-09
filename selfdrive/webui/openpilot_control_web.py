@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+import socket
 from flask import Flask, jsonify, request, render_template
 from common.params import Params
 import os
@@ -9,6 +10,10 @@ import cereal.messaging as messaging
 app = Flask(__name__)
 params = Params()
 PARAM_FILE = "/data/params.json"
+
+# ---------------- GPS 수신 관련 ----------------
+GPS_PORT = 11123
+last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
 
 # ------------------ 파일 I/O 안전 처리 ------------------
 save_lock = threading.Lock()
@@ -82,6 +87,85 @@ def update_json():
             print(f"Error updating {key}: {e}")
     save_params(data)
     return jsonify({"status":"ok"})
+
+# ---------------- GPS 상태 ----------------
+@app.route("/gps_status")
+def gps_status():
+    if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
+        return jsonify(last_gps_status)
+    else:
+        return jsonify({"error": "No GPS data"}), 503
+
+# ---------------- GPS 상태 가져오기 ----------------
+
+def nmea_to_decimal(coord, direction):
+    """NMEA 좌표를 소수점 좌표로 변환"""
+    if not coord or coord == "0":
+        return None
+    if "." not in coord:
+        return None
+    parts = coord.split(".")
+    degrees_len = 2 if len(parts[0]) <= 4 else 3
+    degrees = float(coord[:degrees_len])
+    minutes = float(coord[degrees_len:])
+    decimal = degrees + minutes / 60.0
+    if direction in ["S", "W"]:
+        decimal = -decimal
+    return decimal
+
+
+def get_current_gps():
+    if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
+        return last_gps_status["lat"], last_gps_status["lon"]
+    return None, None
+
+
+def gps_listener():
+    global last_gps_status
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("", GPS_PORT))
+    sock.setblocking(False)  # 논블로킹 모드 (데이터 없으면 바로 넘어감, 프로그램 멈추지 않음)
+    print(f"[GPS] Listening on UDP port {GPS_PORT}...")
+
+    last_received_time = 0
+
+    while True:
+        try:
+            data, addr = sock.recvfrom(1024)
+            line = data.decode("utf-8", errors="ignore").strip()
+            if line.startswith("$GPRMC"):
+                parts = line.split(",")
+                if len(parts) >= 12 and parts[2] == "A":  # 위치 유효
+                    lat = nmea_to_decimal(parts[3], parts[4])
+                    lon = nmea_to_decimal(parts[5], parts[6])
+                    speed_knots = float(parts[7]) if parts[7] else None
+                    speed_kmh = round(speed_knots * 1.852, 2) if speed_knots is not None else None
+
+                    last_gps_status = {
+                        "lat": round(lat, 6) if lat is not None else None,
+                        "lon": round(lon, 6) if lon is not None else None,
+                        "speed": speed_kmh
+                    }
+                    last_received_time = time.time()
+                    print("[GPS] Updated:", last_gps_status)
+                else:
+                    # GPS 데이터 무효
+                    last_gps_status = {"lat": None, "lon": None, "speed": None}
+                    print("[GPS] Invalid GPS signal, set to None")
+        except BlockingIOError:
+            # 데이터 없음
+            pass
+        except Exception as e:
+            # 기타 오류 발생 시 초기화
+            last_gps_status = {"lat": None, "lon": None, "speed": None}
+            print(f"[GPS] Error: {e}, resetting to None")
+
+        # 마지막 수신 5초 경과 시 초기화
+        if time.time() - last_received_time > 3:
+            last_gps_status = {"lat": None, "lon": None, "speed": None}
+
+        time.sleep(0.1)  # CPU 부담 줄이기
+
 
 # ------------------ 서버 실행 ------------------
 def main():
