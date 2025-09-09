@@ -150,6 +150,7 @@ def save_params(data):
 
 @app.route("/current_road_status")
 def current_road_status():
+    global latest_traffic   # <-- 전역변수 명시
     return jsonify(latest_traffic)
 
 @app.route("/")
