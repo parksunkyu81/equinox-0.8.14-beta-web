@@ -113,13 +113,14 @@ def gps_listener():
         time.sleep(0.1)
 
 # ---------------- TMap API ----------------
-def fetch_traffic(lat, lon):
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel={ZOOM_LEVEL}"
+    def fetch_traffic(lat, lon):
+        url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel={ZOOM_LEVEL}"
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=8)
     r.raise_for_status()
     return r.json()
 
+# ---------------- Traffic Updater ----------------
 # ---------------- Traffic Updater ----------------
 def traffic_updater():
     global latest_traffic
@@ -133,33 +134,66 @@ def traffic_updater():
             data = fetch_traffic(lat, lon)
             features = data.get("features", [])
 
-            closest_feature = None
-            min_distance = float('inf')
+            if not features:
+                latest_traffic = {"features": []}
+                time.sleep(TRAFFIC_UPDATE_INTERVAL)
+                continue
+
+            # 가중 평균 계산
+            weighted_speed_sum = 0
+            congestion_counts = {0:0, 1:0, 2:0, 3:0, 4:0}
+            road_type_counts = {}
+            total_weight = 0
 
             for f in features:
                 props = f.get("properties", {})
                 geom = f.get("geometry", {})
                 coords_list = segments_from_coords(geom.get("coordinates", []))
 
+                # segment별 최소 거리 계산
+                min_dist = float('inf')
                 for seg in coords_list:
                     for point in seg:
-                        plat, plon = point[1], point[0]  # TMap: [lon, lat]
+                        plat, plon = point[1], point[0]
                         dist = haversine(lat, lon, plat, plon)
-                        if dist < min_distance:
-                            min_distance = dist
-                            closest_feature = {
-                                "speed": props.get("speed"),
-                                "congestion": props.get("congestion"),
-                                "roadType": props.get("roadType")
-                            }
+                        if dist < min_dist:
+                            min_dist = dist
 
-            latest_traffic = {"features": [closest_feature] if closest_feature else []}
-            print(f"[Traffic update] Closest road: {latest_traffic}")
+                if min_dist <= 1000:  # 1km 반경
+                    weight = 1 / (min_dist + 1)
+                    total_weight += weight
+
+                    speed = props.get("speed")
+                    if speed is not None:
+                        weighted_speed_sum += speed * weight
+
+                    congestion = props.get("congestion")
+                    if congestion in congestion_counts:
+                        congestion_counts[congestion] += weight
+
+                    road_type = props.get("roadType")
+                    if road_type:
+                        road_type_counts[road_type] = road_type_counts.get(road_type, 0) + weight
+
+            if total_weight > 0:
+                avg_speed = round(weighted_speed_sum / total_weight, 2)
+                max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
+                most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
+                latest_traffic = {
+                    "features": [{
+                        "speed": avg_speed,
+                        "congestion": max_congestion,
+                        "roadType": most_common_road_type
+                    }]
+                }
+            else:
+                latest_traffic = {"features": []}
 
         except Exception as e:
             print("[Traffic update error]", e)
 
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
+
 
 # -------------------------------------------------------- #
 
