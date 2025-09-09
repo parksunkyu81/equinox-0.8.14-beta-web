@@ -334,7 +334,7 @@ function startGPSAutoUpdate() {
                 : "custom";
 
             // GPS 포함해서 프로파일 정보 갱신
-            updateProfileDetails(profileKey || "custom", getCurrentState(), latestGpsData);
+            updateProfileDetails(profileKey, getCurrentState(), latestGpsData);
 
         } catch (e) {
             console.error(e);
