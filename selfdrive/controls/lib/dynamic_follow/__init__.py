@@ -760,9 +760,16 @@ class DynamicFollow:
         brake_bias = clip(0.8 + brake_score * 1.2, 0.8, 2.0)
         print("_update_driver_stype brake_bias ============ :", brake_bias)
 
+        """
+        accel < 0 → 항상 1.2 (여유)
+
+        0 ≤ accel < 0.5 → 기존 로직 (0.75 ~ 1.2 범위)
+
+        accel ≥ 0.5 → 점점 0.8 → 0.6 쪽으로 내려감 (매우 공격적)
+        """
         # ---- 가속 점수 ----
         # 1) accel 정규화 (가속만 반영, 감속은 무시)
-        norm_accel = max(0.0, min(1.0, accel / 0.6))  # 0.7을 최대치로 정규화
+        norm_accel = max(0.0, min(1.0, accel / 0.8))  # 0.8을 최대치로 정규화
 
         # 2) jerk 계산 (급가속 이벤트)
         if not hasattr(self, "_last_accel"):
@@ -780,18 +787,28 @@ class DynamicFollow:
         # 5) 비선형 맵핑 (작은 값엔 완만, 큰 값엔 급격)
         mapped = accel_score ** 1.5
 
-        # 6) bias 계산 (1.2 → 0.75 사이로 보간)
-        bias_raw = 1.2 * (1.0 - mapped) + 0.75 * mapped
-        accel_bias = clip(bias_raw, 0.75, 1.2)
+        # 6) bias 계산 (조건 분기 강화)
+        if accel < 0.0:
+            # 감속 중이면 무조건 매우 여유 (최대치 유지)
+            bias_raw = 1.2
+        elif accel >= 0.5:
+            # 공격적 구간 → accel이 0.5 이상이면 0.6 ~ 0.8 범위
+            # accel이 커질수록 bias가 낮아짐
+            bias_raw = 0.6 + 0.2 * (1.0 - min(1.0, (accel - 0.5) / 0.3))
+        else:
+            # 기본 로직 (0.75 ~ 1.2 사이 분포)
+            bias_raw = 1.2 * (1.0 - mapped) + 0.75 * mapped
+            if bias_raw < 0.75:
+                bias_raw = 0.75  # 하한선 고정
 
         # 7) 스무딩 적용 (EMA)
         if not hasattr(self, "_accel_bias_smoothed"):
             self._accel_bias_smoothed = 1.2  # 초기값
         alpha = 0.2
-        self._accel_bias_smoothed = alpha * accel_bias + (1.0 - alpha) * self._accel_bias_smoothed
+        self._accel_bias_smoothed = alpha * bias_raw + (1.0 - alpha) * self._accel_bias_smoothed
 
-        accel_bias = self._accel_bias_smoothed/2  #PSK
-        print("_update_driver_stype accel_bias ============ :", accel_bias)
+        accel_bias = self._accel_bias_smoothed
+        # print("_update_driver_style accel_bias ============ :", accel_bias)
 
         # ---- EMA smoothing ----
         self.driver_style["brake_bias"] = 0.9 * self.driver_style.get("brake_bias", 1.0) + 0.1 * brake_bias
