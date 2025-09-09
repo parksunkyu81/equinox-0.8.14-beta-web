@@ -161,8 +161,12 @@ function getCurrentState() {
 }
 
 function updateProfileDetails(profileName, state, gpsData=null){
-    const detailsDiv = document.getElementById("profile_details");
-    detailsDiv.innerHTML = `<strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName]||"커스텀"}<br>
+    const detailsDiv=document.getElementById("profile_details");
+    let gpsInfo = "";
+    if(gpsData){
+        gpsInfo = `<br><strong style="color:orange;">GPS 상태:</strong> lat: ${gpsData.lat.toFixed(4)}, lon: ${gpsData.lon.toFixed(4)}, speed: ${gpsData.speed.toFixed(2)}`;
+    }
+    detailsDiv.innerHTML=`<strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName]||"커스텀"}<br>
         <strong style="color:orange;">Distance Profile:</strong> ${state.distanceProfile}<br>
         <strong style="color:orange;">Accel Profile:</strong> ${state.accelProfile}<br>
         <strong style="color:orange;">Min TR:</strong> ${state.minTR}<br>
