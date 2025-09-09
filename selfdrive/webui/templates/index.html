@@ -168,7 +168,7 @@ function updateProfileDetails(profileName, state, gpsData = null) {
         gpsInfo = `<br><strong style="color:orange;">GPS:</strong> lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}`;
     }
     detailsDiv.innerHTML = `
-        <strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName] || "커스텀"}<br>
+        <strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName]}<br>
         <strong style="color:orange;">Distance Profile:</strong> ${state.distanceProfile}<br>
         <strong style="color:orange;">Accel Profile:</strong> ${state.accelProfile}<br>
         <strong style="color:orange;">Min TR:</strong> ${state.minTR}<br>
