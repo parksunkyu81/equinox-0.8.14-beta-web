@@ -248,15 +248,22 @@ def update_params():
     save_params(data)
     return jsonify({"status":"ok"})
 
+MAX_GPS_CALLS_AFTER_STOP = 10
+gps_calls_after_stop = 0
+
 @app.route("/gps_status")
 def gps_status():
-    global gps_error_count, gps_thread_active
+    global gps_error_count, gps_thread_active, gps_calls_after_stop
 
     if not gps_thread_active:
+        gps_calls_after_stop += 1
+        if gps_calls_after_stop > MAX_GPS_CALLS_AFTER_STOP:
+            return jsonify({"error": "GPS listener permanently stopped"}), 503
         return jsonify({"error": "GPS listener stopped due to repeated failures"}), 503
 
     if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
         gps_error_count = 0
+        gps_calls_after_stop = 0
         return jsonify(last_gps_status)
     else:
         gps_error_count += 1
