@@ -147,7 +147,7 @@ def gps_listener():
                         "speed": speed_kmh
                     }
                     last_received_time = time.time()
-                    print("[GPS] Updated:", last_gps_status)
+                    #print("[GPS] Updated:", last_gps_status)
                 else:
                     # GPS 데이터 무효
                     last_gps_status = {"lat": None, "lon": None, "speed": None}
