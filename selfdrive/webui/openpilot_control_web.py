@@ -245,10 +245,10 @@ def nmea_to_decimal(coord, direction):
     return decimal
 
 
-def get_current_gps():
+"""def get_current_gps():
     if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
         return last_gps_status["lat"], last_gps_status["lon"]
-    return None, None
+    return None, None"""
 
 
 def gps_listener():
