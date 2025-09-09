@@ -854,11 +854,11 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     } else if (engineBrake_bool) {
       // EB 켜져 있으나 페달 있음 → 검정 투명
       str3 = QString("EB:ON");
-      engineBrakeColor = QColor(0, 0, 0, 150);       // 검정 반투명
+      engineBrakeColor = QColor(120, 255, 120, 180); // 녹색 반투명
     } else {
       // EB 꺼짐
       str3 = QString("EB:OFF");
-      engineBrakeColor = QColor(0, 0, 0, 150);       // 검정 반투명
+      engineBrakeColor = QColor(255, 255, 255, 180);       // 검정 반투명
     }
 
     // 원 색상도 EB 상태에 따라 변경
@@ -879,9 +879,9 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     configFont(p, "Open Sans", textSize, "Bold");
 
     QColor pedalColor = QColor(155, 255, 155, 200);   // 연두
-    if (commaPedalPercent == 0) {
-      pedalColor = QColor(0, 0, 0, 150);             // 페달 0일 때도 검정 투명
-    }
+    //if (commaPedalPercent == 0) {
+    //  pedalColor = QColor(0, 0, 0, 150);             // 페달 0일 때도 검정 투명
+    //}
     drawTextWithColor(p, x, y2 + 50, str4, pedalColor);
 
     p.setOpacity(1.0);
