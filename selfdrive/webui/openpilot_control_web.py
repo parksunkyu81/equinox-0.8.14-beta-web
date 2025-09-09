@@ -80,7 +80,6 @@ def normalize_coords(coords):
 def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     nearest = None
     min_dist = float("inf")
-    congestion_map = {1: "원활", 2: "서행", 3: "정체"}
 
     for f in features:
         coords_raw = f.get("geometry", {}).get("coordinates", [])
@@ -103,10 +102,13 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     if nearest is None:
         return None
 
+    # 반환 데이터에 roadType 포함
     return {
         "speed": nearest.get("speed"),
-        "congestion": {1:"원활",2:"서행",3:"정체"}.get(nearest.get("congestion"), "알수없음")
+        "congestion": {1: "원활", 2: "서행", 3: "정체"}.get(nearest.get("congestion"), "알수없음"),
+        "roadType": nearest.get("roadType")
     }
+
 
 # ---------------- 백그라운드 트래픽 갱신 ----------------
 def traffic_updater():
