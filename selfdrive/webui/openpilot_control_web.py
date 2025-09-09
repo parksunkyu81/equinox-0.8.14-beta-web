@@ -113,14 +113,13 @@ def gps_listener():
         time.sleep(0.1)
 
 # ---------------- TMap API ----------------
-    def fetch_traffic(lat, lon):
-        url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel={ZOOM_LEVEL}"
+def fetch_traffic(lat, lon):
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel={ZOOM_LEVEL}"
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=8)
     r.raise_for_status()
     return r.json()
 
-# ---------------- Traffic Updater ----------------
 # ---------------- Traffic Updater ----------------
 def traffic_updater():
     global latest_traffic
