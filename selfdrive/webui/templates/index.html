@@ -80,11 +80,6 @@ p { color: #ccc; }
 </div>
 
 <div class="section-box">
-    <h2>GPS 상태</h2>
-    <div id="gps-data" style="font-size:15px;color:#fff; margin-top:10px; background:#222; padding:10px; border-radius:8px;">Loading...</div>
-</div>
-
-<div class="section-box">
     <h2>운전자 성향</h2>
     <div>
         <label style="color: #fff; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
@@ -166,13 +161,20 @@ function getCurrentState() {
     };
 }
 
-function updateProfileDetails(profileName,state){
+function updateProfileDetails(profileName, state, gpsData = null) {
     const detailsDiv = document.getElementById("profile_details");
-    detailsDiv.innerHTML = `<strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName]||"커스텀"}<br>
+    let gpsInfo = "";
+    if (gpsData) {
+        gpsInfo = `<br><strong style="color:orange;">GPS:</strong> lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}`;
+    }
+    detailsDiv.innerHTML = `
+        <strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName] || "커스텀"}<br>
         <strong style="color:orange;">Distance Profile:</strong> ${state.distanceProfile}<br>
         <strong style="color:orange;">Accel Profile:</strong> ${state.accelProfile}<br>
         <strong style="color:orange;">Min TR:</strong> ${state.minTR}<br>
-        <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}`;
+        <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}
+        ${gpsInfo}
+    `;
 }
 
 function saveCurrentState(profileName){
@@ -315,20 +317,29 @@ function getAccelSliderColor(value){
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
 
-let gpsInterval=null;
-function startGPSAutoUpdate(){
-    if(gpsInterval) clearInterval(gpsInterval);
-    gpsInterval=setInterval(async ()=>{
-        try{
-            const res=await fetch("/gps_status");
-            const data=await res.json();
-            document.getElementById("gps-data").textContent=
-                `"lat": ${data.lat.toFixed(4)}, "lon": ${data.lon.toFixed(4)}, "speed": ${data.speed.toFixed(2)}`;
-        }catch(e){
+let latestGpsData = null;
+
+function startGPSAutoUpdate() {
+    if (gpsInterval) clearInterval(gpsInterval);
+    gpsInterval = setInterval(async () => {
+        try {
+            const res = await fetch("/gps_status");
+            const data = await res.json();
+            latestGpsData = data;
+
+            // 현재 선택된 프로파일 불러오기
+            const selectedBtn = document.querySelector("#profile_buttons .selected");
+            const profileKey = selectedBtn
+                ? Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent)
+                : "custom";
+
+            // GPS 포함해서 프로파일 정보 갱신
+            updateProfileDetails(profileKey || "custom", getCurrentState(), latestGpsData);
+
+        } catch (e) {
             console.error(e);
-            document.getElementById("gps-data").textContent="GPS 데이터를 불러올 수 없습니다.";
         }
-    },1000);
+    }, 1000);
 }
 
 function onLoad(){
