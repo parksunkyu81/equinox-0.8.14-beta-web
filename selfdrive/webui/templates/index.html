@@ -228,33 +228,6 @@ function startProfileStatusAutoUpdate() {
     }, 2000); // 2초마다 갱신
 }
 
-let profileStatusInterval = null;
-
-// 자동 갱신 시작
-function startProfileStatusAutoUpdate() {
-    if (profileStatusInterval) clearInterval(profileStatusInterval);
-
-    profileStatusInterval = setInterval(async () => {
-        try {
-            // 현재 선택된 프로파일
-            const selectedBtn = document.querySelector("#profile_buttons .selected");
-            const profileKey = selectedBtn
-                ? Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent)
-                : "custom";
-
-            // GPS 정보 가져오기
-            const gpsRes = await fetch("/gps_status");
-            const gpsData = gpsRes.ok ? await gpsRes.json() : null;
-
-            // 프로파일 정보 업데이트 (GPS + 도로 상태 포함)
-            updateProfileDetails(profileKey, getCurrentState(), gpsData);
-
-        } catch (e) {
-            console.error("Profile status auto update error:", e);
-        }
-    }, 2000); // 2초마다 갱신
-}
-
 
 function saveCurrentState(profileName){
     const state = getCurrentState();
