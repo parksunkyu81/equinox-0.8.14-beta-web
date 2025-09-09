@@ -153,8 +153,8 @@ const PROFILE_NAMES = {
 
 function getCurrentState() {
     return {
-        distanceProfile: document.querySelector("#dist_buttons .selected")?.textContent || DIST_OPTIONS[0],
-        accelProfile: document.querySelector("#accel_buttons .selected")?.textContent || ACCEL_OPTIONS[0],
+        distanceProfile: document.querySelector("#dist_buttons .selected")?.dataset.value || DIST_OPTIONS[0],
+        accelProfile: document.querySelector("#accel_buttons .selected")?.dataset.value || ACCEL_OPTIONS[0],
         minTR: String(document.getElementById("minTR_select").value),
         globalDfMod: String(document.getElementById("globalDF_select").value)
     };
@@ -201,15 +201,15 @@ function createProfileButtons(selectedProfile){
 function createButtons(containerId, options, selectedValue, callDetect=true){
     const container = document.getElementById(containerId);
     container.innerHTML = "";
-    const strSelected = String(selectedValue);
     options.forEach(opt => {
         const btn = document.createElement("button");
-        btn.textContent = opt;
-        if(opt === strSelected) btn.classList.add("selected");
+        btn.textContent = opt;      // 화면에 표시될 텍스트
+        btn.dataset.value = opt;    // 내부 값 (getCurrentState에서 사용)
+        if(opt === selectedValue) btn.classList.add("selected");
         btn.onclick = () => {
             Array.from(container.children).forEach(b => b.classList.remove("selected"));
             btn.classList.add("selected");
-            if(callDetect) detectCustomAndSave(); // 여기서만 호출
+            if(callDetect) detectCustomAndSave();
         };
         container.appendChild(btn);
     });
