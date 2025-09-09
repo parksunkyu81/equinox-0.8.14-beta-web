@@ -234,9 +234,10 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
     // 기존 roadSpan 내용도 최신화
     if (latestRoadData) {
         roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}`;
-    } else {
-        roadSpan.textContent = "로드 중...";
     }
+    //else {
+    //    roadSpan.textContent = "로드 중...";
+    //}
 }
 
 
