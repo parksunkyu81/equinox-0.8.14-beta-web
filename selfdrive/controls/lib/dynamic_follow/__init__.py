@@ -502,7 +502,7 @@ class DynamicFollow:
 
         # ---- 리드 차량 신뢰성 보정 ----
         LEAD_MAX_DIST = 70.0  # 멀리 있는 차량 무시
-        SNG_BOOST_TIME = 1.2  # PSK, SNG 부스트 적용 시간
+        SNG_BOOST_TIME = 1.0  # PSK, SNG 부스트 적용 시간
         lead_confident = bool(self.lead_data.status and x_lead < LEAD_MAX_DIST)
 
         # 내부 상태 초기화
@@ -590,7 +590,7 @@ class DynamicFollow:
 
             if road_type == False:  # 시내
                 # 시내에서는 좁은 거리에서도 적극 제동
-                if x_lead < min(safe_dist, 50.0) and (v_rel <= 0.0 or x_lead < 20.0):
+                if x_lead < min(safe_dist, 40.0) and (v_rel <= 0.0 or x_lead < 20.0):
                     self.force_accel_zero = True
 
             elif road_type == True:  # 고속도로
