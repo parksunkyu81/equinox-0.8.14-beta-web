@@ -126,7 +126,7 @@ p {
 
 </style>
 </head>
-<body onload="onLoad()">
+<body>
 
 <div class="section-box">
     <h2>현재 프로파일</h2>
@@ -460,7 +460,8 @@ function startGPSAutoUpdate() {
 
 // 페이지 로드 시 자동 호출
 window.onload = function() {
-    //startGPSAutoUpdate();
+    onLoad();               // 프로파일, 버튼 초기화
+    startGPSAutoUpdate();
 };
 
 </script>
