@@ -198,46 +198,47 @@ function createProfileButtons(selectedProfile){
     container.appendChild(customBtn);
 }
 
-function createButtons(containerId,options,selectedValue){
-    const container=document.getElementById(containerId);
-    container.innerHTML="";
-    const strSelected=String(selectedValue);
-    options.forEach(opt=>{
-        const btn=document.createElement("button");
-        btn.textContent=opt;
-        if(opt===strSelected) btn.classList.add("selected");
-        btn.onclick=()=>{
-            Array.from(container.children).forEach(b=>b.classList.remove("selected"));
+function createButtons(containerId, options, selectedValue, callDetect=true){
+    const container = document.getElementById(containerId);
+    container.innerHTML = "";
+    const strSelected = String(selectedValue);
+    options.forEach(opt => {
+        const btn = document.createElement("button");
+        btn.textContent = opt;
+        if(opt === strSelected) btn.classList.add("selected");
+        btn.onclick = () => {
+            Array.from(container.children).forEach(b => b.classList.remove("selected"));
             btn.classList.add("selected");
-            detectCustomAndSave();
+            if(callDetect) detectCustomAndSave(); // 여기서만 호출
         };
         container.appendChild(btn);
     });
 }
 
-function createSelect(containerId,options,selectedValue){
-    const select=document.getElementById(containerId);
-    select.innerHTML="";
-    const strSelected=String(selectedValue);
-    options.forEach(opt=>{
-        const option=document.createElement("option");
-        option.value=opt;
-        option.textContent=opt;
-        if(opt===strSelected) option.selected=true;
+
+function createSelect(containerId, options, selectedValue, callDetect=true){
+    const select = document.getElementById(containerId);
+    select.innerHTML = "";
+    const strSelected = String(selectedValue);
+    options.forEach(opt => {
+        const option = document.createElement("option");
+        option.value = opt;
+        option.textContent = opt;
+        if(opt === strSelected) option.selected = true;
         select.appendChild(option);
     });
-    select.onchange=detectCustomAndSave;
+    if(callDetect) select.onchange = detectCustomAndSave;
 }
 
 function applyProfile(name){
-    const profile=PROFILES[name];
+    const profile = PROFILES[name];
     if(!profile) return;
     createProfileButtons(name);
-    createButtons("dist_buttons",DIST_OPTIONS,profile.distanceProfile);
-    createButtons("accel_buttons",ACCEL_OPTIONS,profile.accelProfile);
-    createSelect("minTR_select",MIN_TR_OPTIONS,profile.minTR);
-    createSelect("globalDF_select",GLOBAL_DF_OPTIONS,profile.globalDfMod);
-    updateProfileDetails(name,getCurrentState());
+    createButtons("dist_buttons", DIST_OPTIONS, profile.distanceProfile, false);
+    createButtons("accel_buttons", ACCEL_OPTIONS, profile.accelProfile, false);
+    createSelect("minTR_select", MIN_TR_OPTIONS, profile.minTR, false);
+    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, profile.globalDfMod, false);
+    updateProfileDetails(name, getCurrentState());
     saveCurrentState(name);
 }
 
