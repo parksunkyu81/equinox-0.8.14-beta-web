@@ -369,7 +369,7 @@ class DynamicFollow:
           - 일반 모드: 기존 테이블 사용
           - 엔진브레이크 보정은 최종 TR에 적용
           - Stop&Go: 정지 시 최소 TR 고정, 출발 직후 빠른 반응 보장
-          - 앞차 없음: Auto 모드 유지, 일반 모드면 medium 고정
+          - 앞차 없음: Auto 모드 유지, 일반 모드면 medium 고정 (최소 2.0초 보장)
         """
         v_ego = self.car_data.v_ego
 
@@ -397,7 +397,14 @@ class DynamicFollow:
                 y_dist = Y_DIST_TABLE["medium"]
                 TR_target = interp(v_ego, X_VEL, y_dist)
 
-            return max(self.min_TR, TR_target) * self.tr_safety_scale
+            # 🛠 최소 2.0초 보장 (앞차 없을 때 가속 억제)
+            TR_out = max(2.0, TR_target)
+
+            # 🛠 일정 속도 이상에서는 EB 보정 적용
+            if v_ego > 20 / 3.6:
+                TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+
+            return max(self.min_TR, TR_out) * self.tr_safety_scale
 
         # 🚦 ===== Stop&Go 전용 로직 =====
         if v_ego < 0.1:
@@ -455,6 +462,7 @@ class DynamicFollow:
             TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile)
 
         return max(self.min_TR, TR_out) * self.tr_safety_scale
+
 
     # ---------------------------
     # 단순 보간 (bisect 기반)
