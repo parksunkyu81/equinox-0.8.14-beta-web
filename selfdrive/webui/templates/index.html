@@ -167,7 +167,7 @@ async function updateProfileDetails(profileName, state, gpsData = null, gpsError
     let gpsInfo = "";
     // gpsData 없거나 값이 null이면 메시지 표시
     if (!gpsData || gpsData.lat === null || gpsData.lon === null || gpsData.speed === null) {
-        gpsInfo = `<br><strong style="color:red;">GPS 값 자체가 사라졌습니다.</strong>`;
+        gpsInfo = `<br><strong style="color:orange;">GPS:</strong> NO DATA.`;
     } else {
         gpsInfo = `<br><strong style="color:orange;">GPS:</strong> lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}`;
     }
