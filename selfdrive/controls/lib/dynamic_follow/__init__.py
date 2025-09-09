@@ -135,7 +135,7 @@ class DynamicFollow:
         self.engine_brake_speed = 0.0
         self._eb_hold_until = 0.0
 
-        self.sm = messaging.SubMaster((['RoadLimitSpeed']))   # 고속도로 유무 판단
+        self.sm = messaging.SubMaster((['roadLimitSpeed']))   # 고속도로 유무 판단
 
         if not travis:
             self.pm = messaging.PubMaster(['dynamicFollowData'])
