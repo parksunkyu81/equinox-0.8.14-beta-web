@@ -259,6 +259,11 @@ def update_json():
 @app.route("/gps_status")
 def gps_status():
     global gps_error_count, gps_thread_active
+
+    # GPS 스레드가 이미 중지된 경우
+    if not gps_thread_active:
+        return jsonify({"error": "GPS listener stopped due to repeated failures"}), 503
+
     if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
         gps_error_count = 0  # 정상 데이터 수신 시 카운트 초기화
         return jsonify(last_gps_status)
@@ -266,7 +271,7 @@ def gps_status():
         gps_error_count += 1
         print(f"[GPS] No data received, error count: {gps_error_count}")
         if gps_error_count >= GPS_ERROR_LIMIT:
-            gps_thread_active = False  # GPS 스레드 종료
+            gps_thread_active = False
             print("[GPS] Error limit reached, stopping GPS listener thread.")
         return jsonify({"error": "No GPS data"}), 503
 
