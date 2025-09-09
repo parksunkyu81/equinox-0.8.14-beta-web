@@ -121,7 +121,7 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     """
     return {
         "speed": nearest.get("speed"),
-        "congestion": {0: "정보없음", 1: "원활", 2: "서행", 3: "지체", 4: "정체"}.get(nearest.get("congestion"), "알수없음"),
+        "congestion": nearest.get("congestion"),
         "roadType": nearest.get("roadType")
     }
 
