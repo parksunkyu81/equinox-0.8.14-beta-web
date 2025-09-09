@@ -178,7 +178,9 @@ function startRoadAutoUpdate(intervalMs = 1000) {
             if (!res.ok) throw new Error("Road fetch failed: " + res.status);
 
             const data = await res.json();
-            latestRoadData = data;
+            // 가장 가까운 도로 하나 가져오기
+            latestRoadData = (data.features && data.features.length > 0) ? data.features[0] : null;
+
 
         } catch (err) {
             console.error("startRoadAutoUpdate error:", err);
