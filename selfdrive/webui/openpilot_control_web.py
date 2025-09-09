@@ -24,11 +24,9 @@ save_lock = threading.Lock()
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"
 TRAFFIC_UPDATE_INTERVAL = 5  # 초
-SEARCH_RADIUS = 300          # m
-SAMPLE_INTERVAL = 5          # m
-ZOOM_LEVEL = 14
+latest_traffic = {"features": []}
 
-# === 거리 계산 (haversine) ===
+# ---------------- 거리 계산 ----------------
 def haversine(lat1, lon1, lat2, lon2):
     R = 6371000
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
@@ -37,7 +35,7 @@ def haversine(lat1, lon1, lat2, lon2):
     a = math.sin(dphi/2)**2 + math.cos(phi1)*math.cos(phi2)*math.sin(dlambda/2)**2
     return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1-a))
 
-# === NMEA 변환 ===
+# ---------------- NMEA -> Decimal ----------------
 def nmea_to_decimal(coord, direction, is_lat=True):
     if not coord or coord == "0":
         return None
@@ -45,66 +43,65 @@ def nmea_to_decimal(coord, direction, is_lat=True):
         if is_lat:
             degrees = float(coord[:2])
             minutes = float(coord[2:])
-        else:  # 경도
+        else:
             degrees = float(coord[:3])
             minutes = float(coord[3:])
         decimal = degrees + minutes / 60.0
         if direction in ["S", "W"]:
             decimal = -decimal
         return decimal
-    except Exception:
+    except:
         return None
 
-# === GPS Listener ===
+# ---------------- GPS Listener ----------------
 def gps_listener():
     global last_gps_status
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("", GPS_PORT))
     sock.setblocking(False)
+    last_received_time = 0
     print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
-    last_received_time = 0
     while True:
         try:
             data, addr = sock.recvfrom(1024)
             line = data.decode("utf-8", errors="ignore").strip()
             if line.startswith("$GPRMC"):
                 parts = line.split(",")
-                if len(parts) >= 12 and parts[2] == "A":  # 위치 유효
+                if len(parts) >= 12 and parts[2] == "A":
                     lat = nmea_to_decimal(parts[3], parts[4], is_lat=True)
                     lon = nmea_to_decimal(parts[5], parts[6], is_lat=False)
-                    speed_knots = float(parts[7]) if parts[7] else None
-                    speed_kmh = round(speed_knots * 1.852, 2) if speed_knots is not None else None
-
+                    speed_knots = float(parts[7]) if parts[7] else 0.0
+                    speed_kmh = round(speed_knots * 1.852, 2)
                     last_gps_status = {
                         "lat": round(lat, 6) if lat else None,
                         "lon": round(lon, 6) if lon else None,
-                        "speed": speed_kmh or 0.0
+                        "speed": speed_kmh
                     }
                     last_received_time = time.time()
-                    print("[GPS] Updated:", last_gps_status)
         except BlockingIOError:
             pass
         except Exception as e:
-            print(f"[GPS] Error: {e}")
             last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
 
-        # 3초 이상 데이터 없으면 초기화
         if time.time() - last_received_time > 3:
             last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
 
         time.sleep(0.1)
 
-# === Tmap API ===
+# ---------------- GPS 현재값 ----------------
+def get_current_gps():
+    return last_gps_status.get("lat"), last_gps_status.get("lon")
+
+# ---------------- TMap Traffic API ----------------
 def fetch_traffic(lat, lon):
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel={ZOOM_LEVEL}"
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=1&zoomLevel=14"
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=8)
     r.raise_for_status()
     return r.json()
 
-# === Traffic Updater ===
-# Traffic Updater: 데이터 갱신만 담당
+# ---------------- Traffic Updater ----------------
 def traffic_updater():
     global latest_traffic
     while True:
@@ -125,21 +122,10 @@ def traffic_updater():
                     })
 
                 latest_traffic = {"features": nearby}
-                print(f"[Traffic] {len(nearby)} roads near ({lat},{lon})")
+                print(f"[Traffic] {len(nearby)} features near ({lat},{lon})")
             except Exception as e:
                 print("[Traffic error]", e)
-
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
-
-# Flask 라우트는 traffic_updater() 밖에서 단 한 번 정의
-@app.route("/current_road_status")
-def current_road_status():
-    return app.response_class(
-        response=json.dumps(latest_traffic, ensure_ascii=False),
-        status=200,
-        mimetype="application/json"
-    )
-
 
 # -------------------------------------------------------- #
 
@@ -161,6 +147,11 @@ def save_params(data):
             print("Error saving params:", e)
 
 # ------------------ Flask 엔드포인트 ------------------
+
+@app.route("/current_road_status")
+def current_road_status():
+    return jsonify(latest_traffic)
+
 @app.route("/")
 def index():
     return render_template("index.html")
