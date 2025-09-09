@@ -135,6 +135,8 @@ class DynamicFollow:
         self.engine_brake_speed = 0.0
         self._eb_hold_until = 0.0
 
+        self.sm = messaging.SubMaster((['RoadLimitSpeed']))   # 고속도로 유무 판단
+
         if not travis:
             self.pm = messaging.PubMaster(['dynamicFollowData'])
         else:
@@ -521,8 +523,8 @@ class DynamicFollow:
         TR_high = TR_target_dyn + 0.3
         TR_trigger = TR_high + 1.0
 
-        base_hold_s = 0.6
-        dynamic_hold = min(2.0, max(0.0, (x_lead / max(v_ego, 0.1)) - 0.5))
+        base_hold_s = 0.6  # (0.6 ~ 3초 유지)
+        dynamic_hold = min(2.4, max(0.0, (x_lead / max(v_ego, 0.1)) - 0.5))
         hold_s = base_hold_s + dynamic_hold
 
         eb_active = (now < self._eb_hold_until)
@@ -574,10 +576,19 @@ class DynamicFollow:
         self.force_accel_zero = False
         if eb_active and lead_confident and not (sng and lead_moving):
             safe_dist = v_ego * TR_target_dyn
-            #if x_lead < min(safe_dist, 50.0):
-            # 추가: 앞차가 닫히거나(음의 상대속도) 매우 근접할 때만 완전 차단
-            if x_lead < min(safe_dist, 50.0) and (v_rel <= 0.0 or x_lead < 20.0):
-                self.force_accel_zero = True
+
+            # 도로 타입 판정 (PSK)
+            road_type = bool(self.sm['RoadLimitSpeed'].isHighway)
+
+            if road_type == False:  # 시내
+                # 시내에서는 좁은 거리에서도 적극 제동
+                if x_lead < min(safe_dist, 50.0) and (v_rel <= 0.0 or x_lead < 20.0):
+                    self.force_accel_zero = True
+
+            elif road_type == True:  # 고속도로
+                # 고속도로에서는 여유 거리를 더 주고 강제 차단
+                if x_lead < min(safe_dist, 60.0) and (v_rel <= 0.0 or x_lead < 25.0):
+                    self.force_accel_zero = True
 
         # 출발 부스트
         self.sng_boost_accel = 0.0
