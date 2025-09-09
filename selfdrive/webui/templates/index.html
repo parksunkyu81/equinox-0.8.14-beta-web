@@ -328,33 +328,16 @@ function detectCustomAndSave(){
     saveCurrentState(profileKey);
 }
 
+// ----- 커스텀 적용 -----
 function applyCustomProfile(){
-    // 기본 버튼 생성 (fetch 실패해도 표시)
+    const state = getCurrentState();
     createProfileButtons("custom");
-    createButtons("dist_buttons", DIST_OPTIONS, DIST_OPTIONS[0]);
-    createButtons("accel_buttons", ACCEL_OPTIONS, ACCEL_OPTIONS[0]);
-    createSelect("minTR_select", MIN_TR_OPTIONS, MIN_TR_OPTIONS[0]);
-    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, GLOBAL_DF_OPTIONS[0]);
-    updateProfileDetails("custom", getCurrentState());
+    createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
+    createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
+    createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
+    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
+    updateProfileDetails("custom", state);
     saveCurrentState("custom");
-
-    fetch("/get_params")
-    .then(r=>r.json())
-    .then(data=>{
-        const state={
-            distanceProfile:data.DynamicTRGap||DIST_OPTIONS[0],
-            accelProfile:data.AccelControl||ACCEL_OPTIONS[0],
-            minTR:String(data.minTR||MIN_TR_OPTIONS[0]),
-            globalDfMod:String(data.globalDfMod||GLOBAL_DF_OPTIONS[0])
-        };
-        createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
-        createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
-        createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
-        createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
-        updateProfileDetails("custom", state);
-        saveCurrentState("custom");
-    })
-    .catch(err=>console.error("커스텀 로드 에러:",err));
 }
 
 async function loadDriverStyle(){
