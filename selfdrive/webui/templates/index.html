@@ -161,32 +161,6 @@ function getCurrentState() {
     };
 }
 
-// 혼잡도 한글 변환
-function getCongestionText(congestion) {
-    switch(congestion) {
-        case 0: return "자료없음";
-        case 1: return "원활";
-        case 2: return "서행";
-        case 3: return "지체";
-        case 4: return "정체";
-        default: return "-";
-    }
-}
-
-// 도로유형 한글 변환
-function getRoadTypeText(roadType) {
-    switch(roadType) {
-        case "001": return "고속도로";
-        case "002": return "도시고속도로";
-        case "004": return "주요도로";
-        case "005": return "터널";
-        case "006": return "한강교량";
-        case "007": return "한강주변도로";
-        case "013": return "수도권 주요국도";
-        default: return "-";
-    }
-}
-
 let latestRoadData = null;  // GPS와 유사하게 저장
 let roadInterval = null;
 
@@ -217,7 +191,7 @@ function startRoadAutoUpdate(intervalMs = 1000) {
         const roadSpan = document.getElementById("road_status");
         if (roadSpan) {
             if (latestRoadData) {
-                roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${getCongestionText(latestRoadData.congestion || "-")}, 도로유형: ${getRoadTypeText(latestRoadData.roadType || "-")}`;
+                roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}`;
             } else {
                 roadSpan.textContent = "도로 상태를 불러올 수 없습니다.";
             }

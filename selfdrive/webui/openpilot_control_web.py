@@ -181,10 +181,46 @@ def save_params(data):
             print("Error saving params:", e)
 
 # ------------------ Flask 엔드포인트 ------------------
+# 혼잡도 한글 변환
+def get_congestion_text(congestion):
+    return {
+        0: "자료없음",
+        1: "원활",
+        2: "서행",
+        3: "지체",
+        4: "정체"
+    }.get(congestion, "-")
 
+# 도로유형 한글 변환
+def get_road_type_text(road_type):
+    return {
+        "001": "고속도로",
+        "002": "도시고속도로",
+        "004": "주요도로",
+        "005": "터널",
+        "006": "한강교량",
+        "007": "한강주변도로",
+        "013": "수도권 주요국도"
+    }.get(road_type, "-")
+
+
+# 현재 도로 상태 반환
 @app.route("/current_road_status")
 def current_road_status():
-    return jsonify(latest_traffic)
+    if not latest_traffic:
+        return jsonify({"error": "No traffic data"}), 503
+
+    # 한글로 변환
+    transformed = []
+    for f in latest_traffic.get("features", []):
+        transformed.append({
+            "speed": f.get("speed"),
+            "congestion": get_congestion_text(f.get("congestion")),
+            "roadType": get_road_type_text(f.get("roadType")),
+            "trafficIndex": f.get("trafficIndex")
+        })
+
+    return jsonify({"features": transformed})
 
 @app.route("/")
 def index():
