@@ -150,8 +150,7 @@ def traffic_updater():
                             closest_feature = {
                                 "speed": props.get("speed"),
                                 "congestion": props.get("congestion"),
-                                "roadType": props.get("roadType"),
-                                "trafficIndex": props.get("trafficIndex")
+                                "roadType": props.get("roadType")
                             }
 
             latest_traffic = {"features": [closest_feature] if closest_feature else []}
