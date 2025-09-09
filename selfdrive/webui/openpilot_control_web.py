@@ -130,6 +130,8 @@ def traffic_updater():
 @app.route("/current_road_status")
 def current_road_status():
     lat, lon = last_gps_status["lat"], last_gps_status["lon"]
+    print("lat : ", lat);
+    print("lon : ", lon);
     if lat is None or lon is None:
         return Response(
             json.dumps({"error": "GPS 데이터 없음"}, ensure_ascii=False),
