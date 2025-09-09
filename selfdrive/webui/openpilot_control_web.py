@@ -81,6 +81,25 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     nearest = None
     min_dist = float("inf")
 
+    # 코드 → 한글 매핑
+    congestion_map = {
+        0: "정보없음",
+        1: "원활",
+        2: "서행",
+        3: "지체",
+        4: "정체"
+    }
+
+    roadtype_map = {
+        "001": "고속도로",
+        "002": "도시고속도로",
+        "004": "주요도로",
+        "005": "터널",
+        "006": "한강교량",
+        "007": "한강주변도로",
+        "013": "수도권 주요국도"
+    }
+
     for f in features:
         coords_raw = f.get("geometry", {}).get("coordinates", [])
         props = f.get("properties", {})
@@ -102,28 +121,12 @@ def get_current_road_status(lat, lon, features, radius=SEARCH_RADIUS):
     if nearest is None:
         return None
 
-    # 반환 데이터에 roadType 포함
-    """
-    [congestion]
-    0: 정보없음
-    1: 원할
-    2: 서행
-    3: 지체
-    4: 정체
-    [roadTypr]
-    001: 고속도로
-    002: 도시고속도로
-    004: 주요도로
-    005: 터널
-    006: 한강교량
-    007: 한강주변도로
-    013: 수도권 주요국도
-    """
     return {
         "speed": nearest.get("speed"),
-        "congestion": nearest.get("congestion"),
-        "roadType": nearest.get("roadType")
+        "congestion": congestion_map.get(nearest.get("congestion"), "정보없음"),
+        "roadType": roadtype_map.get(str(nearest.get("roadType")), "알수없음")
     }
+
 
 
 # ---------------- 백그라운드 트래픽 갱신 ----------------
