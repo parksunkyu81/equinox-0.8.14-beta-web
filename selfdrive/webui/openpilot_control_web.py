@@ -95,6 +95,8 @@ def traffic_updater():
     global latest_traffic
     while True:
         lat, lon = get_current_gps()
+        print('lat : ', lat)
+        print('lon : ', lon)
         try:
             data = fetch_traffic(lat, lon)
             features = data.get("features", []) or []
