@@ -161,61 +161,84 @@ function getCurrentState() {
     };
 }
 
-async function updateProfileDetails(profileName, state, gpsData = null) {
-    const detailsDiv = document.getElementById("profile_details");
+let latestRoadData = null;  // GPS와 유사하게 저장
+let roadInterval = null;
 
-    // GPS 정보 문자열
-    let gpsInfo = "";
-    if (!gpsData || gpsData.lat === null || gpsData.lon === null || gpsData.speed === null) {
-        gpsInfo = `<strong style="color:orange;">GPS:</strong> NO DATA.`;
-    } else {
-        gpsInfo = `<strong style="color:orange;">GPS:</strong> lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}`;
-    }
-
-    // 도로 상태 <span>가 없으면 생성
-    if (!document.getElementById("road_status")) {
-        const roadStatusSpan = document.createElement("span");
-        roadStatusSpan.id = "road_status";
-        roadStatusSpan.textContent = "로드 중...";
-        gpsInfo += `<br><strong style="color:orange;">도로 상태:</strong> `;
-        detailsDiv.innerHTML = `
-            <strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName] || "커스텀"}<br>
-            <strong style="color:orange;">Distance Profile:</strong> ${state.distanceProfile}<br>
-            <strong style="color:orange;">Accel Profile:</strong> ${state.accelProfile}<br>
-            <strong style="color:orange;">Min TR:</strong> ${state.minTR}<br>
-            <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}<br>
-            ${gpsInfo}
-        `;
-        detailsDiv.appendChild(roadStatusSpan);
-    } else {
-        // 이미 존재하면 innerHTML만 업데이트
-        detailsDiv.innerHTML = `
-            <strong style="color:orange;">프로파일:</strong> ${PROFILE_NAMES[profileName] || "커스텀"}<br>
-            <strong style="color:orange;">Distance Profile:</strong> ${state.distanceProfile}<br>
-            <strong style="color:orange;">Accel Profile:</strong> ${state.accelProfile}<br>
-            <strong style="color:orange;">Min TR:</strong> ${state.minTR}<br>
-            <strong style="color:orange;">TR Safety Scale:</strong> ${state.globalDfMod}<br>
-            ${gpsInfo}<br>
-            <strong style="color:orange;">도로 상태:</strong>
-        `;
-    }
-
-    // 🚀 도로 상태만 갱신
-    const roadSpan = document.getElementById("road_status");
-    if (roadSpan) {
+// 도로 상태 자동 갱신
+function startRoadAutoUpdate(intervalMs = 1000) {
+    if (roadInterval) clearInterval(roadInterval);
+    roadInterval = setInterval(async () => {
         try {
-            const res = await fetch("/current_road_status");
-            if (res.ok) {
-                const road = await res.json();
-                roadSpan.textContent = `속도: ${road.speed || "-"} km/h, 혼잡도: ${road.congestion || "-"}, 도로유형: ${road.roadType || "-"}`;
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+            const res = await fetch("/current_road_status", { signal: controller.signal });
+            clearTimeout(timeoutId);
+
+            if (!res.ok) throw new Error("Road fetch failed: " + res.status);
+
+            const data = await res.json();
+            latestRoadData = data;
+
+        } catch (err) {
+            console.error("startRoadAutoUpdate error:", err);
+            latestRoadData = null;
+        }
+
+        // 화면 갱신
+        const roadSpan = document.getElementById("road_status");
+        if (roadSpan) {
+            if (latestRoadData) {
+                roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}`;
             } else {
                 roadSpan.textContent = "도로 상태를 불러올 수 없습니다.";
             }
-        } catch (e) {
-            roadSpan.textContent = "도로 상태를 불러올 수 없습니다.";
         }
+    }, intervalMs);
+}
+
+// updateProfileDetails 수정
+async function updateProfileDetails(profileName, state, gpsData = null) {
+    const detailsDiv = document.getElementById("profile_details");
+
+    // GPS
+    const gpsSpan = document.getElementById("profile_gps") || (() => {
+        const span = document.createElement("span");
+        span.id = "profile_gps";
+        return span;
+    })();
+    gpsSpan.textContent = (!gpsData || gpsData.lat===null || gpsData.lon===null || gpsData.speed===null)
+        ? "NO DATA"
+        : `lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}`;
+
+    // 도로 상태 span
+    const roadSpan = document.getElementById("road_status") || (() => {
+        const span = document.createElement("span");
+        span.id = "road_status";
+        return span;
+    })();
+
+    // 프로파일 정보 HTML (span만 갱신)
+    detailsDiv.innerHTML = `
+        <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
+        <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance">${state.distanceProfile}</span><br>
+        <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel">${state.accelProfile}</span><br>
+        <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR">${state.minTR}</span><br>
+        <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod">${state.globalDfMod}</span><br>
+        <strong style="color:orange;">GPS:</strong>
+    `;
+    detailsDiv.appendChild(gpsSpan);
+    detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
+    detailsDiv.appendChild(roadSpan);
+
+    // 기존 roadSpan 내용도 최신화
+    if (latestRoadData) {
+        roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}`;
+    } else {
+        roadSpan.textContent = "로드 중...";
     }
 }
+
 
 
 function saveCurrentState(profileName){
@@ -452,6 +475,7 @@ function onLoad(){
 window.onload=function(){
     onLoad();
     startGPSAutoUpdate();
+    startRoadAutoUpdate();  // 여기서 도로 상태 자동 갱신 시작
 };
 </script>
 </body>
