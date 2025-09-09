@@ -836,40 +836,53 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
   p.setOpacity(1.0);
 
 
-  // 2. Engine brake
-  x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 1);
+    // 2. Engine brake
+    x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 1);
 
-  bool engineBrake_bool = controls_state.getEngineBrake();
-  int commaPedalPercent = (int)controls_state.getCommaPedalPercent();
+    bool engineBrake_bool = controls_state.getEngineBrake();
+    int commaPedalPercent = (int)controls_state.getCommaPedalPercent();
 
-  p.setPen(Qt::NoPen);
-  p.setBrush(blackColor(200));
-  p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
+    QString str3;
+    QColor engineBrakeColor;
+    float textSize1 = 40.f;
 
-  // === 엔진브레이크 ON/OFF 표시 ===
-  QString str3;
-  QColor engineBrakeColor;
+    // === 엔진브레이크 ON/OFF 표시 ===
+    if (engineBrake_bool) {
+      str3 = QString("EB:ON");
+      engineBrakeColor = QColor(120, 255, 120, 200);   // 초록
+    } else {
+      str3 = QString("EB:OFF");
+      engineBrakeColor = QColor(254, 32, 32, 200);     // 빨강
+    }
 
-  float textSize1 = 40.f;
+    // 원 색상도 EB 상태에 따라 변경
+    p.setPen(Qt::NoPen);
+    if (engineBrake_bool) {
+      p.setBrush(QColor(120, 255, 120, 200));   // 초록
+    } else {
+      p.setBrush(QColor(254, 32, 32, 200));     // 빨강
+    }
+    p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
 
-  if (engineBrake_bool) {
-    str3 = QString("EB:ON");
-    engineBrakeColor = QColor(120, 255, 120, 200);   // 초록
-  } else {
-    str3 = QString("EB:OFF");
-    engineBrakeColor = QColor(254, 32, 32, 200);     // 빨강
-  }
+    // EB 텍스트 표시
+    configFont(p, "Open Sans", textSize1, "Bold");
+    drawTextWithColor(p, x, y2 - 20, str3, engineBrakeColor);
 
-  configFont(p, "Open Sans", textSize1, "Bold");
-  drawTextWithColor(p, x, y2 - 20, str3, engineBrakeColor);
+    // === 콤마 페달 퍼센트 표시 ===
+    QString str4 = QString("%1%").arg(commaPedalPercent);
+    configFont(p, "Open Sans", textSize, "Bold");
 
-  // === 콤마 페달 퍼센트 표시 ===
-  QString str4 = QString("%1%").arg(commaPedalPercent);
-  configFont(p, "Open Sans", textSize, "Bold");
-  QColor pedalColor = QColor(155, 255, 155, 200);   // 연두
-  drawTextWithColor(p, x, y2 + 50, str4, pedalColor);
+    QColor pedalColor = QColor(155, 255, 155, 200);   // 연두
+    if (commaPedalPercent == 0) {
+      pedalColor = QColor(254, 32, 32, 200);          // 페달 0일 때 빨강
+      // 원 색상도 빨강으로
+      p.setBrush(QColor(254, 32, 32, 200));
+      p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
+    }
+    drawTextWithColor(p, x, y2 + 50, str4, pedalColor);
 
-  p.setOpacity(1.0);
+    p.setOpacity(1.0);
+
 
 
   // 4. PEDAL
