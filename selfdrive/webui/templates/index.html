@@ -438,7 +438,23 @@ function getAccelSliderColor(value) {
     return `linear-gradient(to right, rgb(${red},${green},0) 0%, rgb(${red},${green},0) 100%)`;
 }
 
-
+// -------------------- GPS 1초 갱신 --------------------
+function startGPSAutoUpdate() {
+    if(gpsInterval) clearInterval(gpsInterval);
+    gpsInterval = setInterval(async () => {
+        try {
+            const res = await fetch("/gps_status");
+            const data = await res.json();
+            // 소수점 4자리로 표시
+            document.getElementById("gps-data").textContent =
+                `"lat": ${data.lat.toFixed(4)}, "lon": ${data.lon.toFixed(4)}, "speed": ${data.speed.toFixed(2)}`;
+        } catch (e) {
+            console.error(e);
+            document.getElementById("gps-data").textContent =
+                "GPS 데이터를 불러올 수 없습니다.";
+        }
+    }, 1000); // 1초 주기
+}
 </script>
 </body>
 </html>
