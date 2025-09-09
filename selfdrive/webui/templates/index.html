@@ -430,32 +430,43 @@ function startGPSAutoUpdate(intervalMs = 1000) {
 }
 
 
-function onLoad(){
-    // 기본 버튼 표시
-    createProfileButtons("custom");
-    createButtons("dist_buttons", DIST_OPTIONS, DIST_OPTIONS[0]);
-    createButtons("accel_buttons", ACCEL_OPTIONS, ACCEL_OPTIONS[0]);
-    createSelect("minTR_select", MIN_TR_OPTIONS, MIN_TR_OPTIONS[0]);
-    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, GLOBAL_DF_OPTIONS[0]);
-    updateProfileDetails("custom", getCurrentState());
-
+function onLoad() {
     loadDriverStyle();
-    setInterval(loadDriverStyle,10000);
+    setInterval(loadDriverStyle, 10000);
 
     fetch("/get_params")
-    .then(r=>r.json())
-    .then(data=>{
-        const state={
-            distanceProfile:data.DynamicTRGap||DIST_OPTIONS[0],
-            accelProfile:data.AccelControl||ACCEL_OPTIONS[0],
-            minTR:String(data.minTR||MIN_TR_OPTIONS[0]),
-            globalDfMod:String(data.globalDfMod||GLOBAL_DF_OPTIONS[0]),
-            currentProfile:data.currentProfile||"custom"
-        };
-        if(state.currentProfile==="custom") applyCustomProfile();
-        else applyProfile(state.currentProfile);
-    })
-    .catch(err=>console.error("Load error:",err));
+        .then(r => r.json())
+        .then(data => {
+            const state = {
+                distanceProfile: data.DynamicTRGap || DIST_OPTIONS[0],
+                accelProfile: data.AccelControl || ACCEL_OPTIONS[0],
+                minTR: String(data.minTR || MIN_TR_OPTIONS[0]),
+                globalDfMod: String(data.globalDfMod || GLOBAL_DF_OPTIONS[0]),
+                currentProfile: data.currentProfile || "custom"
+            };
+
+            if (state.currentProfile === "custom") {
+                // fetch에서 가져온 상태를 그대로 UI에 반영
+                createProfileButtons("custom");
+                createButtons("dist_buttons", DIST_OPTIONS, state.distanceProfile);
+                createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
+                createSelect("minTR_select", MIN_TR_OPTIONS, state.minTR);
+                createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
+                updateProfileDetails("custom", state);
+            } else {
+                applyProfile(state.currentProfile);
+            }
+        })
+        .catch(err => console.error("Load error:", err));
+}
+
+// applyCustomProfile() 내부 수정
+function applyCustomProfile() {
+    const state = getCurrentState();
+    createProfileButtons("custom");
+    // 버튼/셀렉트 초기값으로 덮어쓰지 않음
+    updateProfileDetails("custom", state);
+    saveCurrentState("custom");
 }
 
 window.onload=function(){
