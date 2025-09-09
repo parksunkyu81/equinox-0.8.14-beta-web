@@ -121,26 +121,42 @@ def traffic_updater():
         try:
             data = fetch_traffic_sync(lat, lon, TMAP_APP_KEY)
             if "features" in data and data["features"]:
-                # GPS 주변 선분만 필터링 → API 호출 범위 최소화
                 nearby_features = []
                 for f in data["features"]:
                     coords = normalize_coords(f.get("geometry", {}).get("coordinates", []))
                     if not coords:
                         continue
-                    for i in range(len(coords)-1):
+
+                    for i in range(len(coords) - 1):
                         lon1, lat1 = coords[i][:2]
-                        lon2, lat2 = coords[i+1][:2]
+                        lon2, lat2 = coords[i + 1][:2]
                         points = sample_line(lat1, lon1, lat2, lon2)
+
                         if any(haversine(lat, lon, plat, plon) <= SEARCH_RADIUS for plat, plon in points):
-                            nearby_features.append(f)
+                            # geometry + properties (roadType 등) 모두 유지
+                            props = f.get("properties", {})
+                            nearby_features.append({
+                                "geometry": f.get("geometry", {}),
+                                "properties": {
+                                    "roadType": props.get("roadType"),
+                                    "trafficIndex": props.get("trafficIndex"),
+                                    "speed": props.get("speed"),
+                                    **props  # 혹시 다른 속성도 다 같이 유지
+                                }
+                            })
                             break
+
                 latest_traffic = {"features": nearby_features}
                 print(f"[Traffic update] {len(nearby_features)} nearby features updated")
+
             else:
                 print(f"[Traffic update] Empty features: {data}")
+
         except Exception as e:
             print("[Traffic update error]:", e)
+
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
+
 
 # ---------------- Flask 라우트 ----------------
 @app.route("/current_road_status")
