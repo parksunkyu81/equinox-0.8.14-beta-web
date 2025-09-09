@@ -316,24 +316,24 @@ function getAccelSliderColor(value){
 }
 
 let gpsInterval=null;
-function startGPSAutoUpdate(){
+async function startGPSAutoUpdate(){
     if(gpsInterval) clearInterval(gpsInterval);
-    gpsInterval=setInterval(async ()=>{
+    gpsInterval = setInterval(async () => {
         try{
-            const res=await fetch("/gps_status");
-            const data=await res.json();
-            document.getElementById("gps-data").textContent=`lat: ${data.lat.toFixed(4)}, lon: ${data.lon.toFixed(4)}, speed: ${data.speed.toFixed(2)}`;
-
-            // profile details 안에도 반영
-            const profileState=getCurrentState();
-            const selectedProfileName=Object.keys(PROFILE_NAMES).find(k=>PROFILE_NAMES[k]===document.querySelector("#profile_buttons .selected")?.textContent)||"custom";
-            updateProfileDetails(selectedProfileName, profileState, data);
-
+            const res = await fetch("/gps_status");
+            const data = await res.json();
+            // 현재 선택된 프로파일과 상태 가져오기
+            const state = getCurrentState();
+            const currentProfile = document.querySelector("#profile_buttons .selected")?.textContent || "custom";
+            // 업데이트
+            updateProfileDetails(currentProfile, state, data);
         }catch(e){
             console.error(e);
-            document.getElementById("gps-data").textContent="GPS 데이터를 불러올 수 없습니다.";
+            const state = getCurrentState();
+            const currentProfile = document.querySelector("#profile_buttons .selected")?.textContent || "custom";
+            updateProfileDetails(currentProfile, state, {lat:0, lon:0, speed:0});
         }
-    },1000);
+    }, 1000);
 }
 
 
