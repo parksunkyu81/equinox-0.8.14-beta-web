@@ -330,6 +330,22 @@ def gps_listener():
 
         time.sleep(0.1)  # CPU 부담 줄이기
 
+def load_params():
+    if os.path.exists(PARAM_FILE):
+        try:
+            with open(PARAM_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"AccelControl": "AUTO", "DynamicTRGap": "AUTO", "minTR": "1.0", "globalDfMod": "1.0"}
+
+def save_params(data):
+    with save_lock:
+        try:
+            with open(PARAM_FILE, "w") as f:
+                json.dump(data, f)
+        except Exception as e:
+            print("Error saving params:", e)
 
 # ------------------ 서버 실행 ------------------
 def main():
