@@ -396,12 +396,13 @@ class DynamicFollow:
                 y_dist = Y_DIST_TABLE["medium"]
                 TR_target = interp(v_ego, X_VEL, y_dist)
 
-            # 🛠 최소 2.0초 보장 (앞차 없을 때 가속 억제)
-            TR_out = max(2.0, TR_target)
+            # 최소 TR 강화 (앞차 없을 때 가속 억제)
+            min_tr_no_lead = 2.5  # 기존 2.0 → 2.5초
+            TR_out = max(min_tr_no_lead, TR_target)
 
             # 🛠 일정 속도 이상에서는 EB 보정 적용
             if v_ego > 20 / 3.6:
-                TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+                self.force_accel_zero = True
 
             return max(self.min_TR, TR_out) * self.tr_safety_scale
 
@@ -436,12 +437,22 @@ class DynamicFollow:
 
             y_dist = [b * 0.7 + a * 0.3 for b, a in zip(y_brake, y_accel)]
             TR_target = interp(v_ego, X_VEL, y_dist)
-            TR_out = TR_target
+        else:
+            y_dist = Y_DIST_TABLE["medium"]
+            TR_target = interp(v_ego, X_VEL, y_dist)
 
-            if v_ego > 20 / 3.6:
-                TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+        # 최소 TR 상향
+        min_TR_no_lead = 2.5 if v_ego < 40 / 3.6 else 3.0
+        TR_out = max(min_TR_no_lead, TR_target)
 
-            return max(self.min_TR, TR_out) * self.tr_safety_scale
+
+        #if v_ego > 20 / 3.6:
+        #    TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+
+        # force_accel_zero 활성화
+        self.force_accel_zero = True
+
+        return TR_out * self.tr_safety_scale
 
         # 🚦 ===== 일반 모드 (앞차 있음) =====
         df_profile = self.user_profile
