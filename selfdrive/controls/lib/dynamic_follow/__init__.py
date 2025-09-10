@@ -410,13 +410,13 @@ class DynamicFollow:
 
             # --- 초반 가속 억제용 보정 ---
             if v_ego < 10 / 3.6:  # 0~10km/h 구간
-                TR_out = max(3.0, TR_target * 1.5)  # 최소 3.0초, TR 1.5배
+                TR_out = max(3.0, TR_target * 1.7)  # 최소 3.0초, TR 1.5배
             else:
                 TR_out = max(2.0, TR_target)
 
-            # 가속 완화 추가 스케일링
+            # 가속 완화 추가 스케일링, 저속(0~15km/h)
             if v_ego < 15 / 3.6:
-                TR_out *= 1.2
+                TR_out *= 1.5
 
             # EB 보정 (정지 해제 직후부터)
             if v_ego > 0.1:
