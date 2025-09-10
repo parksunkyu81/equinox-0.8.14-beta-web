@@ -638,7 +638,7 @@ class DynamicFollow:
         sng = v_ego < (1.0 / 3.6)
 
         # 앞차 감지 여부
-        lead_confident = self.lead_data and self.lead_data.get("status", False)
+        lead_confident = bool(self.lead_data and self.lead_data.status)
 
         # 시내 정체 + 앞차 있음 + 부스트 타이머 동작 중일 때만 적용
         if sng and lead_confident and now < getattr(self, "_sng_boost_until", 0.0):
