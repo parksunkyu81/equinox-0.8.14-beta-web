@@ -350,9 +350,9 @@ async function loadDriverStyle(){
         document.getElementById('accel_val').textContent=data.accel_bias.toFixed(2);
         //const brakeSlider=document.getElementById('brake_slider');
         const accelSlider=document.getElementById('accel_slider');
-        brakeSlider.value=data.brake_bias;
+        //brakeSlider.value=data.brake_bias;
         accelSlider.value=data.accel_bias;
-        brakeSlider.style.background=getBrakeSliderColor(data.brake_bias);
+        //brakeSlider.style.background=getBrakeSliderColor(data.brake_bias);
         accelSlider.style.background=getAccelSliderColor(data.accel_bias);
     }catch(err){ console.error('JSON 불러오기 실패:',err);}
 }
