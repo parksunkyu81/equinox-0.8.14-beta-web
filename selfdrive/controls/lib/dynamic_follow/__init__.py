@@ -372,18 +372,23 @@ class DynamicFollow:
         """
         v_ego = self.car_data.v_ego
 
+        # 20% 증가 적용 함수
+        # ---------------------------
+        def boost_y_table(y_table, factor=1.2):
+            return [y * factor for y in y_table]
+
         # 🚦 ===== 앞차 없는 경우 =====
         if not self.lead_data.status:
             if self.is_auto_profile:
                 # Auto 모드 유지 (driver_style 기반 보간)
                 brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
-                y_short = Y_DIST_TABLE["short"]
-                y_long = Y_DIST_TABLE["long"]
+                y_short = boost_y_table(Y_DIST_TABLE["short"])
+                y_long = boost_y_table(Y_DIST_TABLE["long"])
                 w_brake = clip((brake_bias - 0.8) / (2.0 - 0.8), 0.0, 1.0)
                 y_brake = [s + (l - s) * w_brake for s, l in zip(y_short, y_long)]
 
                 accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
-                y_medium = Y_DIST_TABLE["medium"]
+                y_medium = boost_y_table(Y_DIST_TABLE["medium"])
                 y_sport = [m * 0.6 + s * 0.4 for m, s in zip(y_medium, y_short)]
                 y_eco = [m * 0.6 + l * 0.4 for m, l in zip(y_medium, y_long)]
                 w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
@@ -393,16 +398,13 @@ class DynamicFollow:
                 TR_target = interp(v_ego, X_VEL, y_dist)
             else:
                 # 일반 모드 → medium 테이블 유지
-                y_dist = Y_DIST_TABLE["medium"]
+                y_dist = boost_y_table(Y_DIST_TABLE["medium"])
                 TR_target = interp(v_ego, X_VEL, y_dist)
 
             # 최소 TR 강화 (앞차 없을 때 가속 억제)
-            min_tr_no_lead = 2.5  # 기존 2.0 → 2.5초
+            min_tr_no_lead = 2.7  # 기존 2.0 → 2.5초
             TR_out = max(min_tr_no_lead, TR_target)
 
-            # 🛠 일정 속도 이상에서는 EB 보정 적용
-            if v_ego > 20 / 3.6:
-                self.force_accel_zero = True
 
             return max(self.min_TR, TR_out) * self.tr_safety_scale
 
@@ -423,13 +425,13 @@ class DynamicFollow:
         # 🚦 ===== Auto 모드 (앞차 있음) =====
         if self.is_auto_profile:
             brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
-            y_short = Y_DIST_TABLE["short"]
-            y_long = Y_DIST_TABLE["long"]
+            y_short = boost_y_table(Y_DIST_TABLE["short"])
+            y_long = boost_y_table(Y_DIST_TABLE["long"])
             w_brake = clip((brake_bias - 0.8) / (2.0 - 0.8), 0.0, 1.0)
             y_brake = [s + (l - s) * w_brake for s, l in zip(y_short, y_long)]
 
             accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
-            y_medium = Y_DIST_TABLE["medium"]
+            y_medium = boost_y_table(Y_DIST_TABLE["medium"])
             y_sport = [m * 0.6 + s * 0.4 for m, s in zip(y_medium, y_short)]
             y_eco = [m * 0.6 + l * 0.4 for m, l in zip(y_medium, y_long)]
             w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
@@ -438,7 +440,7 @@ class DynamicFollow:
             y_dist = [b * 0.7 + a * 0.3 for b, a in zip(y_brake, y_accel)]
             TR_target = interp(v_ego, X_VEL, y_dist)
         else:
-            y_dist = Y_DIST_TABLE["medium"]
+            y_dist = boost_y_table(Y_DIST_TABLE["medium"])
             TR_target = interp(v_ego, X_VEL, y_dist)
 
         # 최소 TR 상향
@@ -446,29 +448,29 @@ class DynamicFollow:
         TR_out = max(min_TR_no_lead, TR_target)
 
 
-        #if v_ego > 20 / 3.6:
-        #    TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+        if v_ego > 15 / 3.6:
+            TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
 
         # force_accel_zero 활성화
-        self.force_accel_zero = True
+        #self.force_accel_zero = True
 
         return TR_out * self.tr_safety_scale
 
         # 🚦 ===== 일반 모드 (앞차 있음) =====
         df_profile = self.user_profile
         if df_profile == self.df_profiles.long:
-            y_dist = Y_DIST_TABLE["long"]
+            y_dist = boost_y_table(Y_DIST_TABLE["long"])
         elif df_profile == self.df_profiles.medium:
-            y_dist = Y_DIST_TABLE["medium"]
+            y_dist = boost_y_table(Y_DIST_TABLE["medium"])
         elif df_profile == self.df_profiles.short:
-            y_dist = Y_DIST_TABLE["short"]
+            y_dist = boost_y_table(Y_DIST_TABLE["short"])
         else:
-            y_dist = Y_DIST_TABLE["medium"]
+            y_dist = boost_y_table(Y_DIST_TABLE["medium"])
 
         TR_target = interp(v_ego, X_VEL, y_dist)
         TR_out = TR_target
 
-        if v_ego > 20 / 3.6:
+        if v_ego > 15 / 3.6:
             TR_out = self.engine_brake_mod(TR_out, TR_target, df_profile)
 
         return max(self.min_TR, TR_out) * self.tr_safety_scale
