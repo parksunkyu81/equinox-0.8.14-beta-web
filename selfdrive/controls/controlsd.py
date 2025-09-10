@@ -489,7 +489,10 @@ class Controls:
             self.events.add(EventName.highCpuUsage)
 
         # EB 장치 활성화, Accel 신호값 = 0, 또는 EB 장치 활성화한 경우
-        if bool(self.sm['dynamicFollowData'].forceAccelZero) or bool(self.sm['dynamicFollowData'].engineBrake):
+        # 차량 속도
+        v_ego = float(self.sm['carState'].vEgo)
+        if v_ego > 0.0 and (bool(self.sm['dynamicFollowData'].forceAccelZero) or
+                            bool(self.sm['dynamicFollowData'].engineBrake)):
             self.events.add(EventName.slowingDownSpeed)
 
         # Alert if fan isn't spinning for 5 seconds

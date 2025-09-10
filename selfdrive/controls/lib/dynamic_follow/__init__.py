@@ -426,6 +426,11 @@ class DynamicFollow:
             # 최소 2초 보장
             TR_out = max(2.0, TR_target)
 
+            # 앞차 없음일 때 가속을 더 보수적으로(예: 30% 느리게) 만들기
+            # -> TR을 1.3배로 증가시켜 가속 억제
+            NO_LEAD_TR_SCALE = 1.3  # 30% 증가 (원하면 Params로 빼도 됩니다)
+            TR_out *= NO_LEAD_TR_SCALE
+
             # EB 보정 (속도 > 5 km/h)
             if v_ego > 5 / 3.6:
                 TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
@@ -620,15 +625,23 @@ class DynamicFollow:
             accel_bias = getattr(self, 'accel_bias', 1.0)
 
             if not road_type:  # CITY
-                if x_lead < min(safe_dist, 30.0 * brake_bias) and v_rel <= 0.0:
+                if x_lead < min(safe_dist, 40.0 * brake_bias) and v_rel <= 0.0:
                     self.force_accel_zero = True
             else:  # HIGHWAY
-                if x_lead < min(safe_dist, 40.0 * brake_bias) and v_rel <= 0.0:
+                if x_lead < min(safe_dist, 50.0 * brake_bias) and v_rel <= 0.0:
                     self.force_accel_zero = True
 
         # ---- SNG 부스트 ----
         self.sng_boost_accel = 0.0
-        if now < getattr(self, "_sng_boost_until", 0.0):
+
+        # 시내 정체 조건 (약 1 km/h 미만)
+        sng = v_ego < (1.0 / 3.6)
+
+        # 앞차 감지 여부
+        lead_confident = self.lead_data and self.lead_data.get("status", False)
+
+        # 시내 정체 + 앞차 있음 + 부스트 타이머 동작 중일 때만 적용
+        if sng and lead_confident and now < getattr(self, "_sng_boost_until", 0.0):
             t_remain = self._sng_boost_until - now
             t_total = SNG_BOOST_TIME
             t_elapsed = t_total - t_remain
