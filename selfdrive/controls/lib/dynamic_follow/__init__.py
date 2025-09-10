@@ -408,16 +408,18 @@ class DynamicFollow:
             else:
                 TR_target = interp(v_ego, X_VEL, Y_DIST_TABLE["medium"])
 
-            # 최소 2초 보장
-            TR_out = max(2.0, TR_target)
+            # --- 초반 가속 억제용 보정 ---
+            if v_ego < 10 / 3.6:  # 0~10km/h 구간
+                TR_out = max(3.0, TR_target * 1.5)  # 최소 3.0초, TR 1.5배
+            else:
+                TR_out = max(2.0, TR_target)
 
-            # 앞차 없음일 때 가속을 더 보수적으로(예: 30% 느리게) 만들기
-            # -> TR을 1.3배로 증가시켜 가속 억제
-            NO_LEAD_TR_SCALE = 1.3  # 30% 증가 (원하면 Params로 빼도 됩니다)
-            TR_out *= NO_LEAD_TR_SCALE
+            # 가속 완화 추가 스케일링
+            if v_ego < 15 / 3.6:
+                TR_out *= 1.2
 
-            # EB 보정 (속도 > 5 km/h)
-            if v_ego > 5 / 3.6:
+            # EB 보정 (정지 해제 직후부터)
+            if v_ego > 0.1:
                 TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
 
             return max(self.min_TR, TR_out) * self.tr_safety_scale
