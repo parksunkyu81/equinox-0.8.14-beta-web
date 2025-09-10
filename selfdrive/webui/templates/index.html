@@ -346,7 +346,7 @@ async function loadDriverStyle(){
     try{
         const response=await fetch('/static/df_driver_style.json?ts='+Date.now());
         const data=await response.json();
-        document.getElementById('brake_val').textContent=data.brake_bias.toFixed(2);
+        //document.getElementById('brake_val').textContent=data.brake_bias.toFixed(2);
         document.getElementById('accel_val').textContent=data.accel_bias.toFixed(2);
         //const brakeSlider=document.getElementById('brake_slider');
         const accelSlider=document.getElementById('accel_slider');
