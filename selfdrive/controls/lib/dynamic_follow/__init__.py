@@ -384,26 +384,33 @@ class DynamicFollow:
         # 🚦 ===== 앞차 없는 경우 =====
         if not self.lead_data.status:
             if self.is_auto_profile:
-                # Auto 모드 유지 (driver_style 기반 보간)
-                brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
-                y_short = Y_DIST_TABLE["short"]
-                y_long = Y_DIST_TABLE["long"]
-                w_brake = clip((brake_bias - 0.8) / (2.0 - 0.8), 0.0, 1.0)
-                y_brake = [s + (l - s) * w_brake for s, l in zip(y_short, y_long)]
-
+                # 🚀 accel_bias 중심으로만 보간
                 accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
-                y_medium = Y_DIST_TABLE["medium"]
-                y_sport = [m * 0.6 + s * 0.4 for m, s in zip(y_medium, y_short)]
-                y_eco = [m * 0.6 + l * 0.4 for m, l in zip(y_medium, y_long)]
-                w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
-                y_accel = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
 
-                y_dist = [b * 0.7 + a * 0.3 for b, a in zip(y_brake, y_accel)]
+                y_medium = Y_DIST_TABLE["medium"]
+                y_sport = [m * 0.6 + s * 0.4 for m, s in zip(y_medium, Y_DIST_TABLE["short"])]
+                y_eco = [m * 0.6 + l * 0.4 for m, l in zip(y_medium, Y_DIST_TABLE["long"])]
+
+                # accel_bias → sport ~ eco 선형 보간
+                w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
+                y_dist = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
+
+                # 최종 목표 TR
                 TR_target = interp(v_ego, X_VEL, y_dist)
+
+                # 최소 2.0초 보장
+                TR_out = max(2.0, TR_target)
+
+                # EB 보정 (고속만 적용)
+                if v_ego > 20 / 3.6:
+                    TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist)
+
+                return max(self.min_TR, TR_out) * self.tr_safety_scale
             else:
-                # 일반 모드 → medium 테이블 유지
+                # 일반 모드 → medium 유지
                 y_dist = Y_DIST_TABLE["medium"]
                 TR_target = interp(v_ego, X_VEL, y_dist)
+                return max(self.min_TR, TR_target) * self.tr_safety_scale
 
             # 🛠 최소 2.0초 보장 (앞차 없을 때 가속 억제)
             TR_out = max(2.0, TR_target)
@@ -430,20 +437,16 @@ class DynamicFollow:
 
         # 🚦 ===== Auto 모드 (앞차 있음) =====
         if self.is_auto_profile:
-            brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
-            y_short = Y_DIST_TABLE["short"]
-            y_long = Y_DIST_TABLE["long"]
-            w_brake = clip((brake_bias - 0.8) / (2.0 - 0.8), 0.0, 1.0)
-            y_brake = [s + (l - s) * w_brake for s, l in zip(y_short, y_long)]
-
+            # accel_bias 기반 (가속 성향만 반영)
             accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
             y_medium = Y_DIST_TABLE["medium"]
-            y_sport = [m * 0.6 + s * 0.4 for m, s in zip(y_medium, y_short)]
-            y_eco = [m * 0.6 + l * 0.4 for m, l in zip(y_medium, y_long)]
-            w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
-            y_accel = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
+            y_sport = [m * 0.6 + s * 0.4 for m, s in zip(y_medium, Y_DIST_TABLE["short"])]
+            y_eco = [m * 0.6 + l * 0.4 for m, l in zip(y_medium, Y_DIST_TABLE["long"])]
 
-            y_dist = [b * 0.7 + a * 0.3 for b, a in zip(y_brake, y_accel)]
+            # 가속 성향만 반영
+            w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
+            y_dist = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
+
             TR_target = interp(v_ego, X_VEL, y_dist)
             TR_out = TR_target
 

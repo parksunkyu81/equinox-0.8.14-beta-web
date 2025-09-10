@@ -81,14 +81,14 @@ p { color: #ccc; }
 
 <div class="section-box">
     <h2>운전자 성향</h2>
-    <div>
+    <!--<div>
         <label style="color: #fff; font-size: 18px;">브레이크 민감도: <span id="brake_val">0</span></label>
         <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
         <div style="font-size: 18px; display: flex; justify-content: space-between;">
             <span style="color: red;">0.8: 매우 타이트</span>
             <span style="color: green;">2.0: 매우 보수적</span>
         </div>
-    </div>
+    </div> -->
     <br>
     <div>
         <label style="color: #fff; font-size: 18px;">가속 민감도: <span id="accel_val">0</span></label>
@@ -138,11 +138,11 @@ const MIN_TR_OPTIONS = ["0.6","0.7","0.8","0.9","1.0","1.1","1.2","1.3","1.4","1
 const GLOBAL_DF_OPTIONS = ["1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0","2.1","2.2","2.3","2.4","2.5"];
 
 const PROFILES = {
-    city_heavy: {distanceProfile:"SHORT", accelProfile:"TRAFFIC", minTR:"0.8", globalDfMod:"0.9"},
+    city_heavy: {distanceProfile:"SHORT", accelProfile:"TRAFFIC", minTR:"1.0", globalDfMod:"0.9"},
     city_free: {distanceProfile:"MEDIUM", accelProfile:"NORMAL", minTR:"1.2", globalDfMod:"1.0"},
     auto_city: {distanceProfile:"AUTO", accelProfile:"AUTO", minTR:"1.5", globalDfMod:"1.8"},
-    highway_heavy: {distanceProfile:"MEDIUM", accelProfile:"ECO", minTR:"1.5", globalDfMod:"1.2"},
-    highway_free: {distanceProfile:"LONG", accelProfile:"SPORT", minTR:"2.0", globalDfMod:"1.3"},
+    highway_heavy: {distanceProfile:"MEDIUM", accelProfile:"ECO", minTR:"1.5", globalDfMod:"0.95"},
+    highway_free: {distanceProfile:"LONG", accelProfile:"SPORT", minTR:"2.0", globalDfMod:"1.0"},
     auto_highway: {distanceProfile:"AUTO", accelProfile:"AUTO", minTR:"1.2", globalDfMod:"1.5"}
 };
 
@@ -348,7 +348,7 @@ async function loadDriverStyle(){
         const data=await response.json();
         document.getElementById('brake_val').textContent=data.brake_bias.toFixed(2);
         document.getElementById('accel_val').textContent=data.accel_bias.toFixed(2);
-        const brakeSlider=document.getElementById('brake_slider');
+        //const brakeSlider=document.getElementById('brake_slider');
         const accelSlider=document.getElementById('accel_slider');
         brakeSlider.value=data.brake_bias;
         accelSlider.value=data.accel_bias;
