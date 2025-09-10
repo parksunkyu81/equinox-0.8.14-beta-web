@@ -18,6 +18,9 @@ from selfdrive.controls.lib.dynamic_follow.support import LeadData, CarData, dfD
 from common.data_collector import DataCollector
 from bisect import bisect
 
+# module-level singleton PubMaster for dynamicFollowData to avoid MultiplePublishersError
+_global_dynamic_follow_pubmaster = None
+
 travis = False
 DEFAULT_TR = float(Params().get("minTR", encoding="utf8"))  # 기본 TR
 STYLE_FILE = "/data/df_driver_style.json"  # 운전자 성향 저장 파일
@@ -25,32 +28,9 @@ WEB_STYLE_FILE = "/data/openpilot/selfdrive/webui/static/df_driver_style.json"  
 
 DEFAULT_TR_SAFETY_SCALE = float(Params().get("globalDfMod", encoding="utf8"))  # 안전 버퍼 보간 (“최종 TR”에 항상 ×1.5)
 
-"""
-요약 적용 포인트
-
--Auto 모드에서만 연속 보간 + 2D 맵핑 사용 (외부 dfProfiles에 auto 상수 없어도 is_auto 플래그로 동작)
-
--브레이크 70% : 엑셀 30% 블렌딩으로 TR 곡선 생성 → 안전 쪽 가중
-
--엔진브레이크 보정도 Auto용 연속 테이블을 그대로 사용하도록 확장
-
--5분마다 /data/df_driver_style.json 저장 (디렉터리 자동 생성)
-
--필요하면 블렌딩 비율(70:30), 편향 범위(brake 0.8~2.0, accel 0.7~1.2)만 조정하면 돼.
-"""
 # ==========================
 # 속도-TR 매핑 테이블
 # ==========================
-
-"""
-저속(0~40 km/h) → 콤마페달 적극 개입
-
-브레이크 → 항상 운전자 우선
-
-속도 증가 시 → TR(트랙션 레인지) 넓혀 엔진브레이크 적극 활용
-
-전체 속도 → 엔진브레이크 개입 가능
-"""
 
 X_VEL = [0,
          10/3.6, 20/3.6, 30/3.6, 40/3.6, 50/3.6, 60/3.6,
@@ -59,12 +39,12 @@ X_VEL = [0,
          110/3.6, 120/3.6, 130/3.6]
 
 Y_DIST_TABLE = {
-    "medium": [1.0,   # 0 km/h
-               1.0, 1.0, 1.0,      # ~30 km/h
-               1.3, 1.35, 1.4,     # 40~60 km/h → 조금 더 여유
-               1.6, 1.8,           # 70~80 km/h → 여유 확대
-               2.2, 2.5,           # 90~100 km/h
-               2.7, 2.8, 2.8],     # 110 km/h 이상 → 안정성 최우선
+    "medium": [1.0,
+               1.0, 1.0, 1.0,
+               1.3, 1.35, 1.4,
+               1.6, 1.8,
+               2.2, 2.5,
+               2.7, 2.8, 2.8],
 
     "long":   [1.2,
                1.2, 1.2, 1.25,
@@ -81,18 +61,6 @@ Y_DIST_TABLE = {
                2.5, 2.7, 2.8]
 }
 
-"""
-| 장점                  | 설명                                              |
-| ------------------- | ----------------------------------------------- |
-| **Auto 모드 최적화**     | 예측/학습 + 연속 보간 기반 TR 곡선으로 불필요한 튐 제거            |
-| **주행 안정성 강화**       | v_rel, a_lead 기반 TR 미세 조정 + 엔진브레이크 반영         |
-| **유연한 프로파일 관리**     | traffic, stock, auto, roadtrip 등 다양한 상황별 TR 설정  |
-| **데이터 수집 가능**       | 학습, 분석, 디버깅용 데이터 기록                             |
-| **SNG/Stop&Go 대응**  | 정지/출발 반복 구간에서도 안전거리 확보                          |
-| **글로벌 TR 보정**       | 속도에 따른 TR 자동 보정 → 도심, 고속도로 모두 대응                |
-| **확장성**             | DistanceModController/I-D 제어 기반으로 향후 알고리즘 개선 용이 |
-"""
-
 # ---------------------------
 # DistanceModController
 # ---------------------------
@@ -106,8 +74,6 @@ class DistanceModController:
         self.last_error = 0
         self.sng_boost_active = False
         self.sng_boost_until = 0.0
-
-
 
     def update(self, error):
         if (d := self._k_d * (error - self.last_error)) < 0:
@@ -145,8 +111,16 @@ class DynamicFollow:
 
         self.sm = messaging.SubMaster((['roadLimitSpeed']))   # 고속도로 유무 판단
 
+        # PubMaster 초기화 (모듈 단위 싱글톤)
+        global _global_dynamic_follow_pubmaster
         if not travis:
-            self.pm = messaging.PubMaster(['dynamicFollowData'])
+            try:
+                if _global_dynamic_follow_pubmaster is None:
+                    _global_dynamic_follow_pubmaster = messaging.PubMaster(['dynamicFollowData'])
+                self.pm = _global_dynamic_follow_pubmaster
+            except Exception as e:
+                print(f"[DynamicFollow] PubMaster init failed: {e}")
+                self.pm = None
         else:
             self.pm = None
 
@@ -284,7 +258,10 @@ class DynamicFollow:
     # 상태 전송
     # ---------------------------
     def _send_cur_state(self):
-        if self.pm is not None:
+        if self.pm is None:
+            return
+
+        try:
             dat = messaging.new_message('dynamicFollowData')
             tr_value = self._as_float(self.TR, DEFAULT_TR)
             dat.dynamicFollowData.mpcTR = tr_value  # float
@@ -295,7 +272,15 @@ class DynamicFollow:
             ab = float(getattr(self, "accel_bias", self.driver_style.get("accel_bias", 1.0)))
             dat.dynamicFollowData.brakeBias = bb
             dat.dynamicFollowData.accelBias = ab
-            self.pm.send('dynamicFollowData', dat)
+
+            try:
+                self.pm.send('dynamicFollowData', dat)
+            except Exception as e:
+                # MultiplePublishersError 등 전송 에러는 무시하고 로그 출력
+                print(f"[DynamicFollow] PubMaster.send failed (ignored): {e}")
+
+        except Exception as e:
+            print(f"[DynamicFollow] _send_cur_state failed: {e}")
 
     # ---------------------------
     # DF 데이터 저장
@@ -377,7 +362,7 @@ class DynamicFollow:
         sng = v_ego < 0.5 / 3.6  # 정지 판단 완화 (0.5 km/h)
 
         # 앞차가 움직이는지 판단 (LeadData 구조체 기준)
-        lead_moving = lead.status and (
+        lead_moving = getattr(lead, "status", False) and (
                 ((lead.v_lead or 0) - v_ego > 0.3) or  # 상대 속도
                 (lead.v_lead or 0) > 0.3 or  # 절대 속도
                 ((lead.x_lead or 0) - getattr(self, "_prev_x_lead", lead.x_lead or 0)) > 0.25
@@ -395,7 +380,7 @@ class DynamicFollow:
             return TR_out
 
         # ---- 앞차 없음 ----
-        if not lead.status:
+        if not getattr(lead, "status", False):
             if self.is_auto_profile:
                 brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
                 accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
@@ -501,18 +486,6 @@ class DynamicFollow:
             return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 
 
-    """
-    멀리 있는 차량(x_lead > 70m)에서는 EB 트리거와 force_accel_zero 적용 안 함
-
-    - TR_current 계산 시 v_ego 0.1m/s 이상 안정화
-
-    - force_accel_zero 적용 거리 제한(min(safe_dist, 50.0))
-
-    - 기존 기능(히스테리시스, SNG 부스트, 리덕션 factor) 통합 유지
-
-    - 이제 멀리 있는 차량 감지 시 차량 속도가 목표 속도로 정상 상승합니다.
-    """
-
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         now = sec_since_boot()
 
@@ -525,7 +498,7 @@ class DynamicFollow:
         # ---- 리드 차량 신뢰성 ----
         LEAD_MAX_DIST = 70.0
         SNG_BOOST_TIME = 1.2
-        lead_confident = bool(self.lead_data.status and x_lead < LEAD_MAX_DIST)
+        lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < LEAD_MAX_DIST)
 
         # ---- 내부 상태 초기화 ----
         if not hasattr(self, "_eb_hold_until"): self._eb_hold_until = 0.0
@@ -637,11 +610,11 @@ class DynamicFollow:
         # 시내 정체 조건 (약 1 km/h 미만)
         sng = v_ego < (1.0 / 3.6)
 
-        # 앞차 감지 여부
-        lead_confident = bool(self.lead_data and self.lead_data.status)
+        # 앞차 감지 여부 (안전하게 접근)
+        lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < LEAD_MAX_DIST)
 
-        # 시내 정체 + 앞차 있음 + 부스트 타이머 동작 중일 때만 적용
-        if sng and lead_confident and now < getattr(self, "_sng_boost_until", 0.0):
+        # 시내 정체 + 앞차 있음 + 속도 > 0 + 부스트 타이머 동작 중일 때만 적용
+        if sng and lead_confident and v_ego > 0.0 and now < getattr(self, "_sng_boost_until", 0.0):
             t_remain = self._sng_boost_until - now
             t_total = SNG_BOOST_TIME
             t_elapsed = t_total - t_remain
@@ -822,4 +795,3 @@ class DynamicFollow:
                                                                                                     1.0)) / 2
             except Exception as e:
                 print(f"[DriverStyle] Long-term style apply failed: {e}")
-
