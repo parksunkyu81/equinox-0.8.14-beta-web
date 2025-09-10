@@ -375,10 +375,16 @@ class DynamicFollow:
 
         # ---- Stop&Go 전용 ----
         sng = v_ego < 0.5 / 3.6  # 정지 판단 완화 (0.5 km/h)
+
+        # 앞차가 움직이는지 판단 (LeadData 구조체 기준)
         lead_moving = lead.status and (
-                (lead.v_rel > 0.3) or (lead.v_lead > 0.3) or (
-                    (lead.x_lead - getattr(self, "_prev_x_lead", lead.x_lead)) > 0.25)
+                ((lead.v_lead or 0) - v_ego > 0.3) or  # 상대 속도
+                (lead.v_lead or 0) > 0.3 or  # 절대 속도
+                ((lead.x_lead or 0) - getattr(self, "_prev_x_lead", lead.x_lead or 0)) > 0.25
         )
+
+        # 이전 위치 저장 (Stop&Go 판단용)
+        self._prev_x_lead = lead.x_lead or 0
 
         if sng:
             if lead_moving:
