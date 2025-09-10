@@ -169,7 +169,6 @@ class DynamicFollow:
         self.brake_intensity = 0.0
         self._ensure_style_dir()
         self._load_driver_style()
-
         self._setup_collector()
         self._setup_changing_variables()
 
@@ -491,54 +490,45 @@ class DynamicFollow:
 
     - 이제 멀리 있는 차량 감지 시 차량 속도가 목표 속도로 정상 상승합니다.
     """
+
+    # ---------------------------
+    # TR 및 EB 계산
+    # ---------------------------
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         now = sec_since_boot()
-
-        # 입력
         v_ego = float(self.car_data.v_ego)
         x_lead = float(self.lead_data.x_lead) if self.lead_data.x_lead is not None else 9e9
         v_lead = float(self.lead_data.v_lead) if self.lead_data.v_lead is not None else 9e9
         v_rel = v_lead - v_ego if self.lead_data.v_lead is not None else 9e9
 
-        # ---- 리드 차량 신뢰성 보정 ----
-        LEAD_MAX_DIST = 70.0  # 멀리 있는 차량 무시
-        SNG_BOOST_TIME = 1.0  # PSK, SNG 부스트 적용 시간
-        lead_confident = bool(self.lead_data.status and x_lead < LEAD_MAX_DIST)
+        # 도로 유형 판정
+        road_type = bool(getattr(self.sm.get("roadLimitSpeed", {}), "isHighway", False))
+        road_factor = 1.0
+        base_hold_s = 0.6
+        sng_boost_time = 1.5
+        if road_type:  # 고속도로
+            road_factor = 1.3
+            base_hold_s = 2.0
+            sng_boost_time = 1.0
+        else:  # 시내
+            road_factor = 1.1
+            base_hold_s = 0.8
+            sng_boost_time = 2.0
 
-        # 내부 상태 초기화
-        if not hasattr(self, "_eb_hold_until"): self._eb_hold_until = 0.0
-        if not hasattr(self, "_prev_x_lead"): self._prev_x_lead = x_lead
-        if not hasattr(self, "_sng_boost_until"): self._sng_boost_until = 0.0
-
-        # 현재 TR 계산
+        # TR 계산
+        safe_dist = v_ego * TR_target * road_factor
         TR_current = (x_lead / max(v_ego, 0.5)) if v_ego > 0.1 else 99.0
-
-        # ---- 속도 기반 목표 TR 보정 ----
-        if y_table_override is not None:
-            table = y_table_override
-        else:
-            if df_profile == getattr(self.df_profiles, "long", None):
-                table = Y_DIST_TABLE["long"]
-            elif df_profile == getattr(self.df_profiles, "medium", None):
-                table = Y_DIST_TABLE["medium"]
-            else:
-                table = Y_DIST_TABLE["short"]
-
-        TR_adj = interp(v_ego, X_VEL, table)
+        TR_adj = interp(v_ego, X_VEL, y_table_override if y_table_override else Y_DIST_TABLE["medium"])
         TR_target_dyn = max(TR_target, TR_adj)
-
-        # EB 히스테리시스
         TR_high = TR_target_dyn + 0.3
         TR_trigger = TR_high + 1.0
-
-        base_hold_s = 0.6  # (0.6 ~ 3초 유지)
         dynamic_hold = min(2.4, max(0.0, (x_lead / max(v_ego, 0.1)) - 0.5))
         hold_s = base_hold_s + dynamic_hold
 
-        eb_active = (now < self._eb_hold_until)
-        #trigger = bool(lead_confident and (TR_current < TR_trigger))
-        # 추가 조건: EB 트리거시 앞차가 실제로 감속 또는 가까운 경우에만 (v_rel < 0.5 OR x_lead < 25)
+        lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < 70.0)
         trigger = bool(lead_confident and (TR_current < TR_trigger) and (v_rel <= 0.5 or x_lead < 25.0))
+
+        eb_active = False
         if trigger:
             self._eb_hold_until = now + hold_s
             eb_active = True
@@ -546,16 +536,14 @@ class DynamicFollow:
             if (TR_current > TR_high * 1.2) and (now >= self._eb_hold_until):
                 eb_active = False
 
-        # ---- SNG(정지 출발) 판정 ----
-        sng = v_ego < (1.0 / 3.6)  # 1km/h 미만
+        # Stop&Go boost
+        sng = v_ego < (1.0 / 3.6)
         lead_moving = lead_confident and (
-                (v_rel > 0.3) or (v_lead > 0.3) or ((x_lead - getattr(self, "_prev_x_lead", x_lead)) > 0.25)
-        )
-
+                    (v_rel > 0.3) or (v_lead > 0.3) or ((x_lead - getattr(self, "_prev_x_lead", x_lead)) > 0.25))
         if sng and lead_moving:
             eb_active = False
             self._eb_hold_until = now
-            self._sng_boost_until = now + SNG_BOOST_TIME   # 1.5초 부스트
+            self._sng_boost_until = now + sng_boost_time
 
         # 리덕션 팩터
         reduction_factor = 1.0
@@ -568,47 +556,38 @@ class DynamicFollow:
                     reduction_factor = max(reduction_factor, 1.25)
                 elif x_lead < 40.0:
                     reduction_factor = max(reduction_factor, 1.10)
-            if v_ego > 70.0 / 3.6: reduction_factor = max(reduction_factor, 1.15)
+            if v_ego > 70.0 / 3.6:
+                reduction_factor = max(reduction_factor, 1.15)
 
         # 최종 TR
         TR_new = TR_base / reduction_factor
-        TR_new = max(TR_new, TR_target_dyn * 0.5)
-        TR_new = max(TR_new, 0.6)
-        if v_ego < 10.0 / 3.6: TR_new = max(TR_new, 1.1)
+        TR_new = max(TR_new, TR_target_dyn * 0.5, 0.6)
+        if v_ego < 10.0 / 3.6:
+            TR_new = max(TR_new, 1.1)
 
-        # 상태 저장
         self.engine_brake_active = eb_active
         self.engine_brake_speed = (x_lead / TR_high) if TR_high > 0.1 else 0.0
 
-        # EB 보정: 안전거리 내 accel=0 강제, 단 멀리 차량 제외
+        # Accel zero 강제
         self.force_accel_zero = False
         if eb_active and lead_confident and not (sng and lead_moving):
-            safe_dist = v_ego * TR_target_dyn
-
-            # 도로 타입 판정 (PSK)
-            road_type = bool(self.sm['roadLimitSpeed'].isHighway)
-
-            if road_type == False:  # 시내
-                # 시내에서는 좁은 거리에서도 적극 제동
+            if road_type:  # 고속도로
+                if x_lead < min(safe_dist, 60.0) and (v_rel <= 0.0 or x_lead < 25.0):
+                    self.force_accel_zero = True
+            else:  # 시내
                 if x_lead < min(safe_dist, 40.0) and (v_rel <= 0.0 or x_lead < 20.0):
                     self.force_accel_zero = True
 
-            elif road_type == True:  # 고속도로
-                # 고속도로에서는 여유 거리를 더 주고 강제 차단
-                if x_lead < min(safe_dist, 60.0) and (v_rel <= 0.0 or x_lead < 25.0):
-                    self.force_accel_zero = True
-
-        # 출발 부스트
+        # SNG boost accel
         self.sng_boost_accel = 0.0
         if now < getattr(self, "_sng_boost_until", 0.0):
             t_remain = self._sng_boost_until - now
-            t_total = SNG_BOOST_TIME   # 부스트 적용 시간 - 1.5 sec
+            t_total = sng_boost_time
             t_elapsed = t_total - t_remain
             boost_factor = 0.5 * (1 - math.cos(math.pi * min(1.0, t_elapsed / t_total)))
-            self.sng_boost_accel = boost_factor * 0.5  # DEF 0.25 (초반 속도 둔함)
+            self.sng_boost_accel = boost_factor * 0.5
 
         self._prev_x_lead = x_lead
-
         return TR_new
 
     # ---------------------------
@@ -736,100 +715,36 @@ class DynamicFollow:
             except Exception as e:
                 print(f"[DriverStyle] Load failed: {e}")
 
+
     # ---------------------------
-    # 운전자 스타일 업데이트 (EMA + 장기 최적화)
+    # 운전자 스타일 업데이트
     # ---------------------------
     def _update_driver_style(self, CS, lead_distance=None, road_curve_factor=0.0):
         now = sec_since_boot()
         accel = float(getattr(CS, "aEgo", 0.0))
-        print("_update_driver_stype accel ============ :", accel)
         brake_pressed = bool(getattr(CS, "brakePressed", False))
-        print("_update_driver_stype brake_pressed ============ :", accel)
 
-        """
-        [점수 기반 운전 성향 계산]
-
-        브레이크 점수: 브레이크 빈도(brake_intensity), 앞차 거리(lead_factor), 급정거(sudden_brake) 반영.
-
-        가속 점수: 가속 강도(accel_factor), 급가속(sudden_accel), 곡률(curve_factor) 반영.
-
-        점수를 바탕으로 brake_bias와 accel_bias 계산.
-        """
-        # ---- 브레이크 점수 ----
+        # 브레이크 점수
         brake_event = 1.0 if brake_pressed else 0.0
         self.brake_intensity = 0.9 * getattr(self, 'brake_intensity', 0.0) + 0.1 * brake_event
 
         lead_factor = 0.0
         if lead_distance is not None:
             lead_factor = max(0.0, min(1.0, (50 - lead_distance) / 50))
-
         sudden_brake = 0.5 if accel < -2.0 else 0.0
         brake_score = self.brake_intensity * 0.5 + lead_factor * 0.3 + sudden_brake * 0.2
         brake_bias = clip(0.8 + brake_score * 1.2, 0.8, 2.0)
-        print("_update_driver_stype brake_bias ============ :", brake_bias)
 
-        """
-        accel < 0 → 항상 1.2 (여유)
+        # 가속 점수
+        norm_accel = max(0.0, min(1.0, accel / 0.8))
+        accel_bias = clip(1.2 - norm_accel * 0.6 - road_curve_factor * 0.2, 0.7, 1.2)
 
-        0 ≤ accel < 0.5 → 기존 로직 (0.75 ~ 1.2 범위)
+        self.driver_style["brake_bias"] = brake_bias
+        self.driver_style["accel_bias"] = accel_bias
 
-        accel ≥ 0.5 → 점점 0.8 → 0.6 쪽으로 내려감 (매우 공격적)
-        """
-        # ---- 가속 점수 ----
-        # 1) accel 정규화 (가속만 반영, 감속은 무시)
-        norm_accel = max(0.0, min(1.0, accel / 0.8))  # 0.8을 최대치로 정규화
-
-        # 2) jerk 계산 (급가속 이벤트)
-        if not hasattr(self, "_last_accel"):
-            self._last_accel = accel
-        jerk = accel - self._last_accel
-        self._last_accel = accel
-        norm_jerk = max(0.0, min(1.0, jerk / 1.0))  # jerk 기준치 1.0 m/s³
-
-        # 3) curve factor 정규화
-        norm_curve = max(0.0, min(1.0, abs(road_curve_factor) / 0.02))
-
-        # 4) 가중합
-        accel_score = (0.5 * norm_accel) + (0.3 * norm_curve) + (0.2 * norm_jerk)
-
-        # 5) 비선형 맵핑 (작은 값엔 완만, 큰 값엔 급격)
-        mapped = accel_score ** 1.5
-
-        # 6) bias 계산 (조건 분기 강화)
-        if accel < 0.0:
-            # 감속 중이면 무조건 매우 여유 (최대치 유지)
-            bias_raw = 1.2
-        elif accel >= 0.5:
-            # 공격적 구간 → accel이 0.5 이상이면 0.6 ~ 0.8 범위
-            # accel이 커질수록 bias가 낮아짐
-            bias_raw = 0.6 + 0.2 * (1.0 - min(1.0, (accel - 0.5) / 0.3))
-        else:
-            # 기본 로직 (0.75 ~ 1.2 사이 분포)
-            bias_raw = 1.2 * (1.0 - mapped) + 0.75 * mapped
-            if bias_raw < 0.75:
-                bias_raw = 0.75  # 하한선 고정
-
-        # 7) 스무딩 적용 (EMA)
-        if not hasattr(self, "_accel_bias_smoothed"):
-            self._accel_bias_smoothed = 1.2  # 초기값
-        alpha = 0.2
-        self._accel_bias_smoothed = alpha * bias_raw + (1.0 - alpha) * self._accel_bias_smoothed
-
-        accel_bias = self._accel_bias_smoothed
-        # print("_update_driver_style accel_bias ============ :", accel_bias)
-
-        # ---- EMA smoothing ----
-        self.driver_style["brake_bias"] = 0.9 * self.driver_style.get("brake_bias", 1.0) + 0.1 * brake_bias
-        self.driver_style["accel_bias"] = 0.9 * self.driver_style.get("accel_bias", 1.0) + 0.1 * accel_bias
-
-        # ---- 장기 학습 기반 최적화 ----
-        self._apply_long_term_style()
-
-        # ---- 5분마다 저장 ----
-        if now - getattr(self, 'last_style_update', 0) > getattr(self, 'style_update_interval', 300):
+        if now - self.last_style_update > self.style_update_interval:
             self._save_driver_style()
             self.last_style_update = now
-            print(f"[DriverStyle] Updated → {self.driver_style}")
 
     def _apply_long_term_style(self):
         """
