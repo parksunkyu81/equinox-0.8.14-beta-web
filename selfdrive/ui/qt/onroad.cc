@@ -834,6 +834,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
     bool engineBrake_bool = controls_state.getEngineBrake();
     int commaPedalPercent = (int)controls_state.getCommaPedalPercent();
+    float accel = car_control.getActuators().getAccel();
 
     QString str3;
     QColor engineBrakeColor;
@@ -845,7 +846,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     // 원 색상도 EB 상태에 따라 변경
     p.setPen(Qt::NoPen);
     if (engineBrake_bool && commaPedalPercent == 0) {
-      p.setBrush(QColor(254, 32, 32, 50));      // 빨강
+      p.setBrush(QColor(254, 32, 32, 180));      // 빨강
     } else {
       p.setBrush(blackColor(200));              // 기본 검정 투명
     }
@@ -856,7 +857,13 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     drawTextWithColor(p, x, y2 - 20, str3, engineBrakeColor);
 
     // === 콤마 페달 퍼센트 표시 ===
-    QString str4 = QString("%1%").arg(commaPedalPercent);
+    QString str4;
+
+    if(accel > 0) {
+        str4 = QString("%1%").arg(commaPedalPercent);
+    } else if(accel == 0.0) {
+        str4 = "-";
+    }
     configFont(p, "Open Sans", textSize, "Bold");
 
     QColor pedalColor = QColor(155, 255, 155, 200);   // 연두
@@ -872,7 +879,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
   // 4. PEDAL
   x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
-  float accel = car_control.getActuators().getAccel();
+
 
   p.setPen(Qt::NoPen);
   p.setBrush(blackColor(200));
