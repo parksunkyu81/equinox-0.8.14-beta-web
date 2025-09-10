@@ -501,6 +501,7 @@ class DynamicFollow:
         v_lead = float(self.lead_data.v_lead) if self.lead_data.v_lead is not None else 9e9
         v_rel = v_lead - v_ego if self.lead_data.v_lead is not None else 9e9
 
+
         # 도로 유형 판정
         road_type = bool(self.sm['roadLimitSpeed'].isHighway)
         road_factor = 1.0
