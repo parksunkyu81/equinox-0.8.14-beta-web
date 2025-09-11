@@ -269,7 +269,7 @@ function updateRoadData(latestRoadData) {
     const successTime = `${yyyy}-${mm}-${dd} ${HH}:${MM}:${SS}`;
 
     // 표시
-    roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}, 통신 성공: ${successTime}`;
+    roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}, 통신 성공: ${successTime || "-"}`;
 }
 
 
