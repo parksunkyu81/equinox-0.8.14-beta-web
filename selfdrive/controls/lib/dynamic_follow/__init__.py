@@ -375,21 +375,20 @@ class DynamicFollow:
                 ((lead.x_lead or 0) - prev_x_lead) > 0.25
         )
 
-        # ---- SNG 부스트 계산 ----
-        sng_boost_factor = 0.0
+        # ---- SNG 부스트 계산: 즉시 최대 반응 ----
         if sng and lead_moving:
             self.sng_boost_active = True
             self.sng_boost_until = now + 1.5
 
         if sng and getattr(self, "sng_boost_active", False):
-            t_remain = max(0.0, getattr(self, "sng_boost_until", 0.0) - now)
-            t_total = 1.5
-            # 속도 비례 + 부스트 타이머 비율
+            # 초기부터 즉시 최대 부스트 적용
+            distance_factor = min(1.0, max(0.0, 1.0 - (lead.x_lead or 9e9) / 20.0))
+            distance_factor = max(distance_factor, 0.5)  # 최소 50% 부스트 보장
+            # 속도 비례 factor는 그대로
             speed_ratio = min(1.0, v_ego / (15 / 3.6))
-            time_ratio = 0.5 * (1 - math.cos(math.pi * min(1.0, (t_total - t_remain) / t_total)))
-            distance_factor = min(1.0, max(0.0, 1.0 - (lead.x_lead or 9e9) / 20.0))  # 0~20m 가까울수록 강함
-            sng_boost_factor = speed_ratio * time_ratio * distance_factor
+            sng_boost_factor = speed_ratio * distance_factor
 
+            # TR 즉시 보정
             TR_out = self.sng_start_TR * (1.0 - sng_boost_factor) + self.sng_TR * sng_boost_factor
             return TR_out
 
