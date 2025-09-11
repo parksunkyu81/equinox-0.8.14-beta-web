@@ -97,10 +97,13 @@ class DistanceModController:
 # ---------------------------
 # DynamicFollow 클래스 전체
 # ---------------------------
+# ---------------------------
+# DynamicFollow 클래스 전체 (통합/수정된 버전)
+# ---------------------------
 class DynamicFollow:
     def __init__(self):
         self.force_accel_zero = False
-        self.engine_brake_active = False  # 엔진브레이크 상태 bool 추가
+        self.engine_brake_active = False  # 엔진브레이크 상태
         self.df_profiles = dfProfiles()
         self.df_manager = dfManager()
         self.dmc_v_rel = DistanceModController(k_i=0.042, k_d=0.08, x_clip=[-1, 0, 0.66], mods=[1.15, 1., 0.95])
@@ -109,9 +112,10 @@ class DynamicFollow:
         self.engine_brake_speed = 0.0
         self._eb_hold_until = 0.0
 
-        self.sm = messaging.SubMaster((['roadLimitSpeed']))   # 고속도로 유무 판단
+        # roadLimitSpeed 구독(SubMaster) – 고속도로 여부 판단에 사용
+        self.sm = messaging.SubMaster((['roadLimitSpeed']))
 
-        # PubMaster 초기화 (모듈 단위 싱글톤)
+        # PubMaster (singleton pattern)
         global _global_dynamic_follow_pubmaster
         if not travis:
             try:
@@ -124,6 +128,7 @@ class DynamicFollow:
         else:
             self.pm = None
 
+        # 모델/예측 관련 초기화
         self.model_scales = {'v_ego': [-0.06112159043550491, 37.96522521972656],
                              'a_lead': [-3.109330892562866, 3.3612186908721924],
                              'v_lead': [0.0, 35.27671432495117],
@@ -132,26 +137,26 @@ class DynamicFollow:
         self.skip_every = round(0.25 / DT_MDL)
         self.model_input_len = round(45 / DT_MDL)
 
+        # TR 관련 기본값
         self.TR = DEFAULT_TR
         self.v_ego_retention = 2.5
         self.v_rel_retention = 1.75
 
-        # --- SNG 설정(정지/출발) ---
-        self.sng_TR = 0.9  # 완전 정지 시 TR
-        self.sng_start_TR = 1.0  # 바퀴만 굴러도(출발 직후) TR
-        self.sng_speed = getattr(self, "sng_speed", 20 / CV.MS_TO_KPH)  # SNG 해제 속도(≈20km/h)
-        self.sng_noise_v_threshold = 0.12  # m/s (≈0.4 km/h)
+        # SNG 설정 (정지 → 출발)
+        self.sng_TR = 0.9
+        self.sng_start_TR = 1.0
+        self.sng_speed = getattr(self, "sng_speed", 20 / CV.MS_TO_KPH)  # 약 20 km/h
+        self.sng_noise_v_threshold = 0.12  # m/s
 
-        # ==== 운전자 성향(연속 보간용) ====
-        # brake_bias: 0.8(매우 타이트) ~ 2.0(매우 보수적)
-        # accel_bias: 0.7(매우 공격적/sport) ~ 1.2(매우 여유/eco)
+        # 운전자 성향(브레이크/가속)
         self.driver_style = {"brake_bias": 1.0, "accel_bias": 1.0}
         self.last_style_update = sec_since_boot()
-        self.style_update_interval = 300.0  # 5분마다 저장
+        self.style_update_interval = 300.0  # 5분
         self.brake_intensity = 0.0
         self._ensure_style_dir()
         self._load_driver_style()
 
+        # 수집기 및 상태 변수 초기화
         self._setup_collector()
         self._setup_changing_variables()
 
@@ -189,18 +194,19 @@ class DynamicFollow:
         self.last_cost = 0.0
         self.last_predict_time = 0.0
         self.auto_df_model_data = []
-        self.is_auto_profile = False  # ← dfManager로부터 받은 auto 여부 저장
+        self.is_auto_profile = False
         self._get_live_params()
 
     # ---------------------------
-    # Update 메인
+    # 메인 업데이트
     # ---------------------------
     def update(self, CS):
+        # live params, car 상태, 프로파일 갱신
         self._get_live_params()
         self._update_car(CS)
         self._get_profiles()
 
-        # 운전자 성향 학습/적용 (브레이크 중요)
+        # 운전자 성향 갱신
         self._update_driver_style(CS)
 
         if self.log_auto_df:
@@ -218,7 +224,7 @@ class DynamicFollow:
         return self.TR
 
     # ---------------------------
-    # Profile 처리
+    # dfManager 연동
     # ---------------------------
     def _get_profiles(self):
         df_out = self.df_manager.update()
@@ -227,7 +233,9 @@ class DynamicFollow:
         if self.is_auto_profile:
             self._get_pred()
 
-    # 클래스 내부에 추가
+    # ---------------------------
+    # 유틸: 안전한 float 변환
+    # ---------------------------
     def _as_float(self, val, default):
         try:
             f = float(val)
@@ -237,6 +245,9 @@ class DynamicFollow:
         except Exception:
             return float(default)
 
+    # ---------------------------
+    # 데이터 수집(로그용)
+    # ---------------------------
     def _gather_data(self):
         self.sm_collector.update(0)
         if self.car_data.cruise_enabled:
@@ -249,13 +260,13 @@ class DynamicFollow:
                                         sec_since_boot()])
 
     # ---------------------------
-    # 정규화
+    # 정규화 (모델 입력)
     # ---------------------------
     def _norm(self, x, name):
         return interp(x, self.model_scales[name], [0, 1])
 
     # ---------------------------
-    # 상태 전송
+    # 상태 전송 (dynamicFollowData)
     # ---------------------------
     def _send_cur_state(self):
         if self.pm is None:
@@ -264,10 +275,10 @@ class DynamicFollow:
         try:
             dat = messaging.new_message('dynamicFollowData')
             tr_value = self._as_float(self.TR, DEFAULT_TR)
-            dat.dynamicFollowData.mpcTR = tr_value  # float
-            dat.dynamicFollowData.profilePred = int(self.model_profile or 0)  # int
-            dat.dynamicFollowData.engineBrake = bool(self.engine_brake_active)  # bool
-            dat.dynamicFollowData.forceAccelZero = bool(self.force_accel_zero)  # bool
+            dat.dynamicFollowData.mpcTR = tr_value
+            dat.dynamicFollowData.profilePred = int(self.model_profile or 0)
+            dat.dynamicFollowData.engineBrake = bool(self.engine_brake_active)
+            dat.dynamicFollowData.forceAccelZero = bool(self.force_accel_zero)
             bb = float(getattr(self, "brake_bias", self.driver_style.get("brake_bias", 1.0)))
             ab = float(getattr(self, "accel_bias", self.driver_style.get("accel_bias", 1.0)))
             dat.dynamicFollowData.brakeBias = bb
@@ -276,7 +287,6 @@ class DynamicFollow:
             try:
                 self.pm.send('dynamicFollowData', dat)
             except Exception as e:
-                # MultiplePublishersError 등 전송 에러는 무시하고 로그 출력
                 print(f"[DynamicFollow] PubMaster.send failed (ignored): {e}")
 
         except Exception as e:
@@ -305,7 +315,7 @@ class DynamicFollow:
             del self.auto_df_model_data[0]
 
     # ---------------------------
-    # 예측
+    # 예측 (auto_df 모델)
     # ---------------------------
     def _get_pred(self):
         cur_time = sec_since_boot()
@@ -323,7 +333,7 @@ class DynamicFollow:
         return [sample for sample in lst if cur_time - sample['time'] <= retention]
 
     # ---------------------------
-    # v_rel, a_lead 기반 동적 보정
+    # v_rel, a_lead 기반 동적 보정 (기존 유지)
     # ---------------------------
     def _relative_accel_mod(self):
         a_ego = self.car_data.a_ego
@@ -350,12 +360,33 @@ class DynamicFollow:
         return interp(a_lead - a_ego, rel_x, mod_y)
 
     # ---------------------------
-    # SNG 부스트는 0~15 km/h 구간에서 속도 비례 + 앞차 거리 비례로 점진 적용
-    # lead_exists=False일 때는 SNG 완전히 무시
-    # EB 계산과 충돌 없이 자연스럽게 통합
+    # TR 테이블 계산 (분리된 함수)
     # ---------------------------
+    def _calc_TR_table(self, is_auto):
+        if is_auto:
+            brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
+            accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
+
+            y_short = Y_DIST_TABLE["short"]
+            y_long = Y_DIST_TABLE["long"]
+            w_brake = clip((brake_bias - 0.8) / (2.0 - 0.8), 0.0, 1.0)
+            y_brake = [s + (l - s) * w_brake for s, l in zip(y_short, y_long)]
+
+            y_medium = Y_DIST_TABLE["medium"]
+            y_sport = [m * 0.6 + s * 0.4 for m, s in zip(y_medium, y_short)]
+            y_eco = [m * 0.6 + l * 0.4 for m, l in zip(y_medium, y_long)]
+            w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
+            y_accel = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
+
+            is_highway = bool(self.sm['roadLimitSpeed'].isHighway)
+            brake_w, accel_w = (0.8, 0.2) if is_highway else (0.5, 0.5)
+            y_dist = [b * brake_w + a * accel_w for b, a in zip(y_brake, y_accel)]
+        else:
+            y_dist = Y_DIST_TABLE["medium"]
+        return y_dist
+
     # ---------------------------
-    # _get_TR() 재작성
+    # _get_TR 재작성 (SNG 즉시 출발 허용 포함)
     # ---------------------------
     def _get_TR(self):
         v_ego = self.car_data.v_ego
@@ -368,108 +399,73 @@ class DynamicFollow:
         lead_exists = getattr(lead, "status", False)
         is_auto = self.is_auto_profile
 
-        # ---- Stop & Go 부스트 판단 ----
+        # SNG 판단 (정지-출발)
         sng = lead_exists and (v_ego < 15 / 3.6)
         lead_moving = lead_exists and (
                 (lead.v_lead or 0) > 0.05 or
                 ((lead.x_lead or 0) - prev_x_lead) > 0.05
         )
 
-        # 👈 앞차 출발 즉시 TR 최대 + 가속 허용
+        # 앞차가 움직이면 즉시 가속 허용 (TR 낮춤)
         if sng and lead_moving:
+            # 부스트 플래그 및 즉시 해제
             self.sng_boost_active = True
             self.sng_boost_until = now + 1.5
-            self.force_accel_zero = False  # 즉시 가속 허용
-            self.engine_brake_active = False  # EB 해제
-            return self.sng_start_TR  # 정지 직후 TR
+            self.force_accel_zero = False
+            self.engine_brake_active = False
+            return self.sng_start_TR
 
-        # ---- 기존 TR 테이블 계산 ----
+        # TR 테이블에서 목표TR 계산
         y_dist = self._calc_TR_table(is_auto)
         TR_target = interp(v_ego, X_VEL, y_dist)
 
         if not lead_exists:
             return max(self.min_TR, TR_target) * self.tr_safety_scale
 
-        # ---- EB/ForceAccel 처리 ----
+        # 앞차 있음: engine brake 처리 후 TR 결정
         TR_out = self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist)
 
-        # 앞차가 출발하면 EB 즉시 해제
+        # 앞차가 살짝이라도 움직이면 EB 즉시 해제 (안전상 공차 허용값 작게)
         if lead_exists and (lead.v_lead or 0) > 0.05:
             self.engine_brake_active = False
             self.force_accel_zero = False
 
         return max(self.min_TR, TR_out) * self.tr_safety_scale
 
-        # ---- 기존 TR 테이블 계산 ----
-        # ---------------------------
-        # TR 테이블 계산 함수
-        # ---------------------------
-        # ---------------------------
-        # TR 테이블 계산 함수
-        # ---------------------------
-        def _calc_TR_table(self, is_auto):
-            if is_auto:
-                brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
-                accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
-
-                y_short = Y_DIST_TABLE["short"]
-                y_long = Y_DIST_TABLE["long"]
-                w_brake = clip((brake_bias - 0.8) / (2.0 - 0.8), 0.0, 1.0)
-                y_brake = [s + (l - s) * w_brake for s, l in zip(y_short, y_long)]
-
-                y_medium = Y_DIST_TABLE["medium"]
-                y_sport = [m * 0.6 + s * 0.4 for m, s in zip(y_medium, y_short)]
-                y_eco = [m * 0.6 + l * 0.4 for m, l in zip(y_medium, y_long)]
-
-                w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
-                y_accel = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
-
-                is_highway = bool(self.sm['roadLimitSpeed'].isHighway)
-                brake_w, accel_w = (0.8, 0.2) if is_highway else (0.5, 0.5)
-                y_dist = [b * brake_w + a * accel_w for b, a in zip(y_brake, y_accel)]
-            else:
-                y_dist = Y_DIST_TABLE["medium"]
-
-            return y_dist
-
     # ---------------------------
-    # 단순 보간 (bisect 기반)
-    # ---------------------------
-    def interp(x, xp, fp):
-        """단순 보간 함수"""
-        if x <= xp[0]:
-            return fp[0]
-        elif x >= xp[-1]:
-            return fp[-1]
-        else:
-            i = bisect(xp, x) - 1
-            x0, x1 = xp[i], xp[i + 1]
-            y0, y1 = fp[i], fp[i + 1]
-            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
-
-    # ---------------------------
-    # engine_brake_mod() 재작성
+    # engine_brake_mod (간단하고 안전하게)
     # ---------------------------
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         v_ego = float(self.car_data.v_ego)
-        x_lead = float(self.lead_data.x_lead or 9e9)
-        v_lead = float(self.lead_data.v_lead or 0)
+        x_lead = float(self.lead_data.x_lead) if (self.lead_data.x_lead is not None) else 9e9
+        v_lead = float(self.lead_data.v_lead) if (self.lead_data.v_lead is not None) else 0.0
         v_rel = v_lead - v_ego
 
-        lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < 70.0)
+        LEAD_MAX_DIST = 70.0
+        lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < LEAD_MAX_DIST)
 
-        # EB 처리: 앞차 정지 시만 적용, 출발 시 즉시 해제
+        # TR 기본값
+        TR_new = TR_target
+
+        # EB 적용 조건: 앞차가 거의 멈춰있을 때에만 EB 활성화
         if lead_confident and v_lead <= 0.05:
             self.engine_brake_active = True
-            self.force_accel_zero = True
+            # force_accel_zero는 상대속도 및 짧은 거리인 경우에만 true
+            if v_rel <= 0.0 and x_lead < max(15.0, v_ego * 1.2):
+                self.force_accel_zero = True
+            else:
+                self.force_accel_zero = False
+            # TR을 좀 더 낮춰 브레이크 개입을 유도하되, 너무 낮지 않게 제한
+            TR_new = max(TR_target * 0.9, 0.6)
         else:
             self.engine_brake_active = False
             self.force_accel_zero = False
 
-        return TR_target
+        # 안전 최소 TR 적용
+        return max(TR_new, 0.6)
 
     # ---------------------------
-    # Lead 업데이트
+    # Lead 업데이트 (외부에서 호출)
     # ---------------------------
     def update_lead(self, v_lead=None, a_lead=None, x_lead=None, status=False, new_lead=False):
         self.lead_data.v_lead = v_lead
@@ -479,7 +475,7 @@ class DynamicFollow:
         self.lead_data.new_lead = new_lead
 
     # ---------------------------
-    # 차량 정보 업데이트
+    # 차량 상태 업데이트 (CS -> 내부 CarData)
     # ---------------------------
     def _update_car(self, CS):
         self.car_data.v_ego = CS.vEgo
@@ -498,7 +494,7 @@ class DynamicFollow:
                          self._norm(self.lead_data.x_lead, 'x_lead')])
 
     # ---------------------------
-    # 라이브 파라미터
+    # 라이브 파라미터 로드
     # ---------------------------
     def _get_live_params(self):
         s = Params().get("globalDfMod", encoding="utf8")
@@ -516,7 +512,7 @@ class DynamicFollow:
         self.min_TR = clip(self.min_TR, 0.8, 1.5)
 
     # ---------------------------
-    # 파일 시스템 준비 및 성향 저장/로드
+    # 파일/성향 저장/로드 등 (기존 로직 유지)
     # ---------------------------
     def _ensure_style_dir(self):
         try:
@@ -554,17 +550,14 @@ class DynamicFollow:
                 print(f"[DriverStyle] Load failed: {e}")
 
     # ---------------------------
-    # 운전자 스타일 업데이트 (EMA + 장기 최적화)
+    # 운전자 스타일 업데이트 (EMA + 장기 안정화)
     # ---------------------------
     def _update_driver_style(self, CS, lead_distance=None, road_curve_factor=0.0):
         now = sec_since_boot()
         accel = float(getattr(CS, "aEgo", 0.0))
         brake_pressed = bool(getattr(CS, "brakePressed", False))
 
-        """
-        [점수 기반 운전 성향 계산]
-        """
-        # ---- 브레이크 점수 ----
+        # 브레이크 이벤트 기반 점수
         brake_event = 1.0 if brake_pressed else 0.0
         self.brake_intensity = 0.9 * getattr(self, 'brake_intensity', 0.0) + 0.1 * brake_event
 
@@ -576,9 +569,8 @@ class DynamicFollow:
         brake_score = self.brake_intensity * 0.5 + lead_factor * 0.3 + sudden_brake * 0.2
         brake_bias = clip(0.8 + brake_score * 1.2, 0.8, 2.0)
 
-        # ---- 가속 점수 ----
-        # 총합 = 가속도 50% + 곡률 30% + jerk 20%
-        norm_accel = max(0.0, min(1.0, accel / 0.8))  # 0.8 m/s² 를 최대 가속 기준치로 삼음
+        # 가속 점수 계산(기존 로직 유지)
+        norm_accel = max(0.0, min(1.0, accel / 0.8))
         if not hasattr(self, "_last_accel"):
             self._last_accel = accel
         jerk = accel - self._last_accel
@@ -604,16 +596,16 @@ class DynamicFollow:
         self._accel_bias_smoothed = alpha * bias_raw + (1.0 - alpha) * self._accel_bias_smoothed
         accel_bias = self._accel_bias_smoothed
 
-        # 도로 타입 판정 (PSK)
+        # 도로 타입 반영
         road_type = bool(self.sm['roadLimitSpeed'].isHighway)
         if road_type:  # highway
-            brake_bias *= 1.1  # 고속도로 → 더 안정적으로
+            brake_bias *= 1.1
             accel_bias *= 0.9
-        else:  # city
-            brake_bias *= 0.9  # 시내 → 더 민첩하게
+        else:
+            brake_bias *= 0.9
             accel_bias *= 1.1
 
-        # ---- 최종 업데이트 ----
+        # 최종 저장(EMA)
         self.driver_style["brake_bias"] = 0.9 * self.driver_style.get("brake_bias", 1.0) + 0.1 * brake_bias
         self.driver_style["accel_bias"] = 0.9 * self.driver_style.get("accel_bias", 1.0) + 0.1 * accel_bias
 
@@ -625,16 +617,11 @@ class DynamicFollow:
             print(f"[DriverStyle] Updated → {self.driver_style}, road_type={road_type}")
 
     def _apply_long_term_style(self):
-        """
-        기존 저장된 스타일과 EMA 결과를 평균하여 장기적 안정화
-        """
         if os.path.exists(STYLE_FILE):
             try:
                 with open(STYLE_FILE, "r") as f:
                     past_style = json.load(f)
-                self.driver_style["brake_bias"] = (self.driver_style["brake_bias"] + past_style.get("brake_bias",
-                                                                                                    1.0)) / 2
-                self.driver_style["accel_bias"] = (self.driver_style["accel_bias"] + past_style.get("accel_bias",
-                                                                                                    1.0)) / 2
+                self.driver_style["brake_bias"] = (self.driver_style["brake_bias"] + past_style.get("brake_bias", 1.0)) / 2
+                self.driver_style["accel_bias"] = (self.driver_style["accel_bias"] + past_style.get("accel_bias", 1.0)) / 2
             except Exception as e:
                 print(f"[DriverStyle] Long-term style apply failed: {e}")
