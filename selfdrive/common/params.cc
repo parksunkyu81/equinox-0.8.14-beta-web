@@ -221,6 +221,7 @@ std::unordered_map<std::string, uint32_t> keys = {
     {"globalDfMod", PERSISTENT},
     {"AccelControl", PERSISTENT},
     {"TrafficSpeed", PERSISTENT},
+    {"Congestion", PERSISTENT},
 
     // Temp
     {"CruiseGap1", PERSISTENT},
