@@ -220,7 +220,6 @@ std::unordered_map<std::string, uint32_t> keys = {
     {"minTR", PERSISTENT},
     {"globalDfMod", PERSISTENT},
     {"AccelControl", PERSISTENT},
-    {"TrafficSpeed", {PersistentParam, ALWAYS_PERSISTENT}},
 
     // Temp
     {"CruiseGap1", PERSISTENT},
