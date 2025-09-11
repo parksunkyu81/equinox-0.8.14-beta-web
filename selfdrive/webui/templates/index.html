@@ -164,8 +164,8 @@ function getCurrentState() {
 let latestRoadData = null;  // GPS와 유사하게 저장
 let roadInterval = null;
 
-// 도로 상태 자동 갱신
-function startRoadAutoUpdate(intervalMs = 1000) {
+// 도로 상태 자동 갱신 (DEF : 60초)
+function startRoadAutoUpdate(intervalMs = 60000) {
     if (roadInterval) clearInterval(roadInterval);
     roadInterval = setInterval(async () => {
         try {
