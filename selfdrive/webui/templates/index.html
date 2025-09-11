@@ -144,12 +144,14 @@ const PROFILES = {
     highway_heavy: {distanceProfile:"MEDIUM", accelProfile:"ECO", minTR:"1.5", globalDfMod:"0.95"},
     highway_free: {distanceProfile:"LONG", accelProfile:"SPORT", minTR:"2.0", globalDfMod:"1.0"},
     auto_highway: {distanceProfile:"AUTO", accelProfile:"AUTO", minTR:"1.2", globalDfMod:"1.5"}
+    tmap: {distanceProfile:"AUTO", accelProfile:"TRAFFIC", minTR:"1.3", globalDfMod:"1.0"}  // 🔹 새 프로파일
 };
 
 const PROFILE_NAMES = {
     city_heavy:"막히는 시내", city_free:"안 막히는 시내", auto_city:"자동 시내",
     highway_heavy:"막히는 고속도로", highway_free:"안 막히는 고속도로",
-    auto_highway:"자동 고속도로", custom:"커스텀"
+    auto_highway:"자동 고속도로", custom:"커스텀",
+    tmap:"티맵 교통"  // 🔹 버튼 표시 이름
 };
 
 function getCurrentState() {
@@ -304,6 +306,13 @@ function createProfileButtons(selectedProfile){
     if (selectedProfile === "custom") customBtn.classList.add("selected");
     customBtn.onclick = () => applyCustomProfile();
     container.appendChild(customBtn);
+
+    // 🔹 새 티맵 프로파일 버튼 추가
+    const tmapBtn = document.createElement("button");
+    tmapBtn.textContent = "티맵 프로파일";  // 버튼 이름
+    if (selectedProfile === "tmap") tmapBtn.classList.add("selected");
+    tmapBtn.onclick = () => applyProfile("tmap");  // 적용 시 applyProfile 호출
+    container.appendChild(tmapBtn);
 }
 
 function createButtons(containerId,options,selectedValue){
