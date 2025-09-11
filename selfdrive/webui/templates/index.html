@@ -209,9 +209,9 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
         span.id = "profile_gps";
         return span;
     })();
-    gpsSpan.textContent = (!gpsData || gpsData.lat===null || gpsData.lon===null || gpsData.speed===null)
-        ? "NO DATA"
-        : `lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}`;
+    gpsSpan.textContent = (!gpsData || gpsData.lat === null || gpsData.lon === null || gpsData.speed === null)
+    ? "NO DATA"
+    : `lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}, roadType=${gpsData.isHighway ? "고속도로" : "일반도로"}`;
 
     // 도로 상태 span
     const roadSpan = document.getElementById("road_status") || (() => {
