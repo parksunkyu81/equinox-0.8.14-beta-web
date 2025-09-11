@@ -354,32 +354,51 @@ class DynamicFollow:
     # lead_exists=False일 때는 SNG 완전히 무시
     # EB 계산과 충돌 없이 자연스럽게 통합
     # ---------------------------
+    # ---------------------------
+    # _get_TR() 재작성
+    # ---------------------------
     def _get_TR(self):
         v_ego = self.car_data.v_ego
         lead = self.lead_data
         now = sec_since_boot()
 
-        # 이전 위치 저장 (Stop&Go 판단용)
         prev_x_lead = getattr(self, "_prev_x_lead", lead.x_lead or 0)
         self._prev_x_lead = lead.x_lead or 0
 
         lead_exists = getattr(lead, "status", False)
         is_auto = self.is_auto_profile
 
-        # ---- SNG 판단 ----
+        # ---- Stop & Go 부스트 판단 ----
         sng = lead_exists and (v_ego < 15 / 3.6)
-        # 👈 조건 완화: 작은 속도 변화나 거리 변화도 감지
         lead_moving = lead_exists and (
                 (lead.v_lead or 0) > 0.05 or
                 ((lead.x_lead or 0) - prev_x_lead) > 0.05
         )
 
-        # ---- SNG 부스트 즉시 적용 ----
+        # 👈 앞차 출발 즉시 TR 최대 + 가속 허용
         if sng and lead_moving:
             self.sng_boost_active = True
             self.sng_boost_until = now + 1.5
-            TR_out = self.sng_TR  # 즉시 최대 부스트 TR
-            return TR_out
+            self.force_accel_zero = False  # 즉시 가속 허용
+            self.engine_brake_active = False  # EB 해제
+            return self.sng_start_TR  # 정지 직후 TR
+
+        # ---- 기존 TR 테이블 계산 ----
+        y_dist = self._calc_TR_table(is_auto)
+        TR_target = interp(v_ego, X_VEL, y_dist)
+
+        if not lead_exists:
+            return max(self.min_TR, TR_target) * self.tr_safety_scale
+
+        # ---- EB/ForceAccel 처리 ----
+        TR_out = self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist)
+
+        # 앞차가 출발하면 EB 즉시 해제
+        if lead_exists and (lead.v_lead or 0) > 0.05:
+            self.engine_brake_active = False
+            self.force_accel_zero = False
+
+        return max(self.min_TR, TR_out) * self.tr_safety_scale
 
         # ---- 기존 TR 테이블 계산 ----
         def calc_TR_table():
@@ -438,6 +457,9 @@ class DynamicFollow:
             y0, y1 = fp[i], fp[i + 1]
             return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 
+    # ---------------------------
+    # engine_brake_mod() 재작성
+    # ---------------------------
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         v_ego = float(self.car_data.v_ego)
         x_lead = float(self.lead_data.x_lead or 9e9)
@@ -446,18 +468,15 @@ class DynamicFollow:
 
         lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < 70.0)
 
-        # TR 계산
-        TR_new = TR_target
-
-        # EB 간소화: 앞차 출발 시 즉시 해제
-        eb_active = False
+        # EB 처리: 앞차 정지 시만 적용, 출발 시 즉시 해제
         if lead_confident and v_lead <= 0.05:
-            eb_active = True
+            self.engine_brake_active = True
+            self.force_accel_zero = True
+        else:
+            self.engine_brake_active = False
+            self.force_accel_zero = False
 
-        self.engine_brake_active = eb_active
-        self.force_accel_zero = eb_active and (v_rel <= 0.0)
-
-        return TR_new
+        return TR_target
 
     # ---------------------------
     # Lead 업데이트
