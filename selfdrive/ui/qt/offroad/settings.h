@@ -171,18 +171,6 @@ signals:
 
 };
 
-class TrafficSpeed : public QWidget {
-  Q_OBJECT
-public:
-  explicit TrafficSpeed(QWidget* parent = 0);
-
-private:
-
-signals:
-  void backPress();
-  void selected();
-
-};
 
 class CommunityPanel : public QWidget {
   Q_OBJECT
