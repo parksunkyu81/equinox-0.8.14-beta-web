@@ -404,6 +404,9 @@ class DynamicFollow:
         # ---------------------------
         # TR 테이블 계산 함수
         # ---------------------------
+        # ---------------------------
+        # TR 테이블 계산 함수
+        # ---------------------------
         def _calc_TR_table(self, is_auto):
             if is_auto:
                 brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
@@ -428,24 +431,6 @@ class DynamicFollow:
                 y_dist = Y_DIST_TABLE["medium"]
 
             return y_dist
-
-        y_dist = calc_TR_table()
-        TR_target = interp(v_ego, X_VEL, y_dist)
-
-        if not lead_exists:
-            # 앞차 없으면 TR_target 반환
-            TR_out = TR_target
-            return max(self.min_TR, TR_out) * self.tr_safety_scale
-
-        # 앞차 있음: EB + Profile 모드
-        TR_out = self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist)
-
-        # EB 강제 해제: 앞차 출발 즉시
-        if lead_exists and (lead.v_lead or 0) > 0.05:
-            self.engine_brake_active = False
-            self.force_accel_zero = False
-
-        return max(self.min_TR, TR_out) * self.tr_safety_scale
 
     # ---------------------------
     # 단순 보간 (bisect 기반)
