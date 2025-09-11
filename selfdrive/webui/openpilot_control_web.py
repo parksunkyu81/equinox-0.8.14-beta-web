@@ -264,7 +264,7 @@ def current_road_status():
         params.put("TrafficSpeed", str(transformed[0]["speed"]))
 
     if transformed and transformed[0].get("speed") is not None:
-        params.put("congestion", str(transformed[0]["congestion"]))
+        params.put("Congestion", str(transformed[0]["congestion"]))
 
 
 
