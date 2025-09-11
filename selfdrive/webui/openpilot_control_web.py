@@ -9,6 +9,9 @@ import math
 import requests
 import cereal.messaging as messaging
 
+# SubMaster 초기화 (전역)
+sm = messaging.SubMaster(['roadLimitSpeed'])
+
 app = Flask(__name__)
 params = Params()
 PARAM_FILE = "/data/params.json"
@@ -311,7 +314,16 @@ def update_json():
 @app.route("/gps_status")
 def gps_status():
     if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
-        return jsonify(last_gps_status)
+        # controlsState.isHighway 가져오기
+        try:
+            is_highway_flag = bool(sm['roadLimitSpeed'].isHighway)
+        except Exception:
+            is_highway_flag = None
+
+        response = last_gps_status.copy()
+        response["isHighway"] = is_highway_flag
+
+        return jsonify(response)
     else:
         return jsonify({"error": "No GPS data"}), 503
 
