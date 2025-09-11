@@ -235,18 +235,15 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
 
     // 기존 roadSpan 내용도 최신화
     if (latestRoadData) {
-        // 통신 성공 시간 (예: latestRoadData.timestamp 가 timestamp(ms)라고 가정)
-        let successTime = "-";
-        if (latestRoadData.timestamp) {
-            const date = new Date(latestRoadData.timestamp);
-            const yyyy = date.getFullYear();
-            const mm = String(date.getMonth() + 1).padStart(2, '0');
-            const dd = String(date.getDate()).padStart(2, '0');
-            const HH = String(date.getHours()).padStart(2, '0');
-            const MM = String(date.getMinutes()).padStart(2, '0');
-            const SS = String(date.getSeconds()).padStart(2, '0');
-            successTime = `${yyyy}-${mm}-${dd} ${HH}:${MM}:${SS}`;
-        }
+        // 통신 성공 시간을 현재 시각으로 생성
+        const now = new Date();
+        const yyyy = now.getFullYear();
+        const mm = String(now.getMonth() + 1).padStart(2, '0');
+        const dd = String(now.getDate()).padStart(2, '0');
+        const HH = String(now.getHours()).padStart(2, '0');
+        const MM = String(now.getMinutes()).padStart(2, '0');
+        const SS = String(now.getSeconds()).padStart(2, '0');
+        const successTime = `${yyyy}-${mm}-${dd} ${HH}:${MM}:${SS}`;
 
         roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}, 통신 성공: ${successTime}`;
     }
