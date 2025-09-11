@@ -359,40 +359,29 @@ class DynamicFollow:
         lead = self.lead_data
         now = sec_since_boot()
 
-        # ---- 이전 위치 저장 (Stop&Go 판단용) ----
+        # 이전 위치 저장 (Stop&Go 판단용)
         prev_x_lead = getattr(self, "_prev_x_lead", lead.x_lead or 0)
         self._prev_x_lead = lead.x_lead or 0
 
-        # ---- 앞차 유무 확인 ----
         lead_exists = getattr(lead, "status", False)
         is_auto = self.is_auto_profile
 
-        # ---- SNG 판단 (앞차 있을 때만) ----
+        # ---- SNG 판단 ----
         sng = lead_exists and (v_ego < 15 / 3.6)
+        # 👈 조건 완화: 작은 속도 변화나 거리 변화도 감지
         lead_moving = lead_exists and (
-                ((lead.v_lead or 0) - v_ego > 0.3) or
-                (lead.v_lead or 0) > 0.3 or
-                ((lead.x_lead or 0) - prev_x_lead) > 0.25
+                (lead.v_lead or 0) > 0.05 or
+                ((lead.x_lead or 0) - prev_x_lead) > 0.05
         )
 
-        # ---- SNG 부스트 계산: 즉시 최대 반응 ----
+        # ---- SNG 부스트 즉시 적용 ----
         if sng and lead_moving:
             self.sng_boost_active = True
             self.sng_boost_until = now + 1.5
-
-        if sng and getattr(self, "sng_boost_active", False):
-            # 초기부터 즉시 최대 부스트 적용
-            distance_factor = min(1.0, max(0.0, 1.0 - (lead.x_lead or 9e9) / 20.0))
-            distance_factor = max(distance_factor, 0.5)  # 최소 50% 부스트 보장
-            # 속도 비례 factor는 그대로
-            speed_ratio = min(1.0, v_ego / (15 / 3.6))
-            sng_boost_factor = speed_ratio * distance_factor
-
-            # TR 즉시 보정
-            TR_out = self.sng_start_TR * (1.0 - sng_boost_factor) + self.sng_TR * sng_boost_factor
+            TR_out = self.sng_TR  # 즉시 최대 부스트 TR
             return TR_out
 
-        # ---- TR 테이블 계산 함수 ----
+        # ---- 기존 TR 테이블 계산 ----
         def calc_TR_table():
             if is_auto:
                 brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
@@ -416,28 +405,20 @@ class DynamicFollow:
                 y_dist = Y_DIST_TABLE["medium"]
             return y_dist
 
-        # ---- TR 목표 계산 ----
         y_dist = calc_TR_table()
         TR_target = interp(v_ego, X_VEL, y_dist)
 
         if not lead_exists:
-            # ---- 앞차 없을 때: SNG 없이 EB + 저속 보정 ----
+            # 앞차 없으면 TR_target 반환
             TR_out = TR_target
-            if v_ego < 10 / 3.6:
-                TR_out = max(3.0, TR_target * 1.5)
-            if v_ego < 15 / 3.6:
-                TR_out *= 1.2
-
-            # EB 적용
-            if v_ego > 0.1:
-                TR_out = self.engine_brake_mod(TR_out, TR_target, None, y_table_override=y_dist if is_auto else None)
-
             return max(self.min_TR, TR_out) * self.tr_safety_scale
 
-        # ---- 앞차 있음: Auto/Profile 모드 ----
+        # 앞차 있음: EB + Profile 모드
         TR_out = self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist)
 
-        if not bool(self.sm['roadLimitSpeed'].isHighway) and v_ego < 15 / 3.6:
+        # EB 강제 해제: 앞차 출발 즉시
+        if lead_exists and (lead.v_lead or 0) > 0.05:
+            self.engine_brake_active = False
             self.force_accel_zero = False
 
         return max(self.min_TR, TR_out) * self.tr_safety_scale
@@ -458,108 +439,23 @@ class DynamicFollow:
             return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
-        """
-        EB 전용 TR 계산 함수 (SNG 관련 제거)
-        """
-        now = sec_since_boot()
-
         v_ego = float(self.car_data.v_ego)
-        x_lead = float(self.lead_data.x_lead) if self.lead_data.x_lead is not None else 9e9
-        v_lead = float(self.lead_data.v_lead) if self.lead_data.v_lead is not None else 9e9
-        v_rel = v_lead - v_ego if self.lead_data.v_lead is not None else 9e9
+        x_lead = float(self.lead_data.x_lead or 9e9)
+        v_lead = float(self.lead_data.v_lead or 0)
+        v_rel = v_lead - v_ego
 
-        LEAD_MAX_DIST = 70.0
-        lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < LEAD_MAX_DIST)
+        lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < 70.0)
 
-        if not hasattr(self, "_eb_hold_until"):
-            self._eb_hold_until = 0.0
-        if not hasattr(self, "_prev_x_lead"):
-            self._prev_x_lead = x_lead
+        # TR 계산
+        TR_new = TR_target
 
-        # 현재 TR 계산
-        TR_current = (x_lead / max(v_ego, 0.5)) if v_ego > 0.1 else 99.0
-
-        # 목표 TR 결정
-        if y_table_override is not None:
-            table = y_table_override
-        else:
-            if df_profile == getattr(self.df_profiles, "long", None):
-                table = Y_DIST_TABLE["long"]
-            elif df_profile == getattr(self.df_profiles, "medium", None):
-                table = Y_DIST_TABLE["medium"]
-            else:
-                table = Y_DIST_TABLE["short"]
-
-        TR_adj = interp(v_ego, X_VEL, table)
-        TR_target_dyn = max(TR_target, TR_adj)
-
-        TR_high = TR_target_dyn + 0.3
-        TR_trigger = TR_high + 0.8
-
-        base_hold_s = 0.6
-        dynamic_hold = min(2.0, max(0.0, (x_lead / max(v_ego, 0.1)) - 0.5))
-        hold_s = base_hold_s + dynamic_hold
-
-        # bias 기반 트리거 조정
-        bias_adj = 0.0
-        if getattr(self, 'brake_bias', 1.0) > 1.0:
-            bias_adj = 0.1
-        elif getattr(self, 'accel_bias', 1.0) > 1.0:
-            bias_adj = -0.1
-
-        # EB 트리거
-        eb_active = (now < self._eb_hold_until)
-        trigger = bool(
-            lead_confident and
-            (TR_current < TR_trigger) and
-            (v_rel <= 0.5 + bias_adj or x_lead < (25.0 + bias_adj * 10))
-        )
-        if trigger:
-            self._eb_hold_until = now + hold_s
+        # EB 간소화: 앞차 출발 시 즉시 해제
+        eb_active = False
+        if lead_confident and v_lead <= 0.05:
             eb_active = True
-        else:
-            if (TR_current > TR_high * 1.2) and (now >= self._eb_hold_until):
-                eb_active = False
 
-        # Reduction factor
-        reduction_factor = 1.0
-        if eb_active:
-            reduction_factor = 1.15
-            if lead_confident and v_rel < 0:
-                if x_lead < 15.0:
-                    reduction_factor = 1.5
-                elif x_lead < 25.0:
-                    reduction_factor = 1.25
-                elif x_lead < 40.0:
-                    reduction_factor = 1.1
-            if v_ego > 70.0 / 3.6:
-                reduction_factor = max(reduction_factor, 1.15)
-
-        # 최종 TR 계산
-        TR_new = TR_base / reduction_factor
-        TR_new = max(TR_new, TR_target_dyn * 0.5, 0.6)
-        if v_ego < 10.0 / 3.6:
-            TR_new = max(TR_new, 1.1)
-
-        # EB 상태 저장
         self.engine_brake_active = eb_active
-        self.engine_brake_speed = (x_lead / TR_high) if TR_high > 0.1 else 0.0
-
-        # force_accel_zero 개선
-        self.force_accel_zero = False
-        if eb_active and lead_confident:
-            safe_dist = v_ego * TR_target_dyn
-            road_type = bool(self.sm['roadLimitSpeed'].isHighway)
-            brake_bias = getattr(self, 'brake_bias', 1.0)
-
-            if not road_type:  # CITY
-                if x_lead < min(safe_dist, 40.0 * brake_bias) and v_rel <= 0.0:
-                    self.force_accel_zero = True
-            else:  # HIGHWAY
-                if x_lead < min(safe_dist, 50.0 * brake_bias) and v_rel <= 0.0:
-                    self.force_accel_zero = True
-
-        self._prev_x_lead = x_lead
+        self.force_accel_zero = eb_active and (v_rel <= 0.0)
 
         return TR_new
 
