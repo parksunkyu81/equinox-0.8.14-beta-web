@@ -257,14 +257,14 @@ def current_road_status():
         })
 
     # transformed 갯수 로그 출력
-    print(f"[current_road_status] transformed count = {len(transformed)}")
+    #print(f"[current_road_status] transformed count = {len(transformed)}")
 
     # 첫 번째 구간 속도를 Params 저장
-    if transformed and transformed[0].get("speed") is not None:
-        params.put("TrafficSpeed", str(transformed[0]["speed"]))
+    #if transformed and transformed[0].get("speed") is not None:
+    #    params.put("TrafficSpeed", str(transformed[0]["speed"]))
 
-    if transformed and transformed[0].get("speed") is not None:
-        params.put("Congestion", str(transformed[0]["congestion"]))
+    #if transformed and transformed[0].get("speed") is not None:
+    #    params.put("Congestion", str(transformed[0]["congestion"]))
 
 
 
