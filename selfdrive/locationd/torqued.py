@@ -204,8 +204,9 @@ class PointBuckets:
 class TorqueEstimator:
   def __init__(self, CP, decimated=False):
     self.hist_len = int(HISTORY / DT_MDL)
-    self.lag = CP.steerActuatorDelay + 0.2   # from controlsd
+    self.lag = CP.steerActuatorDelay + 0.2
 
+    # decimation 처리
     if decimated:
       self.min_bucket_points = np.maximum((MIN_BUCKET_POINTS // 10), 1).astype(int)
       self.min_points_total = MIN_POINTS_TOTAL_QLOG
@@ -219,30 +220,29 @@ class TorqueEstimator:
       self.min_bucket_points_straight = MIN_BUCKET_POINTS_STRAIGHT
       self.min_points_total_straight = max(int(MIN_POINTS_TOTAL * 0.3), 200)
 
-      # Anchor defaults (고정)
-      self.offline_latAccelFactor = LAT_ACCEL_FACTOR_ANCHOR
-      self.offline_friction = FRICTION_ANCHOR
-      self.resets = 0  # 카운터는 float 대신 int
+    # Anchor Defaults
+    self.offline_latAccelFactor = 2.9  # 초기 반응 앞당김
+    self.offline_friction = 0.175
+    self.resets = 0
 
-      # 기타 내부 상태
-      self.points = []
-      self.is_valid = False
+    # 상태 초기화
+    self.points = []
+    self.is_valid = False
 
-    # CP의 torque 값 채택: 버그 방지를 위한 sanity gate
+    # CP torque sanity
     if CP.lateralTuning.which() == 'torque':
       try:
         fric_cp = float(CP.lateralTuning.torque.friction)
         fact_cp = float(CP.lateralTuning.torque.latAccelFactor)
-        # 너무 작은 기본값(예: 0.05 / 2.0)이면 무시하고 앵커 유지
         if np.isfinite(fric_cp) and np.isfinite(fact_cp) and (fact_cp > 0.5) and (fric_cp > 0.08):
           self.offline_friction = fric_cp
           self.offline_latAccelFactor = fact_cp
         else:
-          cloudlog.warning(f"torque estimator: CP torque values out of sanity (latAccelFactor={fact_cp}, friction={fric_cp}); using anchors")
+          cloudlog.warning("torque estimator: CP torque out of sanity; using anchors")
       except Exception:
         cloudlog.warning("torque estimator: failed to read CP torque tuning; using anchors")
 
-    # state for blending/warm-up
+    # warm-up / blending
     self.start_time = None
     self.last_vego = None
     self.last_yaw_rate = None
@@ -252,48 +252,15 @@ class TorqueEstimator:
 
     self.reset()
 
+    # 초기 파라미터
     initial_params = {
       'latAccelFactor': self.offline_latAccelFactor,
       'latAccelOffset': 0.0,
       'frictionCoefficient': self.offline_friction,
     }
-    initial_points = []
-    self.decay = MIN_FILTER_DECAY
 
-    # sanity bands (base) — anchors 기준
-    self.min_lataccel_factor = (1.0 - FACTOR_SANITY) * self.offline_latAccelFactor
-    self.max_lataccel_factor = (1.0 + FACTOR_SANITY) * self.offline_latAccelFactor
-    self.min_friction = (1.0 - FRICTION_SANITY) * self.offline_friction
-    self.max_friction = (1.0 + FRICTION_SANITY) * self.offline_friction
-    self.max_offset_abs = OFFSET_SANITY_ABS
-
-    # try to restore cached params (EMA merge)
-    params = Params()
-    params_cache = params.get("LiveTorqueCarParams")
-    torque_cache = params.get("LiveTorqueParameters")
-    if params_cache is not None and torque_cache is not None:
-      try:
-        cache_ltp = log.Event.from_bytes(torque_cache).liveTorqueParameters
-        cache_CP = car.CarParams.from_bytes(params_cache)
-        if self.get_restore_key(cache_CP, cache_ltp.version) == self.get_restore_key(CP, VERSION):
-          if cache_ltp.liveValid:
-            initial_params = {
-              'latAccelFactor': merge_with_cache(self.offline_latAccelFactor, cache_ltp.latAccelFactorFiltered),
-              'latAccelOffset': merge_with_cache(0.0, cache_ltp.latAccelOffsetFiltered),
-              'frictionCoefficient': merge_with_cache(self.offline_friction, cache_ltp.frictionCoefficientFiltered)
-            }
-          initial_points = cache_ltp.points
-          self.decay = cache_ltp.decay
-          self.corner_points.load_points(initial_points)
-          cloudlog.info("restored torque params from EMA cache")
-      except Exception:
-        cloudlog.exception("failed to restore cached torque params")
-        try:
-          params.remove("LiveTorqueCarParams")
-          params.remove("LiveTorqueParameters")
-        except Exception as e:
-          cloudlog.warning(f"torque cache remove error: {e}")
-
+    # 필터/EMA 설정
+    self.decay = 15  # 초기 반응 강화
     self.filtered_params = {
       'latAccelFactor': FirstOrderFilter(initial_params['latAccelFactor'], self.decay, DT_MDL),
       'latAccelOffset': FirstOrderFilter(initial_params['latAccelOffset'], self.decay, DT_MDL),
@@ -301,23 +268,20 @@ class TorqueEstimator:
     }
 
   def straight_weight(self, vego: float, yaw_rate: float, t: float) -> float:
-    if yaw_rate is None or abs(yaw_rate) > STRAIGHT_YAW_RATE_MAX:
+    yaw = abs(yaw_rate) if yaw_rate is not None else 0.0
+    if yaw > CURVE_YAWRATE_MIN:
       return 0.0
     if vego is None:
       return 0.0
-
     if vego < 15.0:
       w = 0.1
     elif vego < 30.0:
       w = 0.2
     else:
       w = 0.3
-
     if (self.start_time is not None) and (t - self.start_time < WARMUP_SECS):
       w *= 2.0
-
-    # ✅ 워밍업 중 직선 가중 상한 완화
-    return float(max(0.0, min(STRAIGHT_WARMUP_MAX_W, w)))
+    return float(max(0.0, min(0.25, w)))  # 직선 블렌딩 상한 0.25
 
   def get_restore_key(self, CP, version):
     # 캐시 키는 차량/튜닝종류/버전 위주로 구성 (CP 내부 수치 변동에 덜 민감)
@@ -325,11 +289,11 @@ class TorqueEstimator:
     return (CP.carFingerprint, which, version)
 
   def reset(self):
-    self.resets += 1.0
+    self.resets += 1
     self.invalid_values_tracker = 0.0
     self.decay = MIN_FILTER_DECAY
     self.raw_points = defaultdict(lambda: deque(maxlen=self.hist_len))
-    # 코너/직선 버킷 분리
+    # 코너/직선 버킷 초기화
     self.corner_points = PointBuckets(
       x_bounds=STEER_BUCKET_BOUNDS,
       min_points=self.min_bucket_points,
@@ -348,14 +312,12 @@ class TorqueEstimator:
       if points.ndim != 2 or points.shape[1] != 3:
         raise ValueError(f"unexpected points shape: {points.shape}")
       _, _, v = np.linalg.svd(points, full_matrices=False)
-      if v.shape[0] < 3 or v.shape[1] < 3:
-        raise IndexError("SVD output has unexpected shape for TLS")
       slope, offset = -v.T[0:2, 2] / v.T[2, 2]
       _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
       friction_coeff = float(np.std(spread) * FRICTION_FACTOR)
       if not np.isfinite(friction_coeff) or friction_coeff < 0.0:
         friction_coeff = np.nan
-    except (np.linalg.LinAlgError, IndexError, ValueError) as e:
+    except Exception as e:
       cloudlog.exception(f"Error computing live torque params: {e}")
       slope = offset = friction_coeff = np.nan
     return float(slope), float(offset), float(friction_coeff)
@@ -376,30 +338,21 @@ class TorqueEstimator:
       self.decay = min(self.decay + DT_MDL, MAX_FILTER_DECAY)
 
   def update_params(self, params):
-    """✅ 곡선에서 이득↑ 빠르게 / ↓ 느리게 적용하는 비대칭 적응"""
-    self._update_decay()
     base_decay = self.decay
-
-    # 현재 주행 상황(곡률) 읽기
     yaw = abs(self.last_yaw_rate) if self.last_yaw_rate is not None else 0.0
-    v   = self.last_vego if self.last_vego is not None else 0.0
+    v = self.last_vego if self.last_vego is not None else 0.0
     curve_active = (v > MIN_VEL_CURVE_MS) and (yaw > CURVE_YAWRATE_MIN)
 
     for param, value in params.items():
       if not _finite(value):
         continue
-
       cur = self.filtered_params[param].x
       decay_use = base_decay
-
-      # ✅ 곡선에서 latAccelFactor는 빠르게↑, 느리게↓
       if param == 'latAccelFactor' and curve_active:
-        if value > cur:  # 상승: 반응 빠르게
-          decay_use = max(MIN_FILTER_DECAY * CURVE_UP_FAST_MULT, base_decay * CURVE_UP_FAST_MULT)
-        elif value < cur:  # 하강: 천천히
+        if value > cur:
+          decay_use = max(MIN_FILTER_DECAY * 0.6, base_decay * 0.6)
+        elif value < cur:
           decay_use = min(MAX_FILTER_DECAY, base_decay * CURVE_DOWN_SLOW_MULT)
-
-      # 업데이트 순서: 알파(감쇠) 먼저 설정 후 값 반영
       self.filtered_params[param].update_alpha(decay_use)
       self.filtered_params[param].update(value)
 
