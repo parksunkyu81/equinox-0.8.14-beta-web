@@ -401,7 +401,10 @@ class DynamicFollow:
         return max(self.min_TR, TR_out) * self.tr_safety_scale
 
         # ---- 기존 TR 테이블 계산 ----
-        def calc_TR_table():
+        # ---------------------------
+        # TR 테이블 계산 함수
+        # ---------------------------
+        def _calc_TR_table(self, is_auto):
             if is_auto:
                 brake_bias = clip(float(self.driver_style.get("brake_bias", 1.0)), 0.8, 2.0)
                 accel_bias = clip(float(self.driver_style.get("accel_bias", 1.0)), 0.7, 1.2)
@@ -414,6 +417,7 @@ class DynamicFollow:
                 y_medium = Y_DIST_TABLE["medium"]
                 y_sport = [m * 0.6 + s * 0.4 for m, s in zip(y_medium, y_short)]
                 y_eco = [m * 0.6 + l * 0.4 for m, l in zip(y_medium, y_long)]
+
                 w_accel = clip((accel_bias - 0.7) / (1.2 - 0.7), 0.0, 1.0)
                 y_accel = [sp + (ec - sp) * w_accel for sp, ec in zip(y_sport, y_eco)]
 
@@ -422,6 +426,7 @@ class DynamicFollow:
                 y_dist = [b * brake_w + a * accel_w for b, a in zip(y_brake, y_accel)]
             else:
                 y_dist = Y_DIST_TABLE["medium"]
+
             return y_dist
 
         y_dist = calc_TR_table()
