@@ -243,7 +243,8 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
     detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
     detailsDiv.appendChild(roadSpan);
 
-
+    // 버튼 표시/숨김 업데이트
+    updateProfileButtonsVisibility(currentRoadType);
 }
 
 // roadSpan 선택
@@ -499,6 +500,36 @@ function applyCustomProfile() {
     // 버튼/셀렉트 초기값으로 덮어쓰지 않음
     updateProfileDetails("custom", state);
     saveCurrentState("custom");
+}
+
+// roadType 기반 프로파일 버튼 표시/숨김
+function updateProfileButtonsVisibility(roadType) {
+    const container = document.getElementById("profile_buttons");
+    if (!container) return;
+
+    const buttons = Array.from(container.children);
+
+    buttons.forEach(btn => {
+        const text = btn.textContent.trim();
+        if (roadType === "일반도로") {
+            // 일반도로이면 고속도로 버튼 숨기기
+            if (text.includes("고속도로")) {
+                btn.style.display = "none";
+            } else {
+                btn.style.display = "block";
+            }
+        } else if (roadType === "고속도로") {
+            // 고속도로이면 시내 버튼 숨기기
+            if (text.includes("시내")) {
+                btn.style.display = "none";
+            } else {
+                btn.style.display = "block";
+            }
+        } else {
+            // 기타/알 수 없는 경우 모두 보이기
+            btn.style.display = "block";
+        }
+    });
 }
 
 window.onload=function(){
