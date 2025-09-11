@@ -166,6 +166,7 @@ function getCurrentState() {
 let latestRoadData = null;  // GPS와 유사하게 저장
 let roadInterval = null;
 
+// ================================================================================================= //
 // 🔹 티맵 교통 프로파일 자동 최적화 (브레이크 최소화)
 function applyTmapTrafficProfileOptimized() {
     if (!latestRoadData || !latestGpsData) return;
@@ -291,6 +292,8 @@ function startRoadAutoUpdate(intervalMs = 60000) {
         }
     }, intervalMs);
 }
+
+// ================================================================================================ //
 
 // updateProfileDetails 수정
 async function updateProfileDetails(profileName, state, gpsData = null) {
