@@ -307,12 +307,6 @@ function createProfileButtons(selectedProfile){
     customBtn.onclick = () => applyCustomProfile();
     container.appendChild(customBtn);
 
-    // 🔹 새 티맵 프로파일 버튼 추가
-    const tmapBtn = document.createElement("button");
-    tmapBtn.textContent = "티맵 교통";  // 버튼 이름
-    if (selectedProfile === "tmap") tmapBtn.classList.add("selected");
-    tmapBtn.onclick = () => applyProfile("tmap");  // 적용 시 applyProfile 호출
-    container.appendChild(tmapBtn);
 }
 
 function createButtons(containerId,options,selectedValue){
