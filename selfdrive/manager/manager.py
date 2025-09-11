@@ -76,6 +76,7 @@ def manager_init() -> None:
     ("minTR", "0.9"),
     ("globalDfMod", "1.0"),
     ("AccelControl", "eco"),
+    ("TrafficSpeed", "0"),
 
     # Temp
     ("CruiseGap1", "11"),
