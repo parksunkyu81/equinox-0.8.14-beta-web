@@ -235,6 +235,11 @@ class TorqueEstimator:
     self.offline_friction = 0.175
     self.resets = 0
 
+    # ✅ 필수 속성 추가
+    self.max_offset_abs = OFFSET_SANITY_ABS  # latAccelOffset 최대 절대값
+    self.max_latAccelFactor = self.offline_latAccelFactor * (1.0 + FACTOR_SANITY)
+    self.min_latAccelFactor = self.offline_latAccelFactor * (1.0 - FACTOR_SANITY)
+
     # 상태 초기화
     self.points = []
     self.is_valid = False
