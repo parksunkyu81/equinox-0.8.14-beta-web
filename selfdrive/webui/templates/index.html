@@ -182,6 +182,7 @@ function applyTmapTrafficProfileOptimized() {
     let globalDfMod = 1.5;
 
     // 혼잡도 기반 최적화
+    console.info("congestion ========= :", congestion);
     switch(congestion) {
         case "정보없음":
         case "원할":
@@ -243,6 +244,8 @@ function applyTmapTrafficProfileOptimized() {
         minTR: minTR.toFixed(1),
         globalDfMod: globalDfMod.toFixed(2)
     };
+
+    console.info("Tmap state ========= :", state);
 
     updateProfileDetails("tmap", state, latestGpsData);
     saveCurrentState("tmap");
