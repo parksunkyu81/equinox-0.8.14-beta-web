@@ -198,6 +198,11 @@ function applyTmapTrafficProfileOptimized() {
     const roadType = latestGpsData.raw?.roadType || (latestGpsData.isHighway ? "고속도로" : "시내");
     const speed = latestGpsData.speed || 0;
 
+    let distanceProfile = "AUTO";
+    let accelProfile = "TRAFFIC";
+    let globalDfMod = "1.0";
+    let minTR = "1.2";
+
     // 1. 혼잡도 & 도로유형 룰 선택
     let rule = TRAFFIC_RULES[congestion]?.[roadType]
           || TRAFFIC_RULES[congestion]?.["공통"]
