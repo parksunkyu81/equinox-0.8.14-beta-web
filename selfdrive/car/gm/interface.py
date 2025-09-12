@@ -287,39 +287,36 @@ class CarInterface(CarInterfaceBase):
             # 가속 페달 장착 차량
             for b in ret.buttonEvents:
                 if (b.type in [ButtonType.decelCruise, ButtonType.accelCruise]) and not b.pressed:
-                    if not self.CS.main_on:  # MAIN이 꺼져 있을 때만 크루즈 활성화 가능
-                        self.CS.adaptive_Cruise = True
-                        self.CS.enable_lkas = True
-                        events.add(EventName.buttonEnable)
+                    self.CS.adaptive_Cruise = True
+                    self.CS.enable_lkas = True
+                    events.add(EventName.buttonEnable)
                     break
-
                 if (b.type == ButtonType.cancel and b.pressed):
                     self.CS.adaptive_Cruise = False
                     self.CS.enable_lkas = False
                     events.add(EventName.buttonCancel)
                     break
-
                 if (b.type == ButtonType.altButton3 and b.pressed):
-                    # MAIN 버튼 토글
-                    self.CS.main_on = not self.CS.main_on
+                    # MAIN 버튼은 단순히 main_on 플래그를 토글하는 역할로만 두고
+                    # adaptive_Cruise 상태는 main_on 상태에 맞춰 아래에서 반영
                     break
 
-                    # MAIN 상태에 따라 adaptive_cruise 강제 결정
-                if self.CS.main_on:
-                    self.CS.adaptive_Cruise = False
-                else:
-                    self.CS.adaptive_Cruise = True
-
-            # LKAS는 항상 켬
-            self.CS.enable_lkas = True
+            # MAIN 상태에 따라 adaptiveCruise 반영
+            if self.CS.main_on:
+                self.CS.adaptive_Cruise = True
+                self.CS.enable_lkas = True
+            else:
+                self.CS.adaptive_Cruise = False
+                self.CS.enable_lkas = True
 
         else:
-            # 페달 없는 차량: MAIN 상태에 따라 adaptive_cruise 결정
+            # 페달 없는 차량
             if self.CS.main_on:
-                self.CS.adaptive_Cruise = False
-            else:
                 self.CS.adaptive_Cruise = True
-            self.CS.enable_lkas = True
+                self.CS.enable_lkas = True
+            else:
+                self.CS.adaptive_Cruise = False
+                self.CS.enable_lkas = True
 
         ###
 
