@@ -413,16 +413,51 @@ class DynamicFollow:
             self.sng_boost_until = now + 1.5
             self.force_accel_zero = False
             self.engine_brake_active = False
+            # sng_start_TR은 기존 의도대로 짧은 TR 반환
             return self.sng_start_TR
 
         # TR 테이블에서 목표TR 계산
         y_dist = self._calc_TR_table(is_auto)
         TR_target = interp(v_ego, X_VEL, y_dist)
 
-        if not lead_exists:
-            return max(self.min_TR, TR_target) * self.tr_safety_scale
+        # --- 앞차 없음일 때 추가 안전보수 (변경점) ---
+        # 목표: no-lead 상황에서 지나친 가속을 막기 위해 TR을 키움.
+        # tuning 파라미터:
+        #   no_lead_max_extra : (최대 추가 TR)
+        #   speed_scale_for_extra : 속도(kph) 기준으로 extra 증가시키는 스케일
+        #   accel_bias_influence : 운전자 가속성향이 높으면 extra를 줄임 (0~1)
+        no_lead_max_extra = 0.6  # 최대 추가 TR (예: 0.6초 추가)
+        speed_scale_for_extra = 120.0  # kph 당 보정 스케일 (분모)
+        accel_bias = float(self.driver_style.get("accel_bias", 1.0))
+        # 현재 속도(kph)
+        v_ego_kph = v_ego * CV.MS_TO_KPH
 
-        # 앞차 있음: engine brake 처리 후 TR 결정
+        if not lead_exists:
+            # 속도 비례 보정 (0 ~ no_lead_max_extra)
+            speed_factor = clip(v_ego_kph / speed_scale_for_extra, 0.0, 1.0)
+            # 운전자 가속 성향이 클수록 추가 TR을 줄임 (보수성 감소)
+            accel_influence = clip((1.2 - accel_bias) / 0.6, 0.0, 1.0)
+            extra_no_lead_tr = no_lead_max_extra * speed_factor * accel_influence
+
+            # 최종 TR 목표에 추가
+            TR_new_target = TR_target + extra_no_lead_tr
+
+            # 스무딩 (EMA) — no-lead 상황에선 더 천천히 바뀌도록 더 높은 alpha 사용
+            # alpha 가까울수록 이전값을 많이 유지 (보수적)
+            alpha_no_lead = 0.75
+            prev_TR = getattr(self, "TR", TR_target)
+            TR_smoothed = alpha_no_lead * prev_TR + (1.0 - alpha_no_lead) * TR_new_target
+
+            # 적용: min_TR 및 safety scale은 이후에 적용
+            TR_out = TR_smoothed
+
+            # no-lead일 때는 엔진브레이크/강제제로는 사용하지 않음(안정적 가속 제어만)
+            self.engine_brake_active = False
+            self.force_accel_zero = False
+
+            return max(self.min_TR, TR_out) * self.tr_safety_scale
+
+        # --- 앞차 있음: 기존 흐름 유지 (engine_brake 처리 후 결정) ---
         TR_out = self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist)
 
         # 앞차가 살짝이라도 움직이면 EB 즉시 해제 (안전상 공차 허용값 작게)
