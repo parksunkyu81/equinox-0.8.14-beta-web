@@ -26,7 +26,7 @@ save_lock = threading.Lock()
 # ------------------- Tmap 교통상황 ---------------------- #
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"
-TRAFFIC_UPDATE_INTERVAL = 300  # 5분
+TRAFFIC_UPDATE_INTERVAL = 120  # 초기준 5분
 ZOOM_LEVEL = 14
 
 latest_traffic = {"features": []}  # 현재 위치 가장 가까운 도로 하나
@@ -117,7 +117,7 @@ def gps_listener():
 
 # ---------------- TMap API ----------------
 def fetch_traffic(lat, lon):
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=5&zoomLevel={ZOOM_LEVEL}"
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=4&zoomLevel={ZOOM_LEVEL}"
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=8)
     r.raise_for_status()
