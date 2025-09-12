@@ -297,26 +297,19 @@ class CarInterface(CarInterfaceBase):
                     events.add(EventName.buttonCancel)
                     break
                 if (b.type == ButtonType.altButton3 and b.pressed):
-                    # MAIN 버튼은 단순히 main_on 플래그를 토글하는 역할로만 두고
-                    # adaptive_Cruise 상태는 main_on 상태에 맞춰 아래에서 반영
+                    # MAIN 버튼 토글
+                    self.CS.main_on = not self.CS.main_on
+                    events.add(EventName.buttonMain)
                     break
 
             # MAIN 상태에 따라 adaptiveCruise 반영
-            if self.CS.main_on:
-                self.CS.adaptive_Cruise = True
-                self.CS.enable_lkas = True
-            else:
-                self.CS.adaptive_Cruise = False
-                self.CS.enable_lkas = True
+            self.CS.adaptive_Cruise = self.CS.main_on
+            self.CS.enable_lkas = True  # LKAS는 항상 켬
 
         else:
             # 페달 없는 차량
-            if self.CS.main_on:
-                self.CS.adaptive_Cruise = True
-                self.CS.enable_lkas = True
-            else:
-                self.CS.adaptive_Cruise = False
-                self.CS.enable_lkas = True
+            self.CS.adaptive_Cruise = self.CS.main_on
+            self.CS.enable_lkas = True
 
         ###
 
