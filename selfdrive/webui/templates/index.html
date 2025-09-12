@@ -167,59 +167,45 @@ let latestRoadData = null;  // GPS와 유사하게 저장
 let roadInterval = null;
 
 // ================================================================================================= //
+
+// 혼잡도 × 도로 유형 × 속도 범위별 프로파일 룰 테이블
+const TRAFFIC_RULES = {
+  "정보없음": {
+    "고속도로": { distance: "LONG", accel: "NORMAL", minTR: 1.4, df: 1.0 },
+    "시내": { distance: "MEDIUM", accel: "NORMAL", minTR: 1.2, df: 1.0 }
+  },
+  "원할": {
+    "고속도로": { distance: "LONG", accel: "NORMAL", minTR: 1.4, df: 1.0 },
+    "시내": { distance: "MEDIUM", accel: "NORMAL", minTR: 1.2, df: 1.0 }
+  },
+  "서행": {
+    "고속도로": { distance: "MEDIUM", accel: "TRAFFIC", minTR: 1.5, df: 1.2 },
+    "시내": { distance: "SHORT", accel: "TRAFFIC", minTR: 1.3, df: 1.2 }
+  },
+  "지체": {
+    "공통": { distance: "SHORT", accel: "TRAFFIC", minTR: 1.6, df: 1.3 }
+  },
+  "정체": {
+    "공통": { distance: "SHORT", accel: "TRAFFIC", minTR: 1.6, df: 1.3 }
+  }
+};
+
 // 🔹 티맵 교통 프로파일 자동 최적화 (브레이크 최소화)
 function applyTmapTrafficProfileOptimized() {
     if (!latestRoadData || !latestGpsData) return;
 
     const congestion = latestRoadData.congestion || "정보없음";
     const roadType = latestGpsData.raw?.roadType || (latestGpsData.isHighway ? "고속도로" : "시내");
-    const speed = latestGpsData.speed || null;
+    const speed = latestGpsData.speed || 0;
 
-    // 기본 값
-    let distanceProfile = "AUTO";
-    let accelProfile = "AUTO";
-    let minTR = 1.2;
-    let globalDfMod = 1.5;
+    // 1. 혼잡도 & 도로유형 룰 선택
+    let rule = TRAFFIC_RULES[congestion]?.[roadType]
+          || TRAFFIC_RULES[congestion]?.["공통"]
+          || { distance: "AUTO", accel: "NORMAL", minTR: 1.2, df: 1.5 };
 
-    // 혼잡도 기반 최적화
-    //console.info("congestion ========= :", congestion);
-    switch(congestion) {
-        case "정보없음":
-        case "원할":
-            accelProfile = "NORMAL";
-            distanceProfile = roadType === "고속도로" ? "LONG" : "MEDIUM";
-            minTR = roadType === "고속도로" ? 1.4 : 1.2;
-            globalDfMod = 1.0;
-            break;
-        case "서행":
-            accelProfile = "TRAFFIC";
-            distanceProfile = roadType === "고속도로" ? "MEDIUM" : "SHORT";
-            minTR = roadType === "고속도로" ? 1.5 : 1.3;
-            globalDfMod = 1.2;
-            break;
-        case "지체":
-        case "정체":
-            accelProfile = "TRAFFIC";
-            distanceProfile = "SHORT";
-            minTR = 1.6;
-            globalDfMod = 1.3;
-            break;
-        default:
-            accelProfile = "NORMAL";
-            distanceProfile = "AUTO";
-            minTR = 1.2;
-            globalDfMod = 1.5;
-            break;
-    }
+    let { distance, accel, minTR, df } = rule;
 
-    // 도로 유형 기반 보정
-    // 고속도로에서는 안전 거리(distanceProfile)가 최소 MEDIUM 이상이 되도록 보장
-    if (roadType === "고속도로" && ["SHORT","MEDIUM"].includes(distanceProfile)) distanceProfile = "MEDIUM";
-    // 시내 교통 환경에서는 너무 긴 거리 설정이 효율적이지 않거나 반응이 느릴 수 있어 보정
-    if (roadType === "시내" && ["LONG","AUTO"].includes(distanceProfile)) distanceProfile = "MEDIUM";
-
-
-    // 속도 기반 최적화 (브레이크 최소화)
+    // 2. 속도 기반 최적화 (브레이크 최소화)
     if (speed !== null) {
         if (speed < 30) {           // 저속
             accelProfile = "TRAFFIC";
@@ -230,14 +216,21 @@ function applyTmapTrafficProfileOptimized() {
         }
     }
 
+    // 3. 도로 유형 기반 보정
+    if (roadType === "고속도로" && ["SHORT", "MEDIUM"].includes(distance)) {
+       distance = "MEDIUM";
+    }
+    if (roadType === "시내" && ["LONG", "AUTO"].includes(distance)) {
+       distance = "MEDIUM";
+    }
 
-    // UI 업데이트
+    // 4. UI 업데이트
     createButtons("dist_buttons", DIST_OPTIONS, distanceProfile);
     createButtons("accel_buttons", ACCEL_OPTIONS, accelProfile);
     createSelect("minTR_select", MIN_TR_OPTIONS, minTR.toFixed(1));
     createSelect("globalDF_select", GLOBAL_DF_OPTIONS, globalDfMod.toFixed(1));
 
-    // 상태 저장
+    // 5. 상태 저장
     const state = {
         distanceProfile,
         accelProfile,
@@ -245,7 +238,7 @@ function applyTmapTrafficProfileOptimized() {
         globalDfMod: globalDfMod.toFixed(1)
     };
 
-    console.info("Tmap state ========= :", state);
+    //console.info("Tmap state ========= :", state);
 
     updateProfileDetails("tmap", state, latestGpsData);
     saveCurrentState("tmap");
