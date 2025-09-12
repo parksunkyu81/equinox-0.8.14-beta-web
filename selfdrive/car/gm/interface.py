@@ -312,7 +312,15 @@ class CarInterface(CarInterfaceBase):
                 self.CS.enable_lkas = True
 
         else:
-            if self.CS.main_on:  # wihtout pedal case
+            #if self.CS.main_on:  # wihtout pedal case
+            #    self.CS.adaptive_Cruise = False
+            #    self.CS.enable_lkas = True
+            # main_on 상태 체크 후 adaptive_cruise 활성화
+
+            if self.CS.main_on:  # main_on True
+                self.CS.adaptive_Cruise = True
+                self.CS.enable_lkas = True
+            else:  # main_on False
                 self.CS.adaptive_Cruise = False
                 self.CS.enable_lkas = True
 
