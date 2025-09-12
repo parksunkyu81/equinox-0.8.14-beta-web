@@ -241,7 +241,7 @@ function applyTmapTrafficProfileOptimized() {
 }
 
 // 도로 상태 자동 갱신 (DEF : 5분)
-function startRoadAutoUpdate(intervalMs = 300000) {
+function startRoadAutoUpdate(intervalMs = 120000) {
     if (roadInterval) clearInterval(roadInterval);
     roadInterval = setInterval(async () => {
         try {
