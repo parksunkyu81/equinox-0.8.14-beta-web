@@ -110,9 +110,11 @@ def gps_listener():
 
 # ---------------- TMap API 호출 ----------------
 def fetch_traffic(lat, lon, radius=4):
-    url = (
-        f"https://apis.openapi.sk.com/tmap/traffic?version=1&trafficType=AROUND&centerLat={lat}&centerLon={lon}&radius={radius}"
-    )
+    #url = (
+    #    f"https://apis.openapi.sk.com/tmap/traffic?version=1&trafficType=AROUND&centerLat={lat}&centerLon={lon}&radius={radius}"
+    #)
+
+    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AROUND&radius=4"
     headers = {"Accept": "application/json", "appKey": TMAP_APP_KEY}
     r = requests.get(url, headers=headers, timeout=10)
     r.raise_for_status()
