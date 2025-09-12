@@ -302,12 +302,13 @@ class CarInterface(CarInterfaceBase):
                 if (b.type == ButtonType.altButton3 and b.pressed):
                     # MAIN 버튼 토글
                     self.CS.main_on = not self.CS.main_on
-                    events.add(EventName.buttonMain)
-
-                    # MAIN ON → adaptive_cruise 무조건 비활성화
-                    if self.CS.main_on:
-                        self.CS.adaptive_Cruise = False
                     break
+
+                    # MAIN 상태에 따라 adaptive_cruise 강제 결정
+                if self.CS.main_on:
+                    self.CS.adaptive_Cruise = False
+                else:
+                    self.CS.adaptive_Cruise = True
 
             # LKAS는 항상 켬
             self.CS.enable_lkas = True
