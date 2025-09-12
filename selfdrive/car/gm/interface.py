@@ -303,10 +303,10 @@ class CarInterface(CarInterfaceBase):
 
             # MAIN 상태에 따라 adaptiveCruise 반영
             if self.CS.main_on:
-                self.CS.adaptive_Cruise = True
+                self.CS.adaptive_Cruise = False
                 self.CS.enable_lkas = True
             else:
-                self.CS.adaptive_Cruise = False
+                self.CS.adaptive_Cruise = True
                 self.CS.enable_lkas = True
 
         else:
