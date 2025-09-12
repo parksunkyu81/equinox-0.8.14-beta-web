@@ -406,28 +406,14 @@ class DynamicFollow:
                 ((lead.x_lead or 0) - prev_x_lead) > 0.05
         )
 
-        # ---------------------------
-        # _get_TR 수정 (앞차 출발 0.5초 딜레이) - PSK
-        # ---------------------------
+        # 앞차가 움직이면 즉시 가속 허용 (TR 낮춤)
         if sng and lead_moving:
-            if not hasattr(self, "_sng_delay_until") or now > self._sng_delay_until:
-                # 앞차 출발 감지 시 0.5초 타이머 설정
-                self._sng_delay_until = now + 0.5
-                self.force_accel_zero = True
-                return max(self.min_TR, self.sng_start_TR) * self.tr_safety_scale
-
-            # 0.5초 대기 중 → accel 강제 0 유지
-            if now < self._sng_delay_until:
-                self.force_accel_zero = True
-                return max(self.min_TR, self.sng_start_TR) * self.tr_safety_scale
-
-            # 0.5초가 지나면 정상 출발 (부스트 적용)
-            if now >= self._sng_delay_until:
-                self.sng_boost_active = True
-                self.sng_boost_until = now + 1.5
-                self.force_accel_zero = False
-                self.engine_brake_active = False
-                return self.sng_start_TR
+            # 부스트 플래그 및 즉시 해제
+            self.sng_boost_active = True
+            self.sng_boost_until = now + 1.5
+            self.force_accel_zero = False
+            self.engine_brake_active = False
+            return self.sng_start_TR
 
         # TR 테이블에서 목표TR 계산
         y_dist = self._calc_TR_table(is_auto)
