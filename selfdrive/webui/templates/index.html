@@ -211,6 +211,13 @@ function applyTmapTrafficProfileOptimized() {
             break;
     }
 
+    // 도로 유형 기반 보정
+    // 고속도로에서는 안전 거리(distanceProfile)가 최소 MEDIUM 이상이 되도록 보장
+    if (roadType === "고속도로" && ["SHORT","MEDIUM"].includes(distanceProfile)) distanceProfile = "MEDIUM";
+    // 시내 교통 환경에서는 너무 긴 거리 설정이 효율적이지 않거나 반응이 느릴 수 있어 보정
+    if (roadType === "시내" && ["LONG","AUTO"].includes(distanceProfile)) distanceProfile = "MEDIUM";
+
+
     // 속도 기반 최적화 (브레이크 최소화)
     if (speed !== null) {
         if (speed < 30) {           // 저속
@@ -221,6 +228,7 @@ function applyTmapTrafficProfileOptimized() {
             minTR += 0.05;
         }
     }
+
 
     // UI 업데이트
     createButtons("dist_buttons", DIST_OPTIONS, distanceProfile);
