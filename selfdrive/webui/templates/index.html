@@ -182,7 +182,7 @@ function applyTmapTrafficProfileOptimized() {
     let globalDfMod = 1.5;
 
     // 혼잡도 기반 최적화
-    console.info("congestion ========= :", congestion);
+    //console.info("congestion ========= :", congestion);
     switch(congestion) {
         case "정보없음":
         case "원할":
@@ -328,7 +328,7 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
         return span;
     })();
 
-    console.info("Tmap state (updateProfileDetails) ========= :", state);
+    //console.info("Tmap state (updateProfileDetails) ========= :", state);
 
     // 프로파일 정보 HTML
     detailsDiv.innerHTML = `
@@ -345,7 +345,7 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
     detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
     detailsDiv.appendChild(roadSpan);
 
-    console.info("detailsDiv.innerHTML ========= :", detailsDiv.innerHTML);
+    //console.info("detailsDiv.innerHTML ========= :", detailsDiv.innerHTML);
 
     // ★ currentRoadType 계산
     let currentRoadType = null;
