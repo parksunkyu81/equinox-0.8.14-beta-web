@@ -411,8 +411,8 @@ class DynamicFollow:
         # ---------------------------
         if sng and lead_moving:
             if not hasattr(self, "_sng_delay_until") or now > self._sng_delay_until:
-                # 앞차 출발 감지 시 0.3초 타이머 설정
-                self._sng_delay_until = now + 0.3
+                # 앞차 출발 감지 시 0.5초 타이머 설정
+                self._sng_delay_until = now + 0.5
                 self.force_accel_zero = True
                 return max(self.min_TR, self.sng_start_TR) * self.tr_safety_scale
 
