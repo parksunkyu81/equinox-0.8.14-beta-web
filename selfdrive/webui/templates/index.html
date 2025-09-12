@@ -328,6 +328,8 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
         return span;
     })();
 
+    console.info("Tmap state (updateProfileDetails) ========= :", state);
+
     // 프로파일 정보 HTML
     detailsDiv.innerHTML = `
         <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
@@ -342,6 +344,8 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
     detailsDiv.appendChild(gpsSpan);
     detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
     detailsDiv.appendChild(roadSpan);
+
+    console.info("detailsDiv.innerHTML ========= :", detailsDiv.innerHTML);
 
     // ★ currentRoadType 계산
     let currentRoadType = null;
