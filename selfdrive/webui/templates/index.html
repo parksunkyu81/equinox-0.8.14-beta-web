@@ -242,7 +242,7 @@ function applyTmapTrafficProfileOptimized() {
         distanceProfile,
         accelProfile,
         minTR: minTR.toFixed(1),
-        globalDfMod: globalDfMod.toFixed(2)
+        globalDfMod: globalDfMod.toFixed(1)
     };
 
     console.info("Tmap state ========= :", state);
@@ -337,6 +337,8 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
         <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod">${state.globalDfMod}</span><br>
         <strong style="color:orange;">GPS:</strong>
     `;
+
+
     detailsDiv.appendChild(gpsSpan);
     detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
     detailsDiv.appendChild(roadSpan);
