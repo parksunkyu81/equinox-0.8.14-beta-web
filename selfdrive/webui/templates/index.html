@@ -334,8 +334,6 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
         return span;
     })();
 
-    //console.info("Tmap state (updateProfileDetails) ========= :", state);
-
     // 프로파일 정보 HTML
     detailsDiv.innerHTML = `
         <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
@@ -346,24 +344,15 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
         <strong style="color:orange;">GPS:</strong>
     `;
 
-
     detailsDiv.appendChild(gpsSpan);
 
-    // 도로 상태 span 표시
-    if (profileKey === "tmap") {
+    // 티맵 프로파일일 때만 도로 상태 span 추가
+    if (profileName === "tmap") {
         detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
         detailsDiv.appendChild(roadSpan);
-    } else {
-        // tmap 외 프로파일이면 숨김
-        roadSpan.textContent = "";
     }
 
-    //detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
-    //detailsDiv.appendChild(roadSpan);
-
-    //console.info("detailsDiv.innerHTML ========= :", detailsDiv.innerHTML);
-
-    // ★ currentRoadType 계산
+    // currentRoadType 계산
     let currentRoadType = null;
     if (gpsData) {
         currentRoadType = gpsData.raw?.roadType || (gpsData.isHighway ? "고속도로" : "일반도로");
@@ -372,6 +361,7 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
     // 버튼 표시/숨김 업데이트
     updateProfileButtonsVisibility(currentRoadType);
 }
+
 
 // roadSpan 선택
 const roadSpan = document.getElementById("roadSpan");
