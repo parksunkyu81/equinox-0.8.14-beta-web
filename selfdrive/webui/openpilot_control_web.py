@@ -207,7 +207,8 @@ def current_road_status():
             "speed": f.get("speed"),
             "congestion": get_congestion_text(f.get("congestion")),
             "roadType": get_road_type_text(f.get("roadType")),
-            "trafficIndex": f.get("trafficIndex")
+            "trafficIndex": f.get("trafficIndex"),
+            "distance": f.get("distance")
         })
     return jsonify({"features":transformed})
 
