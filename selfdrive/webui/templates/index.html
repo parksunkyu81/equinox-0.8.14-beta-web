@@ -268,7 +268,6 @@ function startRoadAutoUpdate(intervalMs = 180000) {
             // 가장 가까운 도로 하나 가져오기
             latestRoadData = (data.features && data.features.length > 0) ? data.features[0] : null;
 
-
         } catch (err) {
             console.error("startRoadAutoUpdate error:", err);
             latestRoadData = null;
@@ -276,9 +275,16 @@ function startRoadAutoUpdate(intervalMs = 180000) {
 
         // 화면 갱신
         const roadSpan = document.getElementById("road_status");
-        if (roadSpan) {
+        if (!roadSpan) return;
+
+        const selectedBtn = document.querySelector("#profile_buttons .selected");
+        const profileKey = selectedBtn
+            ? Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim())
+            : "custom";
+
+        // 티맵 프로파일일 때만 표시 및 Tmap API 통신
+        if (profileKey === "tmap") {
             if (latestRoadData) {
-                // 현재 시각 생성
                 const now = new Date();
                 const yyyy = now.getFullYear();
                 const mm = String(now.getMonth() + 1).padStart(2, '0');
@@ -291,18 +297,18 @@ function startRoadAutoUpdate(intervalMs = 180000) {
                 roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}, 통신 성공: ${successTime}`;
 
                 // 티맵 프로파일 자동 적용
-                const selectedBtn = document.querySelector("#profile_buttons .selected");
-                const profileKey = selectedBtn ? Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) : null;
-                if (profileKey === "tmap") {
-                    applyTmapTrafficProfileOptimized();
-                }
-
+                applyTmapTrafficProfileOptimized();
             } else {
                 roadSpan.textContent = "도로 상태를 불러올 수 없습니다.";
             }
+        } else {
+            // tmap 외 프로파일이면 숨김
+            roadSpan.textContent = "";
         }
+
     }, intervalMs);
 }
+
 
 // ================================================================================================ //
 
@@ -342,8 +348,18 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
 
 
     detailsDiv.appendChild(gpsSpan);
-    detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
-    detailsDiv.appendChild(roadSpan);
+
+    // 도로 상태 span 표시
+    if (profileKey === "tmap") {
+        detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
+        detailsDiv.appendChild(roadSpan);
+    } else {
+        // tmap 외 프로파일이면 숨김
+        roadSpan.textContent = "";
+    }
+
+    //detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
+    //detailsDiv.appendChild(roadSpan);
 
     //console.info("detailsDiv.innerHTML ========= :", detailsDiv.innerHTML);
 
