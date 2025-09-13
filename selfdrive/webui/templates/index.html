@@ -366,15 +366,17 @@ function updateRoadData(latestRoadData) {
     }
 
     const now = new Date();
-    const yyyy = now.getFullYear();
-    const mm = String(now.getMonth() + 1).padStart(2, '0');
-    const dd = String(now.getDate()).padStart(2, '0');
-    const HH = String(now.getHours()).padStart(2, '0');
-    const MM = String(now.getMinutes()).padStart(2, '0');
-    const SS = String(now.getSeconds()).padStart(2, '0');
-    const updateTime = `${yyyy}-${mm}-${dd} ${HH}:${MM}:${SS}`;
+    const updateTime = now.toLocaleString();
 
-    roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}, 최종 업데이트: ${updateTime}, 구간 거리: ${latestRoadData.distance || "-"}`;
+    // properties가 있는 경우와 없는 경우 모두 안전하게 처리
+    const data = latestRoadData.properties ?? latestRoadData;
+
+    const speed = data.speed ?? "-";
+    const congestion = data.congestion ?? "-";
+    const roadType = data.roadType ?? "-";
+    const distance = data.distance ?? "-";
+
+    roadSpan.textContent = `속도: ${speed} km/h, 혼잡도: ${congestion}, 도로유형: ${roadType}, 최종 업데이트: ${updateTime}, 구간 거리: ${distance} m`;
 }
 
 
