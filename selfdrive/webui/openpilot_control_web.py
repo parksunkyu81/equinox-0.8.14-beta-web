@@ -16,7 +16,7 @@ def sm_updater():
     """SubMaster 주기 업데이트 (roadLimitSpeed 갱신)"""
     while True:
         try:
-            sm.update(100)  # 100ms timeout
+            sm.update(1000)  # 최대 1초 기다림
         except Exception as e:
             print("[SM Updater Error]", e)
         time.sleep(0.1)  # 10Hz 주기
