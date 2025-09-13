@@ -470,6 +470,33 @@ class DynamicFollow:
     # ---------------------------
     # engine_brake_mod (간단하고 안전하게)
     # ---------------------------
+    """
+    동작 특징
+        
+        시내 (~40km/h)
+        
+        EB 거리 약 100m
+        
+        force_accel_zero: 12m 또는 속도*0.8
+        
+        TR_new = TR_target*0.8 (최소 0.6)
+        
+        국도 (40~80km/h)
+        
+        EB 거리 100~150m 사이에서 부드럽게 변함
+        
+        force_accel_zero: 12~15m / 속도*0.8~1.0
+        
+        TR_new = TR_target*0.9 (최소 0.7)
+        
+        고속도로 (80km/h~)
+        
+        EB 거리 150~200m
+        
+        force_accel_zero: 15~20m / 속도*1.0~1.5
+        
+        TR_new = TR_target*1.1 (최소 1.0)
+    """
 
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         v_ego = float(self.car_data.v_ego)
