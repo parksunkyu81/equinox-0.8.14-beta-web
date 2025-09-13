@@ -35,7 +35,7 @@ save_lock = threading.Lock()
 # ------------------- Tmap 교통상황 ---------------------- #
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"
-TRAFFIC_UPDATE_INTERVAL = 180  # 초기준 5분
+TRAFFIC_UPDATE_INTERVAL = 120  # 초기준 2분
 ZOOM_LEVEL = 14
 
 latest_traffic = {"features": []}  # 현재 위치 가장 가까운 도로 하나
@@ -130,6 +130,7 @@ def fetch_traffic(lat, lon):
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=8)
     r.raise_for_status()
+    print("fetch_traffic====== : ",r.json())
     return r.json()
 
 # ---------------- Traffic Updater ----------------
