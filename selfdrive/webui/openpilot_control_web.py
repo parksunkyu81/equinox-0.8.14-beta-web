@@ -8,6 +8,7 @@ import os
 import math
 import requests
 import cereal.messaging as messaging
+import datetime
 
 # ------------------ 전역 변수 ------------------
 sm = messaging.SubMaster(['roadLimitSpeed'])
@@ -163,8 +164,8 @@ def traffic_updater():
                         "speed": avg_speed,
                         "congestion": max_congestion,
                         "roadType": most_common_road_type,
-                        "updateTime": props.get("updateTime"),  # API 원본 값
-                        "distance": min_dist  # 계산된 최소 거리
+                        "updateTime": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),  # 시스템 현재 시간
+                        "distance": round(min_dist)  # 계산된 최소 거리
                     }]
                 }
 
