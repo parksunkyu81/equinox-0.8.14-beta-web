@@ -270,7 +270,7 @@ function startRoadAutoUpdate(intervalMs = 120000) {
             // features 배열 첫 번째 객체 자체를 latestRoadData로 사용
             latestRoadData = (data.features && data.features.length > 0) ? data.features[0] : null;
 
-            console.log("latestRoadData =====", latestRoadData);
+            //console.log("latestRoadData =====", latestRoadData);
 
         } catch (err) {
             console.error("startRoadAutoUpdate error:", err);
@@ -379,7 +379,7 @@ function updateRoadData(latestRoadData) {
     const roadType = latestRoadData.roadType ?? "-";
     const distance = latestRoadData.distance ?? "-";
 
-    roadSpan.textContent = `속도: ${speed} km/h, 혼잡도: ${congestion}, 도로유형: ${roadType}, 최종 업데이트: ${updateTime}, 구간 거리: ${distance} m`;
+    roadSpan.textContent = `[속도]: ${speed} km/h, [혼잡도]: ${congestion}, [도로유형]: ${roadType}, [최종 업데이트]: ${updateTime}, [구간 거리]: ${distance} m`;
 }
 
 
