@@ -130,7 +130,6 @@ def fetch_traffic(lat, lon):
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=8)
     r.raise_for_status()
-    print("fetch_traffic====== : ",r.json())
     return r.json()
 
 # ---------------- Traffic Updater ----------------
