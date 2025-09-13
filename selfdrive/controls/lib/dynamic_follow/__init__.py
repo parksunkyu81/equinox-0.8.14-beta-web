@@ -509,19 +509,37 @@ class DynamicFollow:
         # ============================
         v_points = [0.0, 40.0, 80.0, 130.0]  # km/h
         EB_dist_points = [80.0, 100.0, 150.0, 200.0]  # EB 감지 거리
-        ForceZero_dist_pts = [10.0, 12.0, 15.0, 20.0]  # 최소 거리 조건
-        ForceZero_gain_pts = [0.6, 0.8, 1.0, 1.5]  # 속도 비례 계수
         TR_gain_pts = [0.8, 0.9, 1.0, 1.1]  # TR 보정 계수
         TR_min_pts = [0.6, 0.6, 0.7, 1.0]  # TR 최소값
+
+        # ============================
+        # 도로 타입별 ForceZero 테이블
+        # ============================
+        # 일반도로
+        ForceZero_dist_normal = [12.0, 15.0, 20.0, 25.0]
+        ForceZero_gain_normal = [0.9, 1.0, 1.2, 1.5]
+
+        # 고속도로
+        ForceZero_dist_highway = [20.0, 25.0, 30.0, 35.0]
+        ForceZero_gain_highway = [1.2, 1.4, 1.6, 1.8]
 
         # ============================
         # 보간 적용
         # ============================
         EB_LEAD_MAX_DIST = float(interp(v_ego, v_points, EB_dist_points))
-        FORCE_ZERO_DIST = float(interp(v_ego, v_points, ForceZero_dist_pts))
-        FORCE_ZERO_GAIN = float(interp(v_ego, v_points, ForceZero_gain_pts))
         TR_gain = float(interp(v_ego, v_points, TR_gain_pts))
         TR_min = float(interp(v_ego, v_points, TR_min_pts))
+
+        # 도로 타입 반영
+        road_type_highway = bool(self.sm['roadLimitSpeed'].isHighway)
+        if road_type_highway:
+            FORCE_ZERO_DIST = float(interp(v_ego, v_points, ForceZero_dist_highway))
+            FORCE_ZERO_GAIN = float(interp(v_ego, v_points, ForceZero_gain_highway))
+            LEAD_CONFIDENT_KM = 20.0
+        else:
+            FORCE_ZERO_DIST = float(interp(v_ego, v_points, ForceZero_dist_normal))
+            FORCE_ZERO_GAIN = float(interp(v_ego, v_points, ForceZero_gain_normal))
+            LEAD_CONFIDENT_KM = 30.0
 
         # ============================
         # 앞차 신뢰 조건
@@ -529,7 +547,7 @@ class DynamicFollow:
         lead_confident = bool(
             getattr(self.lead_data, "status", False)
             and x_lead < EB_LEAD_MAX_DIST
-            and abs(v_rel) < 15.0
+            and abs(v_rel) < LEAD_CONFIDENT_KM
         )
 
         TR_new = TR_target
@@ -537,11 +555,11 @@ class DynamicFollow:
         # ============================
         # EB 활성 조건
         # ============================
-        if lead_confident and v_lead <= 0.05:
+        if lead_confident and v_lead <= 0.05:  # 앞차 거의 정지 상태
             self.engine_brake_active = True
 
             # 속도 연속 반영된 force_accel_zero
-            if v_rel <= 0.0 and x_lead < max(FORCE_ZERO_DIST, v_ego * FORCE_ZERO_GAIN):
+            if v_rel <= 0.0 and x_lead < (FORCE_ZERO_DIST + v_ego * FORCE_ZERO_GAIN):
                 self.force_accel_zero = True
             else:
                 self.force_accel_zero = False
