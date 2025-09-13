@@ -265,7 +265,6 @@ function startRoadAutoUpdate(intervalMs = 120000) {
             if (!res.ok) throw new Error("Road fetch failed: " + res.status);
 
             const data = await res.json();
-            // 가장 가까운 도로 하나 가져오기
             latestRoadData = (data.features && data.features.length > 0) ? data.features[0] : null;
 
         } catch (err) {
@@ -273,41 +272,15 @@ function startRoadAutoUpdate(intervalMs = 120000) {
             latestRoadData = null;
         }
 
-        // 화면 갱신
-        const roadSpan = document.getElementById("road_status");
-        if (!roadSpan) return;
+        updateRoadData(latestRoadData);
 
+        // 티맵 프로파일 최적화 적용
         const selectedBtn = document.querySelector("#profile_buttons .selected");
         const profileKey = selectedBtn
             ? Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim())
             : "custom";
 
-        // 티맵 프로파일일 때만 표시 및 Tmap API 통신
-        if (profileKey === "tmap") {
-            // 안전하게 detailsDiv 가져오기
-            const detailsDiv = document.getElementById("profile_details");
-            if (detailsDiv) {
-                const now = new Date();
-                const yyyy = now.getFullYear();
-                const mm = String(now.getMonth() + 1).padStart(2, '0');
-                const dd = String(now.getDate()).padStart(2, '0');
-                const HH = String(now.getHours()).padStart(2, '0');
-                const MM = String(now.getMinutes()).padStart(2, '0');
-                const SS = String(now.getSeconds()).padStart(2, '0');
-                const updateTime = `${yyyy}-${mm}-${dd} ${HH}:${MM}:${SS}`;
-
-                detailsDiv.innerHTML += `<br><strong style="color:orange;">도로 상태:</strong>
-                속도: ${latestRoadData?.speed || "-"} km/h,
-                혼잡도: ${latestRoadData?.congestion || "-"},
-                도로유형: ${latestRoadData?.roadType || "-"},
-                최종 업데이트: ${updateTime},
-                구간 거리: ${latestRoadData?.distance || "-"} m`;
-            }
-        } else {
-            // tmap 외 프로파일이면 숨김
-            roadSpan.textContent = "";
-        }
-
+        if (profileKey === "tmap") applyTmapTrafficProfileOptimized();
     }, intervalMs);
 }
 
@@ -368,16 +341,29 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
 // roadSpan 선택
 const roadSpan = document.getElementById("roadSpan");
 
-function updateRoadData(latestRoadData) {
-    if (!roadSpan) return; // 요소가 없으면 종료
+// profile_details 안에 road_status span이 없으면 생성
+function ensureRoadSpan() {
+    const detailsDiv = document.getElementById("profile_details");
+    let roadSpan = document.getElementById("road_status");
+    if (!roadSpan) {
+        roadSpan = document.createElement("span");
+        roadSpan.id = "road_status";
+        detailsDiv.appendChild(document.createElement("br"));
+        detailsDiv.appendChild(document.createElement("strong")).textContent = "도로 상태: ";
+        detailsDiv.appendChild(roadSpan);
+    }
+    return roadSpan;
+}
 
-    // 데이터가 없으면 기본 표시
+// 도로 상태 업데이트
+function updateRoadData(latestRoadData) {
+    const roadSpan = ensureRoadSpan();
+
     if (!latestRoadData) {
         roadSpan.textContent = "데이터 없음";
         return;
     }
 
-    // 현재 시각 생성
     const now = new Date();
     const yyyy = now.getFullYear();
     const mm = String(now.getMonth() + 1).padStart(2, '0');
@@ -385,10 +371,9 @@ function updateRoadData(latestRoadData) {
     const HH = String(now.getHours()).padStart(2, '0');
     const MM = String(now.getMinutes()).padStart(2, '0');
     const SS = String(now.getSeconds()).padStart(2, '0');
-    const successTime = `${yyyy}-${mm}-${dd} ${HH}:${MM}:${SS}`;
+    const updateTime = `${yyyy}-${mm}-${dd} ${HH}:${MM}:${SS}`;
 
-    // 표시
-    roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}, 통신 성공: ${successTime || "-"}`;
+    roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}, 최종 업데이트: ${updateTime}, 구간 거리: ${latestRoadData.distance || "-"}`;
 }
 
 
