@@ -520,7 +520,7 @@ class DynamicFollow:
         ForceZero_gain_normal = [0.9, 1.0, 1.2, 1.5]
 
         # 고속도로
-        ForceZero_dist_highway = [20.0, 25.0, 30.0, 35.0]
+        ForceZero_dist_highway = [25.0, 30.0, 35.0, 40.0]
         ForceZero_gain_highway = [1.2, 1.4, 1.6, 1.8]
 
         # ============================
