@@ -200,6 +200,30 @@ def current_road_status():
         })
     return jsonify({"features":transformed})
 
+@app.route("/update_json", methods=["POST"])
+def update_json():
+    new_data = request.json
+    if not new_data:
+        return jsonify({"error":"No JSON received"}), 400
+    data = load_params()
+    param_key_map = {
+        "accelProfile":"AccelControl",
+        "distanceProfile":"DynamicTRGap",
+        "minTR":"minTR",
+        "globalDfMod":"globalDfMod"
+    }
+    for key, value in new_data.items():
+        try:
+            if key in param_key_map:
+                data[param_key_map[key]] = str(value)
+                params.put(param_key_map[key], str(value))
+            else:
+                data[key] = str(value)
+        except Exception as e:
+            print(f"Error updating {key}: {e}")
+    save_params(data)
+    return jsonify({"status":"ok"})
+
 @app.route("/gps_status")
 def gps_status():
     if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
