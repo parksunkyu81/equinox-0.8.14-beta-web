@@ -472,32 +472,41 @@ class DynamicFollow:
     # ---------------------------
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         v_ego = float(self.car_data.v_ego)
-        x_lead = float(self.lead_data.x_lead) if (self.lead_data.x_lead is not None) else 9e9
-        v_lead = float(self.lead_data.v_lead) if (self.lead_data.v_lead is not None) else 0.0
+        x_lead = float(self.lead_data.x_lead) if self.lead_data.x_lead is not None else 9e9
+        v_lead = float(self.lead_data.v_lead) if self.lead_data.v_lead is not None else 0.0
         v_rel = v_lead - v_ego
 
-        LEAD_MAX_DIST = 70.0
-        lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < LEAD_MAX_DIST)
+        # === 파라미터 정의 ===
+        EB_LEAD_MAX_DIST = 70.0  # EB 발동할 수 있는 최대 거리
+        EB_VLEAD_STOP_TH = 0.05  # 앞차 속도가 사실상 정지로 간주되는 임계값
+        EB_MIN_XLEAD = 20.0  # EB 강제 조건 거리 하한
+        EB_XLEAD_SCALE = 1.2  # v_ego에 곱하는 스케일
+        EB_MIN_TR = 0.6  # 절대 최소 TR
+        EB_TR_DEC_MIN = 0.7  # EB시 최소 TR 감소 배율
+        EB_TR_DEC_MAX = 0.9  # EB시 최대 TR 감소 배율
 
-        # TR 기본값
+        lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < EB_LEAD_MAX_DIST)
+
         TR_new = TR_target
 
-        # EB 적용 조건: 앞차가 거의 멈춰있을 때에만 EB 활성화
-        if lead_confident and v_lead <= 0.05:
+        if lead_confident and v_lead <= EB_VLEAD_STOP_TH:
             self.engine_brake_active = True
-            # force_accel_zero는 상대속도 및 짧은 거리인 경우에만 true
-            if v_rel <= 0.0 and x_lead < max(15.0, v_ego * 1.2):
+
+            # force_accel_zero 조건
+            if v_rel <= 0.0 and x_lead < max(EB_MIN_XLEAD, v_ego * EB_XLEAD_SCALE):
                 self.force_accel_zero = True
             else:
                 self.force_accel_zero = False
-            # TR을 좀 더 낮춰 브레이크 개입을 유도하되, 너무 낮지 않게 제한
-            TR_new = max(TR_target * 0.9, 0.6)
+
+            # 상대속도에 따라 TR 점진적으로 줄이기
+            tr_factor = interp(v_rel, [-5.0, 0.0], [EB_TR_DEC_MIN, EB_TR_DEC_MAX])
+            TR_new = max(TR_target * tr_factor, EB_MIN_TR)
+
         else:
             self.engine_brake_active = False
             self.force_accel_zero = False
 
-        # 안전 최소 TR 적용
-        return max(TR_new, 0.6)
+        return max(TR_new, EB_MIN_TR)
 
     # ---------------------------
     # Lead 업데이트 (외부에서 호출)
