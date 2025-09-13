@@ -12,6 +12,15 @@ import cereal.messaging as messaging
 # SubMaster 초기화 (전역)
 sm = messaging.SubMaster(['roadLimitSpeed'])
 
+def sm_updater():
+    """SubMaster 주기 업데이트 (roadLimitSpeed 갱신)"""
+    while True:
+        try:
+            sm.update(100)  # 100ms timeout
+        except Exception as e:
+            print("[SM Updater Error]", e)
+        time.sleep(0.1)  # 10Hz 주기
+
 app = Flask(__name__)
 params = Params()
 PARAM_FILE = "/data/params.json"
@@ -414,6 +423,7 @@ def gps_listener():
 def main():
     threading.Thread(target=gps_listener, daemon=True).start()
     threading.Thread(target=traffic_updater, daemon=True).start()
+    threading.Thread(target=sm_updater, daemon=True).start()
     app.run(host="0.0.0.0", port=8080, threaded=True)
 
 if __name__ == "__main__":
