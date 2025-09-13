@@ -364,7 +364,8 @@ function updateRoadData(latestRoadData) {
         return;
     }
 
-    roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}, 최종 업데이트: ${updateTime || "-"}, 구간 거리: ${distance || "-"} m`;
+    const { speed = "-", congestion = "-", roadType = "-", distance = "-" } = latestRoadData.properties || {};
+    roadSpan.textContent = `속도: ${speed} km/h, 혼잡도: ${congestion}, 도로유형: ${roadType}, 최종 업데이트: ${updateTime}, 구간 거리: ${distance} m`;
 }
 
 
