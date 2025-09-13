@@ -845,7 +845,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
     // 원 색상도 EB 상태에 따라 변경
     p.setPen(Qt::NoPen);
-    if (engineBrake_bool && commaPedalPercent == 0) {
+    if (engineBrake_bool || commaPedalPercent == 0.0 || commaPedalPercent == 0) {
       p.setBrush(QColor(254, 32, 32, 180));      // 빨강
     } else {
       p.setBrush(blackColor(200));              // 기본 검정 투명
@@ -873,9 +873,6 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     drawTextWithColor(p, x, y2 + 50, str4, pedalColor);
 
     p.setOpacity(1.0);
-
-
-
 
   // 4. PEDAL
   x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 2);
