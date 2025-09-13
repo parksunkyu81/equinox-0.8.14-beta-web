@@ -254,6 +254,7 @@ function applyTmapTrafficProfileOptimized() {
 // 도로 상태 자동 갱신 (DEF : 2분)
 function startRoadAutoUpdate(intervalMs = 120000) {
     if (roadInterval) clearInterval(roadInterval);
+
     roadInterval = setInterval(async () => {
         try {
             const controller = new AbortController();
@@ -265,14 +266,18 @@ function startRoadAutoUpdate(intervalMs = 120000) {
             if (!res.ok) throw new Error("Road fetch failed: " + res.status);
 
             const data = await res.json();
+
+            // features 배열 첫 번째 객체 자체를 latestRoadData로 사용
             latestRoadData = (data.features && data.features.length > 0) ? data.features[0] : null;
-            console.log("latestRoadData ====" , latestRoadData);
+
+            console.log("latestRoadData =====", latestRoadData);
 
         } catch (err) {
             console.error("startRoadAutoUpdate error:", err);
             latestRoadData = null;
         }
 
+        // 화면 갱신
         updateRoadData(latestRoadData);
 
         // 티맵 프로파일 최적화 적용
@@ -356,7 +361,7 @@ function ensureRoadSpan() {
     return roadSpan;
 }
 
-// 도로 상태 업데이트
+// 도로 상태 업데이트 (distance 포함)
 function updateRoadData(latestRoadData) {
     const roadSpan = ensureRoadSpan();
 
@@ -368,13 +373,11 @@ function updateRoadData(latestRoadData) {
     const now = new Date();
     const updateTime = now.toLocaleString();
 
-    // properties가 있는 경우와 없는 경우 모두 안전하게 처리
-    const data = latestRoadData.properties ?? latestRoadData;
-
-    const speed = data.speed ?? "-";
-    const congestion = data.congestion ?? "-";
-    const roadType = data.roadType ?? "-";
-    const distance = data.distance ?? "-";
+    // latestRoadData 자체에서 바로 접근
+    const speed = latestRoadData.speed ?? "-";
+    const congestion = latestRoadData.congestion ?? "-";
+    const roadType = latestRoadData.roadType ?? "-";
+    const distance = latestRoadData.distance ?? "-";
 
     roadSpan.textContent = `속도: ${speed} km/h, 혼잡도: ${congestion}, 도로유형: ${roadType}, 최종 업데이트: ${updateTime}, 구간 거리: ${distance} m`;
 }
