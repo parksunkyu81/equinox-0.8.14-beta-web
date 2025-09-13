@@ -285,16 +285,16 @@ function startRoadAutoUpdate(intervalMs = 180000) {
         // 티맵 프로파일일 때만 표시 및 Tmap API 통신
         if (profileKey === "tmap") {
             if (latestRoadData) {
-                const now = new Date();
+                /*const now = new Date();
                 const yyyy = now.getFullYear();
                 const mm = String(now.getMonth() + 1).padStart(2, '0');
                 const dd = String(now.getDate()).padStart(2, '0');
                 const HH = String(now.getHours()).padStart(2, '0');
                 const MM = String(now.getMinutes()).padStart(2, '0');
                 const SS = String(now.getSeconds()).padStart(2, '0');
-                const successTime = `${yyyy}-${mm}-${dd} ${HH}:${MM}:${SS}`;
+                const successTime = `${yyyy}-${mm}-${dd} ${HH}:${MM}:${SS}`;*/
 
-                roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}, 통신 성공: ${successTime}`;
+                roadSpan.textContent = `속도: ${latestRoadData.speed || "-"} km/h, 혼잡도: ${latestRoadData.congestion || "-"}, 도로유형: ${latestRoadData.roadType || "-"}, 최종 업데이트: ${latestRoadData.updateTime || "-"}`;
 
                 // 티맵 프로파일 자동 적용
                 applyTmapTrafficProfileOptimized();
