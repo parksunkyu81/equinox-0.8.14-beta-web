@@ -89,7 +89,7 @@ FREEZE_AFTER_STOP_S = 2.0   # 정지 후 추가 홀드
 
 # Sample decimation (버킷 폭증 억제)
 CORNER_KEEP_PROB = 0.18     # ✅ 코너 포인트 채택 확률(12% → 18%)
-STRAIGHT_KEEP_PROB = 0.02   # 직선 포인트 채택 확률(2%)
+STRAIGHT_KEEP_PROB = 0.05  # 기존 0.02 → 0.05
 
 FRICTION_FACTOR = 1.5   # ~85% of data coverage
 FACTOR_SANITY = 0.3     # latAccelFactor sanity band ±30%
@@ -124,7 +124,7 @@ EMA_ALPHA = 0.1     # 세션 간 누적 비율
 CURVE_YAWRATE_MIN = 0.05      # 곡률 감지 최소 요레이트(rad/s)
 CURVE_UP_FAST_MULT = 0.45       # 0.35 → 0.45, 상승 시 반응 완만화
 CURVE_DOWN_SLOW_MULT = 1.5      # 하강 시 느리게 유지
-STRAIGHT_WARMUP_MAX_W = 0.45  # 워밍업 중 직선 블렌딩 상한(기존 0.6)
+STRAIGHT_WARMUP_MAX_W = 0.45  # 직선 블렌딩 상한 (워밍업)
 
 MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
@@ -285,18 +285,18 @@ class TorqueEstimator:
   def straight_weight(self, vego: float, yaw_rate: float, t: float) -> float:
     yaw = abs(yaw_rate) if yaw_rate is not None else 0.0
     if yaw > CURVE_YAWRATE_MIN:
-      return 0.0
+        return 0.0
     if vego is None:
-      return 0.0
+        return 0.0
     if vego < 15.0:
-      w = 0.1
+        w = 0.1
     elif vego < 30.0:
-      w = 0.2
+        w = 0.2
     else:
-      w = 0.3
+        w = 0.3
     if (self.start_time is not None) and (t - self.start_time < WARMUP_SECS):
-      w *= 2.0
-    return float(max(0.0, min(0.25, w)))  # 직선 블렌딩 상한 0.25
+        w *= 2.0
+    return float(max(0.0, min(0.35, w)))  # 기존 0.25 → 0.35
 
   def get_restore_key(self, CP, version):
     # 캐시 키는 차량/튜닝종류/버전 위주로 구성 (CP 내부 수치 변동에 덜 민감)
@@ -368,6 +368,11 @@ class TorqueEstimator:
           decay_use = max(MIN_FILTER_DECAY * 0.6, base_decay * 0.6)
         elif value < cur:
           decay_use = min(MAX_FILTER_DECAY, base_decay * CURVE_DOWN_SLOW_MULT)
+
+      # ✅ 여기에 추가: 직선일 때 decay 조정
+      if param == 'latAccelFactor' and not curve_active:
+        decay_use = min(base_decay, 50)  # 기존보다 조금 빠르게 반응
+
       self.filtered_params[param].update_alpha(decay_use)
       self.filtered_params[param].update(value)
 
@@ -478,10 +483,11 @@ class TorqueEstimator:
               times = 1
             self.corner_points.add_point(float(steer), float(lateral_acc), times=times)
 
-        # === 직선 전용 버킷 수집 (직선은 종전 30km/h 유지) ===
-        if (abs(steer) <= min_steer) and (vego > MIN_VEL_MS) and (abs(lateral_acc) < STRAIGHT_LATACC_MAX) and (not any(steer_override)) and (not is_frozen):
+        # === 직선 전용 버킷 수집 ===
+        if (abs(steer) <= min_steer) and (vego > MIN_VEL_MS) and (abs(lateral_acc) < STRAIGHT_LATACC_MAX) and (
+        not any(steer_override)) and (not is_frozen):
           w = self.straight_weight(vego, yaw_rate, t)
-          if w > 0.0 and (np.random.random() < STRAIGHT_KEEP_PROB):
+          if w > 0.0:
             times = max(1, min(2, int(round(w * 10.0 / 4.0))))  # 0~0.6 → 1~2
             self.straight_points.add_point(0.0, float(lateral_acc), times=times)
 
