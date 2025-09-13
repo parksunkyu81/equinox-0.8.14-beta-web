@@ -364,8 +364,25 @@ function updateRoadData(latestRoadData) {
         return;
     }
 
-    const { speed = "-", congestion = "-", roadType = "-", distance = "-" } = latestRoadData.properties || {};
+     // 현재 시간 생성
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    const HH = String(now.getHours()).padStart(2, '0');
+    const MM = String(now.getMinutes()).padStart(2, '0');
+    const SS = String(now.getSeconds()).padStart(2, '0');
+    const updateTime = `${yyyy}-${mm}-${dd} ${HH}:${MM}:${SS}`;
+
+    // properties 안전하게 가져오기
+    const props = latestRoadData.properties || {};
+    const speed = props.speed ?? "-";
+    const congestion = props.congestion ?? "-";
+    const roadType = props.roadType ?? "-";
+    const distance = props.distance ?? "-";
+
     roadSpan.textContent = `속도: ${speed} km/h, 혼잡도: ${congestion}, 도로유형: ${roadType}, 최종 업데이트: ${updateTime}, 구간 거리: ${distance} m`;
+}
 }
 
 
