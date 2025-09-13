@@ -16,7 +16,7 @@ from selfdrive.controls.lib.dynamic_follow.auto_df import predict
 from selfdrive.controls.lib.dynamic_follow.df_manager import dfManager
 from selfdrive.controls.lib.dynamic_follow.support import LeadData, CarData, dfData, dfProfiles
 from common.data_collector import DataCollector
-from bisect import bisect
+from common.numpy_fast import interp
 
 # module-level singleton PubMaster for dynamicFollowData to avoid MultiplePublishersError
 _global_dynamic_follow_pubmaster = None
@@ -470,43 +470,62 @@ class DynamicFollow:
     # ---------------------------
     # engine_brake_mod (간단하고 안전하게)
     # ---------------------------
+
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         v_ego = float(self.car_data.v_ego)
-        x_lead = float(self.lead_data.x_lead) if self.lead_data.x_lead is not None else 9e9
-        v_lead = float(self.lead_data.v_lead) if self.lead_data.v_lead is not None else 0.0
+        x_lead = float(self.lead_data.x_lead) if (self.lead_data.x_lead is not None) else 9e9
+        v_lead = float(self.lead_data.v_lead) if (self.lead_data.v_lead is not None) else 0.0
         v_rel = v_lead - v_ego
 
-        # === 파라미터 정의 ===
-        EB_LEAD_MAX_DIST = 70.0  # EB 발동할 수 있는 최대 거리
-        EB_VLEAD_STOP_TH = 0.05  # 앞차 속도가 사실상 정지로 간주되는 임계값
-        EB_MIN_XLEAD = 20.0  # EB 강제 조건 거리 하한
-        EB_XLEAD_SCALE = 1.2  # v_ego에 곱하는 스케일
-        EB_MIN_TR = 0.6  # 절대 최소 TR
-        EB_TR_DEC_MIN = 0.7  # EB시 최소 TR 감소 배율
-        EB_TR_DEC_MAX = 0.9  # EB시 최대 TR 감소 배율
+        # ============================
+        # EB 거리 및 ForceZero 조건 테이블
+        # ============================
+        v_points = [0.0, 40.0, 80.0, 130.0]  # km/h
+        EB_dist_points = [80.0, 100.0, 150.0, 200.0]  # EB 감지 거리
+        ForceZero_dist_pts = [10.0, 12.0, 15.0, 20.0]  # 최소 거리 조건
+        ForceZero_gain_pts = [0.6, 0.8, 1.0, 1.5]  # 속도 비례 계수
+        TR_gain_pts = [0.8, 0.9, 1.0, 1.1]  # TR 보정 계수
+        TR_min_pts = [0.6, 0.6, 0.7, 1.0]  # TR 최소값
 
-        lead_confident = bool(getattr(self.lead_data, "status", False) and x_lead < EB_LEAD_MAX_DIST)
+        # ============================
+        # 보간 적용
+        # ============================
+        EB_LEAD_MAX_DIST = float(interp(v_ego, v_points, EB_dist_points))
+        FORCE_ZERO_DIST = float(interp(v_ego, v_points, ForceZero_dist_pts))
+        FORCE_ZERO_GAIN = float(interp(v_ego, v_points, ForceZero_gain_pts))
+        TR_gain = float(interp(v_ego, v_points, TR_gain_pts))
+        TR_min = float(interp(v_ego, v_points, TR_min_pts))
+
+        # ============================
+        # 앞차 신뢰 조건
+        # ============================
+        lead_confident = bool(
+            getattr(self.lead_data, "status", False)
+            and x_lead < EB_LEAD_MAX_DIST
+            and abs(v_rel) < 15.0
+        )
 
         TR_new = TR_target
 
-        if lead_confident and v_lead <= EB_VLEAD_STOP_TH:
+        # ============================
+        # EB 활성 조건
+        # ============================
+        if lead_confident and v_lead <= 0.05:
             self.engine_brake_active = True
 
-            # force_accel_zero 조건
-            if v_rel <= 0.0 and x_lead < max(EB_MIN_XLEAD, v_ego * EB_XLEAD_SCALE):
+            # 속도 연속 반영된 force_accel_zero
+            if v_rel <= 0.0 and x_lead < max(FORCE_ZERO_DIST, v_ego * FORCE_ZERO_GAIN):
                 self.force_accel_zero = True
             else:
                 self.force_accel_zero = False
 
-            # 상대속도에 따라 TR 점진적으로 줄이기
-            tr_factor = interp(v_rel, [-5.0, 0.0], [EB_TR_DEC_MIN, EB_TR_DEC_MAX])
-            TR_new = max(TR_target * tr_factor, EB_MIN_TR)
-
+            # TR 보정도 연속 반영
+            TR_new = max(TR_target * TR_gain, TR_min)
         else:
             self.engine_brake_active = False
             self.force_accel_zero = False
 
-        return max(TR_new, EB_MIN_TR)
+        return TR_new
 
     # ---------------------------
     # Lead 업데이트 (외부에서 호출)
