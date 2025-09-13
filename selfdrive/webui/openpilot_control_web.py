@@ -162,9 +162,7 @@ def traffic_updater():
                     "features": [{
                         "speed": avg_speed,
                         "congestion": max_congestion,
-                        "roadType": most_common_road_type,
-                        "updateTime": props.get("updateTime"),  # API 원본 값
-                        "distance": min_dist  # 계산된 최소 거리
+                        "roadType": most_common_road_type
                     }]
                 }
             else:
