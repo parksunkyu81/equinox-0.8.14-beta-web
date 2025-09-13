@@ -158,7 +158,15 @@ def traffic_updater():
                 avg_speed = round(weighted_speed_sum/total_weight,2)
                 max_congestion = max(congestion_counts.items(), key=lambda x:x[1])[0]
                 most_common_road_type = max(road_type_counts.items(), key=lambda x:x[1])[0]
-                latest_traffic = {"features":[{"speed":avg_speed,"congestion":max_congestion,"roadType":most_common_road_type}]}
+                latest_traffic = {
+                    "features": [{
+                        "speed": avg_speed,
+                        "congestion": max_congestion,
+                        "roadType": most_common_road_type,
+                        "updateTime": props.get("updateTime"),  # API 원본 값
+                        "distance": min_dist  # 계산된 최소 거리
+                    }]
+                }
             else:
                 latest_traffic = {"features":[]}
         except Exception as e:
