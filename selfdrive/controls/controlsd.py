@@ -1192,7 +1192,6 @@ class Controls:
         controlsState.accelProfile = Params().get("AccelControl", encoding="utf8")
         #print("accelProfile ============= : ", Params().get("AccelControl", encoding="utf8"))
 
-        #print("controlsState.engineBrake ========= : ", bool(self.sm['dynamicFollowData'].engineBrake))
 
         # comma pedal degree (20250826)
         controlsState.commaPedalPercent = float(self.comma_pedal)
@@ -1200,6 +1199,9 @@ class Controls:
 
         # is highway check (20250909)
         controlsState.isHighway = bool(self.sm['roadLimitSpeed'].isHighway)
+
+        #  accel force zero (20250914)
+        controlsState.forceAccelZero = bool(self.sm['dynamicFollowData'].forceAccelZero)
 
         controlsState.totalCameraOffset = totalCameraOffset
 

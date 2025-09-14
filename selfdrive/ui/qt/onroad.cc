@@ -832,7 +832,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     // 2. Engine brake
     x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 1);
 
-    bool engineBrake_bool = controls_state.getEngineBrake();
+    bool forceAccelZero = controls_state.getForceAccelZero();
     int commaPedalPercent = (int)controls_state.getCommaPedalPercent();
     float accel = car_control.getActuators().getAccel();
 
@@ -845,7 +845,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
     // 원 색상도 EB 상태에 따라 변경
     p.setPen(Qt::NoPen);
-    if (engineBrake_bool && (commaPedalPercent == 0.0 || commaPedalPercent == 0)) {
+    if (forceAccelZero) {
       p.setBrush(QColor(254, 32, 32, 180));      // 빨강
     } else {
       p.setBrush(blackColor(200));              // 기본 검정 투명
