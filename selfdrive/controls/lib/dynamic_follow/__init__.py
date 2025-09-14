@@ -516,12 +516,12 @@ class DynamicFollow:
         # 도로 타입별 ForceZero 테이블
         # ============================
         # 일반도로
-        ForceZero_dist_normal = [12.0, 15.0, 20.0, 25.0]
-        ForceZero_gain_normal = [0.9, 1.0, 1.2, 1.5]
+        ForceZero_dist_normal = [14.0, 18.0, 22.0, 26.0]
+        ForceZero_gain_normal = [0.9, 1.1, 1.35, 1.6]
 
         # 고속도로
-        ForceZero_dist_highway = [25.0, 30.0, 35.0, 40.0]
-        ForceZero_gain_highway = [1.2, 1.4, 1.6, 1.8]
+        ForceZero_dist_highway = [18.0, 25.0, 32.0, 40.0]  # 일반도로보다 일찍 개입
+        ForceZero_gain_highway = [1.5, 1.8, 2.0, 2.2]  # 강도 크게
 
         # ============================
         # 보간 적용
