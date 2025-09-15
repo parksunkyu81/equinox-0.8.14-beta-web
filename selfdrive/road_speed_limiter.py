@@ -270,8 +270,7 @@ def main():
         dat.init('roadLimitSpeed')
         dat.roadLimitSpeed.active = server.active
         dat.roadLimitSpeed.roadLimitSpeed = server.get_limit_val("road_limit_speed", 0)
-        #dat.roadLimitSpeed.isHighway = server.get_limit_val("is_highway", False)
-        dat.roadLimitSpeed.isHighway = True
+        dat.roadLimitSpeed.isHighway = server.get_limit_val("is_highway", False)
         dat.roadLimitSpeed.camType = server.get_limit_val("cam_type", 0)
         dat.roadLimitSpeed.camLimitSpeedLeftDist = server.get_limit_val("cam_limit_speed_left_dist", 0)
         dat.roadLimitSpeed.camLimitSpeed = server.get_limit_val("cam_limit_speed", 0)
