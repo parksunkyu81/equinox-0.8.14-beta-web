@@ -11,7 +11,9 @@ import cereal.messaging as messaging
 import datetime
 
 # ------------------ 전역 변수 ------------------
-sm = messaging.SubMaster(['roadLimitSpeed'])
+sm = messaging.SubMaster(['controlsState'])
+_latest_is_highway = False  # 항상 boolean
+
 latest_traffic = {"features": []}
 last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
 
@@ -60,12 +62,31 @@ def get_current_gps():
 
 # ------------------ SubMaster 업데이트 ------------------
 def sm_updater():
+    global _latest_is_highway
     while True:
         try:
-            sm.update(1000)
+            sm.update(0)  # 논블록킹
+            if sm.alive.get('controlsState'):
+                try:
+                    _latest_is_highway = bool(sm['controlsState'].isHighway)
+                except Exception:
+                    _latest_is_highway = False
         except Exception as e:
-            print("[SM Updater Error]", e)
-        time.sleep(0.1)
+            print("[SM Error]", e)
+        time.sleep(0.05)  # 20Hz 정도
+
+def get_is_highway():
+    # 1순위: SubMaster 최신 값
+    if sm.alive.get('controlsState') and sm.updated.get('controlsState'):
+        return _latest_is_highway
+
+    # 2순위: TMap 기반 추정
+    if latest_traffic.get("features"):
+        road_type = latest_traffic["features"][0].get("roadType")
+        return road_type in ["001", "002"]
+
+    # 최종 fallback
+    return False
 
 # ------------------ GPS Listener ------------------
 def gps_listener():
@@ -160,15 +181,14 @@ def traffic_updater():
                 max_congestion = max(congestion_counts.items(), key=lambda x:x[1])[0]
                 most_common_road_type = max(road_type_counts.items(), key=lambda x:x[1])[0]
                 latest_traffic = {
-                    "features": [{
+                    "features": [ {
                         "speed": avg_speed,
                         "congestion": max_congestion,
                         "roadType": most_common_road_type,
-                        "updateTime": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),  # 시스템 현재 시간
-                        "distance": round(min_dist)  # 계산된 최소 거리
-                    }]
+                        "updateTime": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "distance": round(min_dist)
+                    } ]
                 }
-
                 print("latest_traffic ========== : ", latest_traffic)
             else:
                 latest_traffic = {"features":[]}
@@ -176,19 +196,6 @@ def traffic_updater():
             print("[Traffic update error]", e)
 
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
-
-# ------------------ isHighway 판단 ------------------
-def get_is_highway():
-    try:
-        is_highway_flag = bool(sm['roadLimitSpeed'].isHighway)
-    except Exception:
-        is_highway_flag = None
-
-    if is_highway_flag is None and latest_traffic.get("features"):
-        road_type = latest_traffic["features"][0].get("roadType")
-        is_highway_flag = road_type in ["001","002"]
-
-    return is_highway_flag
 
 # ------------------ Flask Endpoints ------------------
 def get_congestion_text(congestion):
