@@ -295,28 +295,28 @@ function startRoadAutoUpdate(intervalMs = 120000) {
 // ================================================================================================ //
 
 // updateProfileDetails 수정
-async function updateProfileDetails(profileName, state, gpsData = null) {
+async function updateProfileDetails(profileName, state, gpsData = null, gpsErrorMsg = null) {
     const detailsDiv = document.getElementById("profile_details");
 
-    // GPS span
     const gpsSpan = document.getElementById("profile_gps") || (() => {
         const span = document.createElement("span");
         span.id = "profile_gps";
         return span;
     })();
 
-    gpsSpan.textContent = (!gpsData || gpsData.lat === null || gpsData.lon === null || gpsData.speed === null)
-        ? "NO DATA"
-        : `lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}, roadType=${gpsData.isHighway ? "고속도로" : "일반도로"}`;
+    if (!gpsData || gpsData.lat === null || gpsData.lon === null || gpsData.speed === null) {
+        gpsSpan.textContent = gpsErrorMsg || "NO DATA";
+    } else {
+        const roadTypeStr = gpsData.isHighway ? "고속도로" : "시내";  // 🔹 isHighway 기반
+        gpsSpan.textContent = `lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}, roadType=${roadTypeStr}`;
+    }
 
-    // 도로 상태 span
     const roadSpan = document.getElementById("road_status") || (() => {
         const span = document.createElement("span");
         span.id = "road_status";
         return span;
     })();
 
-    // 프로파일 정보 HTML
     detailsDiv.innerHTML = `
         <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
         <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance">${state.distanceProfile}</span><br>
@@ -325,24 +325,19 @@ async function updateProfileDetails(profileName, state, gpsData = null) {
         <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod">${state.globalDfMod}</span><br>
         <strong style="color:orange;">GPS:</strong>
     `;
-
     detailsDiv.appendChild(gpsSpan);
 
-    // 티맵 프로파일일 때만 도로 상태 span 추가
     if (profileName === "tmap") {
         detailsDiv.innerHTML += "<br><strong style='color:orange;'>도로 상태:</strong> ";
         detailsDiv.appendChild(roadSpan);
     }
 
-    // currentRoadType 계산
-    let currentRoadType = null;
-    if (gpsData) {
-        currentRoadType = gpsData.raw?.roadType || (gpsData.isHighway ? "고속도로" : "일반도로");
-    }
+    // 🔹 currentRoadType 계산
+    let currentRoadType = gpsData ? (gpsData.isHighway ? "고속도로" : "시내") : null;
 
-    // 버튼 표시/숨김 업데이트
     updateProfileButtonsVisibility(currentRoadType);
 }
+
 
 
 // roadSpan 선택
@@ -622,26 +617,18 @@ function updateProfileButtonsVisibility(roadType) {
 
     buttons.forEach(btn => {
         const text = btn.textContent.trim();
-        if (roadType === "일반도로") {
-            // 일반도로이면 고속도로 버튼 숨기기
-            if (text.includes("고속도로")) {
-                btn.style.display = "none";
-            } else {
-                btn.style.display = "block";
-            }
+        if (roadType === "시내") {
+            if (text.includes("고속도로")) btn.style.display = "none";
+            else btn.style.display = "block";
         } else if (roadType === "고속도로") {
-            // 고속도로이면 시내 버튼 숨기기
-            if (text.includes("시내")) {
-                btn.style.display = "none";
-            } else {
-                btn.style.display = "block";
-            }
+            if (text.includes("시내")) btn.style.display = "none";
+            else btn.style.display = "block";
         } else {
-            // 기타/알 수 없는 경우 모두 보이기
             btn.style.display = "block";
         }
     });
 }
+
 
 // ======================================================================== //
 
