@@ -171,6 +171,7 @@ let roadInterval = null;
 function applyTmapTrafficProfileOptimized() {
     if (!latestRoadData || !latestGpsData) return;
 
+    console.log("isHighWay ====== : ", latestGpsData.isHighway);
     const congestion = latestRoadData.congestion || "정보없음";
     const roadType = latestGpsData.raw?.roadType || (latestGpsData.isHighway ? "고속도로" : "시내");
     const speed = latestGpsData.speed || 0;
