@@ -171,9 +171,10 @@ let roadInterval = null;
 function applyTmapTrafficProfileOptimized() {
     if (!latestRoadData || !latestGpsData) return;
 
-    console.log("isHighWay ====== : ", latestGpsData.isHighway);
+    // 🔹 isHighway 기준 확실하게 판단
+    const roadType = latestGpsData.isHighway ? "고속도로" : "시내";
+
     const congestion = latestRoadData.congestion || "정보없음";
-    const roadType = latestGpsData.raw?.roadType || (latestGpsData.isHighway ? "고속도로" : "시내");
     const speed = latestGpsData.speed || 0;
 
     // 기본 값
@@ -183,7 +184,6 @@ function applyTmapTrafficProfileOptimized() {
     let globalDfMod = 1.5;
 
     // 혼잡도 기반 최적화
-    //console.info("congestion ========= :", congestion);
     switch(congestion) {
         case "정보없음":
         case "원할":
@@ -213,24 +213,15 @@ function applyTmapTrafficProfileOptimized() {
             break;
     }
 
-    // 도로 유형 기반 보정
-    // 고속도로에서는 안전 거리(distanceProfile)가 최소 MEDIUM 이상이 되도록 보장
+    // 도로 유형 보정
     if (roadType === "고속도로" && ["SHORT","MEDIUM"].includes(distanceProfile)) distanceProfile = "MEDIUM";
-    // 시내 교통 환경에서는 너무 긴 거리 설정이 효율적이지 않거나 반응이 느릴 수 있어 보정
     if (roadType === "시내" && ["LONG","AUTO"].includes(distanceProfile)) distanceProfile = "MEDIUM";
 
-
-    // 속도 기반 최적화 (브레이크 최소화)
+    // 속도 기반 최적화
     if (speed !== null) {
-        if (speed < 30) {           // 저속
-            accelProfile = "TRAFFIC";
-            minTR += 0.1;
-        } else if (speed < 50 && congestion === "서행") {
-            accelProfile = "TRAFFIC";
-            minTR += 0.05;
-        }
+        if (speed < 30) { accelProfile = "TRAFFIC"; minTR += 0.1; }
+        else if (speed < 50 && congestion === "서행") { accelProfile = "TRAFFIC"; minTR += 0.05; }
     }
-
 
     // UI 업데이트
     createButtons("dist_buttons", DIST_OPTIONS, distanceProfile);
@@ -238,19 +229,12 @@ function applyTmapTrafficProfileOptimized() {
     createSelect("minTR_select", MIN_TR_OPTIONS, minTR.toFixed(1));
     createSelect("globalDF_select", GLOBAL_DF_OPTIONS, globalDfMod.toFixed(1));
 
-    // 상태 저장
-    const state = {
-        distanceProfile,
-        accelProfile,
-        minTR: minTR.toFixed(1),
-        globalDfMod: globalDfMod.toFixed(1)
-    };
-
-    console.info("Tmap state ========= :", state);
-
-    updateProfileDetails("tmap", state, latestGpsData);
+    // 상태 저장 및 상세 UI
+    const state = { distanceProfile, accelProfile, minTR: minTR.toFixed(1), globalDfMod: globalDfMod.toFixed(1) };
+    updateProfileDetails("tmap", state, latestGpsData); // 🔹 gpsData를 항상 전달
     saveCurrentState("tmap");
 }
+
 
 // 도로 상태 자동 갱신 (DEF : 2분)
 function startRoadAutoUpdate(intervalMs = 120000) {
