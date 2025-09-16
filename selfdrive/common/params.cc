@@ -222,6 +222,9 @@ std::unordered_map<std::string, uint32_t> keys = {
     {"AccelControl", PERSISTENT},
     {"TrafficSpeed", PERSISTENT},
     {"Congestion", PERSISTENT},
+    { "AgilityBump",         PERSISTENT },   // 0.00 ~ 0.10 (가속 민첩성 부드러운 가중치)
+    { "GlideAggressiveness", PERSISTENT },   // 0 ~ 1 (코스팅 성향 강도)
+    { "JerkLimit",           PERSISTENT },   // m/s^3 가감속 변화 제한
 
     // Temp
     {"CruiseGap1", PERSISTENT},
