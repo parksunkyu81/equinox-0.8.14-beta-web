@@ -283,6 +283,10 @@ function detectCustomAndSave(){
 function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
   const detailsDiv = document.getElementById("profile_details");
   const gpsSpan = document.getElementById("profile_gps") || (()=>{const s=document.createElement("span");s.id="profile_gps";return s;})();
+
+  // [ADD] 현재 accelBoost(%)
+  const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
+
   if (!gpsData || gpsData.lat==null || gpsData.lon==null || gpsData.speed==null){
     gpsSpan.textContent = gpsErrorMsg || "NO DATA";
   } else {
@@ -293,6 +297,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
     <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance">${state.distanceProfile}</span><br>
     <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel">${state.accelProfile}</span><br>
+    <span id="profile_accelboost" class="small" style="display:inline-block;margin:2px 0 6px 0;color:#9ecfff;">Accel Boost: +${accelBoostVal}%</span><br>
     <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR">${state.minTR}</span><br>
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod">${state.globalDfMod}</span><br>
     <strong style="color:orange;">GPS:</strong> `;
@@ -340,7 +345,7 @@ async function loadDriverStyle(){
 // ===== GPS/도로 자동 갱신 =====
 let latestGpsData = null, gpsInterval=null, roadInterval=null, latestRoadData=null;
 
-// --- [ADD] 티맵 도로상태 영역 생성 & 렌더러 ---
+// --- 티맵 도로상태 영역 생성 & 렌더러 ---
 function ensureRoadSpan() {
   const detailsDiv = document.getElementById("profile_details");
   let roadSpan = document.getElementById("road_status");
@@ -370,7 +375,7 @@ function renderRoadStatus() {
   const roadType = (latestRoadData.roadType ?? "-");
   const distance = (latestRoadData.distance ?? "-");
 
-  // [변경] 서버가 준 updateTime을 우선 사용, 없으면 수신시각 사용
+  // 서버가 준 updateTime 우선, 없으면 수신시각 사용
   const updateTime = latestRoadData.updateTime;
   const stamp = updateTime ? updateTime : new Date().toLocaleString();
   const label = updateTime ? "업데이트" : "수신";
@@ -380,7 +385,6 @@ function renderRoadStatus() {
     `[도로유형] ${roadType}, [구간거리] ${distance} m, ` +
     `[${label}] ${stamp}`;
 }
-
 
 function startGPSAutoUpdate(intervalMs=1000){
   if (gpsInterval) clearInterval(gpsInterval);
@@ -452,7 +456,15 @@ async function loadAccelBoost(){
   }catch(e){
     document.getElementById("accelBoost_select").value = "0";
   }
+
+  // [ADD] 초기 로드 시에도 현재 프로파일 박스에 즉시 반영
+  const selectedBtn = document.querySelector("#profile_buttons .selected");
+  const currentKey = (selectedBtn && selectedBtn.textContent)
+    ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
+    : "custom";
+  updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
 }
+
 function bindAccelBoost(){
   const sel = document.getElementById("accelBoost_select");
   sel.addEventListener("change", async ()=>{
@@ -461,6 +473,13 @@ function bindAccelBoost(){
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({ accelBoost: val })
     }).catch(()=>{});
+
+    // [ADD] 프로파일 전환 없이 현재 박스 즉시 갱신
+    const selectedBtn = document.querySelector("#profile_buttons .selected");
+    const currentKey = (selectedBtn && selectedBtn.textContent)
+      ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
+      : "custom";
+    updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
   });
 }
 
@@ -504,7 +523,7 @@ async function applyDecision(){
     createButtons("accel_buttons", ACCEL_OPTIONS, j.accelProfile);
     createSelect("minTR_select",   MIN_TR_OPTIONS,    j.minTR);
     createSelect("globalDF_select",GLOBAL_DF_OPTIONS, j.globalDfMod);
-    updateProfileDetails(currentKey, getCurrentState());
+    updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
   }catch(e){
     alert("권고값 적용 실패");
   }
