@@ -297,7 +297,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
     <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance">${state.distanceProfile}</span><br>
     <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel">${state.accelProfile}</span><br>
-    <span id="profile_accelboost" class="small" style="display:inline-block;margin:2px 0 6px 0;color:#9ecfff;">Accel Boost: +${accelBoostVal}%</span><br>
+    <span id="profile_accelboost" style="color:orange;">Accel Boost: +${accelBoostVal}%</span><br>
     <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR">${state.minTR}</span><br>
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod">${state.globalDfMod}</span><br>
     <strong style="color:orange;">GPS:</strong> `;
