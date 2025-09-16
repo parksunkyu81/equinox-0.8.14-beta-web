@@ -123,7 +123,7 @@ p { color: #ccc; }
 </div>
 
 <script>
-// 옵션 정의
+// ===== 옵션/프로파일 정의 =====
 const DIST_OPTIONS = ["LONG","MEDIUM","SHORT","AUTO"];
 const ACCEL_OPTIONS = ["ECO","NORMAL","SPORT","TRAFFIC","AUTO"];
 const MIN_TR_OPTIONS = ["0.6","0.7","0.8","0.9","1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0"];
@@ -145,6 +145,14 @@ const PROFILE_NAMES = {
   auto_highway:"자동 고속도로", custom:"커스텀", tmap:"티맵 교통"
 };
 
+// 시내/고속도로 키 묶음
+const CITY_KEYS = ["city_heavy","city_free","auto_city"];
+const HIGHWAY_KEYS = ["highway_heavy","highway_free","auto_highway"];
+
+// 현재 도로 카테고리 추적 (null | "city" | "highway")
+let lastRoadCategory = null;
+
+// ===== 상태/도움 함수 =====
 function getCurrentState(){
   return {
     distanceProfile: document.querySelector("#dist_buttons .selected")?.textContent || DIST_OPTIONS[0],
@@ -153,25 +161,58 @@ function getCurrentState(){
     globalDfMod:     String(document.getElementById("globalDF_select").value)
   };
 }
-
-// ---------------- UI 생성/반영 ----------------
-function createProfileButtons(selectedProfile){
-  const container = document.getElementById("profile_buttons");
-  container.innerHTML = "";
-  Object.keys(PROFILES).forEach(key=>{
-    const btn = document.createElement("button");
-    btn.textContent = PROFILE_NAMES[key];
-    if (key===selectedProfile) btn.classList.add("selected");
-    btn.onclick = ()=>applyProfile(key);
-    container.appendChild(btn);
-  });
-  const customBtn = document.createElement("button");
-  customBtn.textContent = PROFILE_NAMES["custom"];
-  if (selectedProfile==="custom") customBtn.classList.add("selected");
-  customBtn.onclick = ()=>applyCustomProfile();
-  container.appendChild(customBtn);
+function getRoadCategoryFromGpsData(gps){
+  if (!gps) return null;
+  return gps.isHighway ? "highway" : "city";
+}
+function allowedKeysFor(category){
+  if (category === "city")    return [...CITY_KEYS, "tmap", "custom"];
+  if (category === "highway") return [...HIGHWAY_KEYS, "tmap", "custom"];
+  // GPS 미확정 시: 티맵/커스텀만 우선 노출(원하면 전체로 바꿀 수 있음)
+  return ["tmap","custom"];
+}
+function profileKeyByLabel(label){
+  return Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || null;
 }
 
+// ===== 프로파일 버튼 생성(필터링) =====
+function createProfileButtons(selectedProfileKey, category=null){
+  const container = document.getElementById("profile_buttons");
+  container.innerHTML = "";
+  const keys = allowedKeysFor(category);
+
+  keys.forEach(key=>{
+    const btn = document.createElement("button");
+    btn.textContent = PROFILE_NAMES[key];
+    if (key===selectedProfileKey) btn.classList.add("selected");
+    btn.onclick = ()=>applyProfile(key, category);
+    container.appendChild(btn);
+  });
+  // custom이 이미 keys에 포함되어 있음
+}
+
+function refreshProfileButtonsByRoadType(gps){
+  const category = getRoadCategoryFromGpsData(gps); // null | "city" | "highway"
+
+  // 변화 없으면 무시
+  if (category === lastRoadCategory) return;
+
+  // 현재 선택된 키 파악
+  const selectedBtn = document.querySelector("#profile_buttons .selected");
+  const currentKey = selectedBtn ? profileKeyByLabel(selectedBtn.textContent.trim()) : "custom";
+
+  // 카테고리 허용 검사
+  const allowed = allowedKeysFor(category);
+  let nextKey = currentKey;
+  if (!allowed.includes(currentKey)) {
+    nextKey = category === "highway" ? "auto_highway" : (category === "city" ? "auto_city" : "custom");
+  }
+
+  createProfileButtons(nextKey, category);
+  lastRoadCategory = category;
+}
+
+// ===== UI 생성/반영 =====
 function createButtons(containerId, options, selectedValue){
   const container = document.getElementById(containerId);
   container.innerHTML = "";
@@ -202,9 +243,9 @@ function createSelect(selectId, options, selectedValue){
   select.onchange = detectCustomAndSave;
 }
 
-function applyProfile(name){
+function applyProfile(name, categoryHint=null){
   const p = PROFILES[name]; if (!p) return;
-  createProfileButtons(name);
+  createProfileButtons(name, categoryHint ?? lastRoadCategory);
   createButtons("dist_buttons", DIST_OPTIONS,  p.distanceProfile);
   createButtons("accel_buttons", ACCEL_OPTIONS, p.accelProfile);
   createSelect("minTR_select",   MIN_TR_OPTIONS,    p.minTR);
@@ -215,7 +256,7 @@ function applyProfile(name){
 
 function applyCustomProfile(){
   const state = getCurrentState();
-  createProfileButtons("custom");
+  createProfileButtons("custom", lastRoadCategory);
   updateProfileDetails("custom", state);
   saveCurrentState("custom");
 }
@@ -233,7 +274,7 @@ function detectCustomAndSave(){
     }
   });
   const k = matchedKey || "custom";
-  createProfileButtons(k);
+  createProfileButtons(k, lastRoadCategory);
   updateProfileDetails(k, state);
   saveCurrentState(k);
 }
@@ -257,15 +298,13 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
   detailsDiv.appendChild(gpsSpan);
 }
 
-// ---------------- 상태 저장 ----------------
+// ===== 저장 =====
 function saveCurrentState(profileName){
   const state = getCurrentState();
-  // 화면 상태 JSON 백업
   fetch("/update_json", {
     method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({ currentProfile: profileName, ...state })
   }).catch(()=>{});
-  // 실제 파라미터 저장
   fetch("/update_params", {
     method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({
@@ -278,7 +317,7 @@ function saveCurrentState(profileName){
   }).catch(()=>{});
 }
 
-// ---------------- 운전자 스타일 표시 ----------------
+// ===== 운전자 스타일 표시 =====
 async function loadDriverStyle(){
   try{
     const r = await fetch('/static/df_driver_style.json?ts='+Date.now());
@@ -291,7 +330,7 @@ async function loadDriverStyle(){
   }catch(e){}
 }
 
-// ---------------- GPS/도로 자동 갱신 ----------------
+// ===== GPS/도로 자동 갱신 =====
 let latestGpsData = null, gpsInterval=null, roadInterval=null, latestRoadData=null;
 
 function startGPSAutoUpdate(intervalMs=1000){
@@ -317,6 +356,11 @@ function startGPSAutoUpdate(intervalMs=1000){
     }catch(err){
       gpsErrorMsg = "GPS 오류: " + err.message;
     }
+
+    // 도로 카테고리 기반 버튼 필터링/동기화
+    refreshProfileButtonsByRoadType(latestGpsData);
+
+    // 상세 표시 갱신
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const profileKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
@@ -341,32 +385,28 @@ function startRoadAutoUpdate(intervalMs=120000){
   }, intervalMs);
 }
 
-// ---------------- accelBoost ----------------
+// ===== accelBoost =====
 async function loadAccelBoost(){
   try{
     const r = await fetch("/get_params");
     const d = await r.json();
-    const sel = document.getElementById("accelBoost_select");
-    sel.value = String(d.accelBoost ?? 0);
+    document.getElementById("accelBoost_select").value = String(d.accelBoost ?? 0);
   }catch(e){
     document.getElementById("accelBoost_select").value = "0";
   }
 }
-
 function bindAccelBoost(){
   const sel = document.getElementById("accelBoost_select");
   sel.addEventListener("change", async ()=>{
     const val = parseInt(sel.value||"0",10);
-    // 프로파일 전환 없이 저장만 수행
     await fetch("/update_params", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({ accelBoost: val })
     }).catch(()=>{});
-    // UI는 그대로(커스텀 전환 금지)
   });
 }
 
-// ---------------- 권고 기능 ----------------
+// ===== 권고 기능 =====
 async function fetchDecision(){
   const box = document.getElementById("decision_box");
   box.style.display = "block";
@@ -385,12 +425,10 @@ async function fetchDecision(){
     box.textContent = "권고값을 가져오지 못했습니다.";
   }
 }
-
 async function applyDecision(){
   try{
     const r = await fetch("/traffic_decision");
     const j = await r.json();
-    // 적용 저장(프로파일명은 유지)
     await fetch("/update_params", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({
@@ -400,7 +438,6 @@ async function applyDecision(){
         globalDfMod: j.globalDfMod
       })
     });
-    // UI도 반영하되 "커스텀"으로 강제 전환하지 않고 현재 선택된 프로파일명을 유지
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const currentKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
@@ -415,19 +452,18 @@ async function applyDecision(){
   }
 }
 
-// ---------------- 초기 로드 ----------------
+// ===== 초기 로드 =====
 async function onLoad(){
   loadDriverStyle(); setInterval(loadDriverStyle, 10000);
 
-  // 기본 UI 뷰 구성
-  createProfileButtons("custom");
+  // GPS 미확정 상태에선 티맵/커스텀만 우선 노출
+  createProfileButtons("custom", null);
   createButtons("dist_buttons", DIST_OPTIONS,  "AUTO");
   createButtons("accel_buttons", ACCEL_OPTIONS, "AUTO");
   createSelect("minTR_select",   MIN_TR_OPTIONS,    "1.0");
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, "1.0");
   updateProfileDetails("custom", getCurrentState());
 
-  // 서버 저장값 반영
   try{
     const r = await fetch("/get_params");
     const d = await r.json();
@@ -438,7 +474,8 @@ async function onLoad(){
       globalDfMod:     String(d.globalDfMod || "1.0"),
       currentProfile:  d.currentProfile || "custom"
     };
-    createProfileButtons(state.currentProfile);
+    // 카테고리 모를 땐 버튼만 로드, GPS 들어오면 필터링됨
+    createProfileButtons(state.currentProfile, null);
     createButtons("dist_buttons", DIST_OPTIONS,  state.distanceProfile);
     createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
     createSelect("minTR_select",   MIN_TR_OPTIONS,    state.minTR);
