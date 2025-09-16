@@ -2,12 +2,14 @@ import json
 import threading
 import time
 import socket
-from flask import Flask, jsonify, request, render_template
+from flask import Flask, jsonify, request, render_template, send_from_directory
 from common.params import Params
 import os
 import math
 import requests
 import cereal.messaging as messaging
+# 표준 라이브러리 추가
+import traceback
 from collections import deque
 from datetime import datetime as dt, timedelta, timezone
 
@@ -20,6 +22,9 @@ from datetime import datetime as dt, timedelta, timezone
 - 확장 파라미터: agilityBump/glideAggressiveness/jerkLimit/accelboost/currentProfile 저장 + 바운드 검증.
 - 보안: TMAP_APP_KEY 환경변수 우선.
 """
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+app = Flask(__name__, template_folder=BASE_DIR, static_folder=os.path.join(BASE_DIR, "static"))
 
 # ------------------ 전역 ------------------
 sm = messaging.SubMaster(['controlsState'])
@@ -463,7 +468,14 @@ def gps_status():
     return jsonify({"error":"No GPS data"}),503
 
 @app.route("/")
-def index(): return render_template("index.html")
+def index():
+    # 여전히 Jinja 템플릿 사용
+    try:
+        return render_template("index.html")
+    except Exception:
+        print("[INDEX TEMPLATE ERROR]\n", traceback.format_exc())
+        # 폴백: 정적 파일로 시도
+        return send_from_directory(BASE_DIR, "index.html")
 
 @app.route("/get_params",methods=["GET"])
 def get_params():
