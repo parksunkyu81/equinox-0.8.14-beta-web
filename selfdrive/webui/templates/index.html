@@ -6,41 +6,41 @@
 <title>OpenPilot Control Web</title>
 <style>
 body {
-    font-family: Arial, sans-serif; background: #000; margin: 0; padding: 10px; color: #fff;
-    min-height: 100vh; overflow-x: hidden; overflow-y: auto;
+  font-family: Arial, sans-serif; background: #000; margin: 0; padding: 10px; color: #fff;
+  min-height: 100vh; overflow-x: hidden; overflow-y: auto;
 }
-.section-box { background: #333; border: 2px solid #555; border-radius: 10px; padding: 15px; margin-bottom: 15px; box-shadow: 0 2px 6px rgba(0,0,0,0.6);}
+.section-box { background: #333; border: 2px solid #555; border-radius: 10px; padding: 15px; margin-bottom: 15px; box-shadow: 0 2px 6px rgba(0,0,0,0.6); }
 .section-box:last-of-type { margin-bottom: 0; }
 .section-box h2 { margin-top:0; font-size:18px; margin-bottom:10px; color:#4caf50; }
 button {
-    display:block; width:100%; margin:10px 0; padding:12px; font-size:18px;
-    border-radius:8px; border:1px solid #888; background:#555; color:#fff; cursor:pointer;
-    transition: background 0.2s, transform 0.1s;
+  display:block; width:100%; margin:10px 0; padding:12px; font-size:18px;
+  border-radius:8px; border:1px solid #888; background:#555; color:#fff; cursor:pointer;
+  transition: background 0.2s, transform 0.1s;
 }
-button:hover { background:#666; transform: scale(1.02);}
-button.selected { background:#ffeb3b; color:#000; font-weight:bold; border-color:#aaa;}
-select { width:100%; padding:10px; font-size:18px; border-radius:6px; border:1px solid #888; background:#444; color:#fff; margin-top:8px;}
+button:hover { background:#666; transform: scale(1.02); }
+button.selected { background:#ffeb3b; color:#000; font-weight:bold; border-color:#aaa; }
+select { width:100%; padding:10px; font-size:18px; border-radius:6px; border:1px solid #888; background:#444; color:#fff; margin-top:8px; }
 @media (max-width: 480px) {
-    .section-box { padding: 12px; margin-bottom: 12px; }
-    .section-box h2 { font-size:16px; }
-    button { padding:10px; font-size:14px; }
-    select { padding:8px; font-size:14px; }
+  .section-box { padding: 12px; margin-bottom: 12px; }
+  .section-box h2 { font-size:16px; }
+  button { padding:10px; font-size:14px; }
+  select { padding:8px; font-size:14px; }
 }
 #profile_buttons, #dist_buttons, #accel_buttons { display: flex; flex-wrap: wrap; gap: 7px; }
 #profile_buttons button, #dist_buttons button, #accel_buttons button {
-    flex: 1 1 calc(45% - 5px); box-sizing: border-box; height: 46px; font-size: 16px; margin-bottom: 1px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  flex: 1 1 calc(45% - 5px); box-sizing: border-box; height: 46px; font-size: 16px; margin-bottom: 1px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 input[type="range"] {
-    width: 100%; margin-top: 5px; -webkit-appearance: none; height: 12px; border-radius: 6px; background: #444; outline: none; pointer-events: none;
+  width: 100%; margin-top: 5px; -webkit-appearance: none; height: 12px; border-radius: 6px; background: #444; outline: none; pointer-events: none;
 }
 input[type="range"]::-webkit-slider-thumb {
-    -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #fff; pointer-events: none;
+  -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #fff; pointer-events: none;
 }
 p { color: #ccc; }
 @media (max-width: 700px) {
-    .radio-group { flex-direction: column; }
-    .select-inline { flex-direction: column; align-items: flex-start; }
+  .radio-group { flex-direction: column; }
+  .select-inline { flex-direction: column; align-items: flex-start; }
 }
 .small { font-size: 12px; opacity: 0.75; }
 .inline-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -152,6 +152,9 @@ const HIGHWAY_KEYS = ["highway_heavy","highway_free","auto_highway"];
 // 현재 도로 카테고리 추적 (null | "city" | "highway")
 let lastRoadCategory = null;
 
+// 추천값 캐시
+let lastDecision = null;
+
 // ===== 상태/도움 함수 =====
 function getCurrentState(){
   return {
@@ -180,7 +183,6 @@ function createProfileButtons(selectedProfileKey, category=null){
   const container = document.getElementById("profile_buttons");
   container.innerHTML = "";
   const keys = allowedKeysFor(category);
-
   keys.forEach(key=>{
     const btn = document.createElement("button");
     btn.textContent = PROFILE_NAMES[key];
@@ -203,7 +205,6 @@ function refreshProfileButtonsByRoadType(gps){
   if (!allowed.includes(currentKey)) {
     nextKey = category === "highway" ? "auto_highway" : (category === "city" ? "auto_city" : "custom");
   }
-
   createProfileButtons(nextKey, category);
   lastRoadCategory = category;
 }
@@ -280,11 +281,12 @@ function detectCustomAndSave(){
   saveCurrentState(k);
 }
 
+// ---- 현재 프로파일 박스(Accel Boost 흰색 고정 + 값 반영) ----
 function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
   const detailsDiv = document.getElementById("profile_details");
   const gpsSpan = document.getElementById("profile_gps") || (()=>{const s=document.createElement("span");s.id="profile_gps";return s;})();
 
-  // [ADD] 현재 accelBoost(%)
+  // 현재 accelBoost(%)
   const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
 
   if (!gpsData || gpsData.lat==null || gpsData.lon==null || gpsData.speed==null){
@@ -295,15 +297,14 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
   }
   detailsDiv.innerHTML = `
     <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
-    <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance">${state.distanceProfile}</span><br>
-    <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel">${state.accelProfile}</span><br>
-    <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost">${accelBoostVal}%</span><br>
-    <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR">${state.minTR}</span><br>
+    <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance" style="color:#fff;">${state.distanceProfile}</span><br>
+    <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel" style="color:#fff;">${state.accelProfile}</span><br>
+    <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost" style="color:#fff;">${accelBoostVal}%</span><br>
+    <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span><br>
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
     <strong style="color:orange;">GPS:</strong> `;
   detailsDiv.appendChild(gpsSpan);
 
-  // --- 티맵 프로파일이면 도로 상태 보이기 ---
   if (profileName === "tmap") {
     ensureRoadSpan();
     renderRoadStatus();
@@ -457,7 +458,7 @@ async function loadAccelBoost(){
     document.getElementById("accelBoost_select").value = "0";
   }
 
-  // [ADD] 초기 로드 시에도 현재 프로파일 박스에 즉시 반영
+  // 초기에도 현재 프로파일 박스 즉시 반영
   const selectedBtn = document.querySelector("#profile_buttons .selected");
   const currentKey = (selectedBtn && selectedBtn.textContent)
     ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
@@ -474,7 +475,7 @@ function bindAccelBoost(){
       body: JSON.stringify({ accelBoost: val })
     }).catch(()=>{});
 
-    // [ADD] 프로파일 전환 없이 현재 박스 즉시 갱신
+    // 프로파일 전환 없이 현재 박스 즉시 갱신
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const currentKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
@@ -484,13 +485,14 @@ function bindAccelBoost(){
 }
 
 // ===== 권고 기능 =====
-async function fetchDecision(){
+async function fetchDecision(auto=false){
   const box = document.getElementById("decision_box");
   box.style.display = "block";
   box.textContent = "불러오는 중...";
   try{
     const r = await fetch("/traffic_decision");
     const j = await r.json();
+    lastDecision = j; // 캐시
     box.innerHTML = `
       <div><b>추천 accelProfile</b>: ${j.accelProfile}</div>
       <div><b>추천 distanceProfile</b>: ${j.distanceProfile}</div>
@@ -502,28 +504,43 @@ async function fetchDecision(){
     box.textContent = "권고값을 가져오지 못했습니다.";
   }
 }
+
 async function applyDecision(){
   try{
-    const r = await fetch("/traffic_decision");
-    const j = await r.json();
+    // 캐시 우선 사용
+    const j = lastDecision || await (await fetch("/traffic_decision")).json();
+
+    // 서버 반영
     await fetch("/update_params", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({
         AccelControl: j.accelProfile,
         DynamicTRGap: j.distanceProfile,
-        minTR: j.minTR,
-        globalDfMod: j.globalDfMod
+        minTR: String(j.minTR),
+        globalDfMod: String(j.globalDfMod)
       })
     });
+
+    // 현재 선택된 프로파일명 유지한 채 UI 반영 (노란색 selected)
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const currentKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
       : "custom";
-    createButtons("dist_buttons", DIST_OPTIONS,  j.distanceProfile);
-    createButtons("accel_buttons", ACCEL_OPTIONS, j.accelProfile);
-    createSelect("minTR_select",   MIN_TR_OPTIONS,    j.minTR);
-    createSelect("globalDF_select",GLOBAL_DF_OPTIONS, j.globalDfMod);
+
+    // 버튼/셀렉트에 추천값 적용 => 선택(노란색) 표시
+    createButtons("dist_buttons", DIST_OPTIONS,  String(j.distanceProfile));
+    createButtons("accel_buttons", ACCEL_OPTIONS, String(j.accelProfile));
+    createSelect("minTR_select",   MIN_TR_OPTIONS,    String(j.minTR));
+    createSelect("globalDF_select",GLOBAL_DF_OPTIONS, String(j.globalDfMod));
+
+    // 현재 프로파일 정보 텍스트도 즉시 반영
     updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
+
+    // 추천 박스에 "적용됨" 표시(선택)
+    const box = document.getElementById("decision_box");
+    if (box && box.style.display !== "none") {
+      box.innerHTML += `<div class="small" style="margin-top:6px; color:#ffeb3b;">✓ 추천값이 현재 설정에 적용되었습니다.</div>`;
+    }
   }catch(e){
     alert("권고값 적용 실패");
   }
@@ -563,8 +580,11 @@ async function onLoad(){
   await loadAccelBoost();
   bindAccelBoost();
 
-  document.getElementById("btn_fetch_decision").onclick = fetchDecision;
+  document.getElementById("btn_fetch_decision").onclick = ()=>fetchDecision(false);
   document.getElementById("btn_apply_decision").onclick = applyDecision;
+
+  // 🔹 페이지 로드시 추천값을 자동으로 불러와 표시
+  fetchDecision(true);
 
   startGPSAutoUpdate();
   startRoadAutoUpdate();
