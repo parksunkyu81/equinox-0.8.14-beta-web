@@ -12,6 +12,7 @@ import cereal.messaging as messaging
 import traceback
 from collections import deque
 from datetime import datetime as dt, timedelta, timezone
+from pathlib import Path
 
 """
 통합 핵심
@@ -23,8 +24,12 @@ from datetime import datetime as dt, timedelta, timezone
 - 보안: TMAP_APP_KEY 환경변수 우선.
 """
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-app = Flask(__name__, template_folder=BASE_DIR, static_folder=os.path.join(BASE_DIR, "static"))
+BASE_DIR = Path(__file__).resolve().parent
+app = Flask(
+    __name__,
+    template_folder=str(BASE_DIR / "templates"),
+    static_folder=str(BASE_DIR / "static")
+)
 
 # ------------------ 전역 ------------------
 sm = messaging.SubMaster(['controlsState'])
@@ -469,13 +474,11 @@ def gps_status():
 
 @app.route("/")
 def index():
-    # 여전히 Jinja 템플릿 사용
+    # 템플릿이 없을 때를 대비한 안전장치(배포 중 임시 확인용)
     try:
         return render_template("index.html")
-    except Exception:
-        print("[INDEX TEMPLATE ERROR]\n", traceback.format_exc())
-        # 폴백: 정적 파일로 시도
-        return send_from_directory(BASE_DIR, "index.html")
+    except Exception as e:
+        return f"Template load error: {e}<br>searchpath: {app.jinja_loader.searchpath}", 500
 
 @app.route("/get_params",methods=["GET"])
 def get_params():
