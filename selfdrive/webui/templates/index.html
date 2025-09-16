@@ -168,7 +168,7 @@ function getRoadCategoryFromGpsData(gps){
 function allowedKeysFor(category){
   if (category === "city")    return [...CITY_KEYS, "tmap", "custom"];
   if (category === "highway") return [...HIGHWAY_KEYS, "tmap", "custom"];
-  // GPS 미확정 시: 티맵/커스텀만 우선 노출(원하면 전체로 바꿀 수 있음)
+  // GPS 미확정 시: 티맵/커스텀만 우선 노출
   return ["tmap","custom"];
 }
 function profileKeyByLabel(label){
@@ -188,20 +188,16 @@ function createProfileButtons(selectedProfileKey, category=null){
     btn.onclick = ()=>applyProfile(key, category);
     container.appendChild(btn);
   });
-  // custom이 이미 keys에 포함되어 있음
+  // custom 포함
 }
 
 function refreshProfileButtonsByRoadType(gps){
   const category = getRoadCategoryFromGpsData(gps); // null | "city" | "highway"
-
-  // 변화 없으면 무시
   if (category === lastRoadCategory) return;
 
-  // 현재 선택된 키 파악
   const selectedBtn = document.querySelector("#profile_buttons .selected");
   const currentKey = selectedBtn ? profileKeyByLabel(selectedBtn.textContent.trim()) : "custom";
 
-  // 카테고리 허용 검사
   const allowed = allowedKeysFor(category);
   let nextKey = currentKey;
   if (!allowed.includes(currentKey)) {
@@ -251,6 +247,11 @@ function applyProfile(name, categoryHint=null){
   createSelect("minTR_select",   MIN_TR_OPTIONS,    p.minTR);
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, p.globalDfMod);
   updateProfileDetails(name, getCurrentState());
+  // --- tmap으로 전환 시 즉시 도로 상태 표시 ---
+  if (name === "tmap") {
+    ensureRoadSpan();
+    renderRoadStatus();
+  }
   saveCurrentState(name);
 }
 
@@ -296,6 +297,12 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod">${state.globalDfMod}</span><br>
     <strong style="color:orange;">GPS:</strong> `;
   detailsDiv.appendChild(gpsSpan);
+
+  // --- 티맵 프로파일이면 도로 상태 보이기 ---
+  if (profileName === "tmap") {
+    ensureRoadSpan();
+    renderRoadStatus();
+  }
 }
 
 // ===== 저장 =====
@@ -332,6 +339,41 @@ async function loadDriverStyle(){
 
 // ===== GPS/도로 자동 갱신 =====
 let latestGpsData = null, gpsInterval=null, roadInterval=null, latestRoadData=null;
+
+// --- [ADD] 티맵 도로상태 영역 생성 & 렌더러 ---
+function ensureRoadSpan() {
+  const detailsDiv = document.getElementById("profile_details");
+  let roadSpan = document.getElementById("road_status");
+  if (!roadSpan) {
+    const br = document.createElement("br");
+    const label = document.createElement("strong");
+    label.style.color = "orange";
+    label.textContent = "도로 상태: ";
+    roadSpan = document.createElement("span");
+    roadSpan.id = "road_status";
+    detailsDiv.appendChild(br);
+    detailsDiv.appendChild(label);
+    detailsDiv.appendChild(roadSpan);
+  }
+  return roadSpan;
+}
+function renderRoadStatus() {
+  const roadSpan = document.getElementById("road_status") || ensureRoadSpan();
+
+  if (!latestRoadData) {
+    roadSpan.textContent = "데이터 없음";
+    return;
+  }
+  const speed = (latestRoadData.speed ?? "-");
+  const congestion = (latestRoadData.congestion ?? "-");
+  const roadType = (latestRoadData.roadType ?? "-");
+  const distance = (latestRoadData.distance ?? "-");
+  const updateTime = latestRoadData.updateTime || new Date().toLocaleString();
+
+  roadSpan.textContent =
+    `[속도] ${speed} km/h, [혼잡도] ${congestion}, ` +
+    `[도로유형] ${roadType}, [구간거리] ${distance} m, [업데이트] ${updateTime}`;
+}
 
 function startGPSAutoUpdate(intervalMs=1000){
   if (gpsInterval) clearInterval(gpsInterval);
@@ -382,6 +424,15 @@ function startRoadAutoUpdate(intervalMs=120000){
       const data = await res.json();
       latestRoadData = (data.features && data.features.length>0) ? data.features[0] : null;
     }catch(e){ latestRoadData = null; }
+
+    // --- 현재 프로파일이 tmap이면 즉시 화면 갱신 ---
+    const selectedBtn = document.querySelector("#profile_buttons .selected");
+    const currentKey = (selectedBtn && selectedBtn.textContent)
+      ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
+      : "custom";
+    if (currentKey === "tmap") {
+      renderRoadStatus();
+    }
   }, intervalMs);
 }
 
