@@ -9,6 +9,9 @@ import math
 import requests
 import cereal.messaging as messaging
 import datetime
+from datetime import datetime, timezone, timedelta
+
+KST = timezone(timedelta(hours=9))
 
 # ------------------ 전역 변수 ------------------
 sm = messaging.SubMaster(['controlsState'])
@@ -175,70 +178,74 @@ def traffic_updater():
 
         try:
             data = fetch_traffic(lat, lon)
-            features = data.get("features", []) or []
+            features = data.get("features", [])
             if not features:
                 latest_traffic = {"features": []}
                 time.sleep(TRAFFIC_UPDATE_INTERVAL)
                 continue
 
-            weighted_speed_sum = 0.0
-            congestion_counts = {0:0.0,1:0.0,2:0.0,3:0.0,4:0.0}
+            weighted_speed_sum = 0
+            congestion_counts = {0:0,1:0,2:0,3:0,4:0}
             road_type_counts = {}
-            total_weight = 0.0
-            nearest_dist = float('inf')
+            total_weight = 0
+
+            # [추가] 전체 중 최단거리 추적
+            global_min_dist = float('inf')
 
             for f in features:
-                props = f.get("properties", {}) or {}
-                geom = f.get("geometry", {}) or {}
-                coords_list = segments_from_coords(geom.get("coordinates",[]))
+                props = f.get("properties", {})
+                geom = f.get("geometry", {})
+                coords_list = segments_from_coords(geom.get("coordinates", []))
 
                 min_dist = float('inf')
                 for seg in coords_list:
                     for point in seg:
-                        try:
-                            plat, plon = float(point[1]), float(point[0])
-                        except Exception:
-                            continue
+                        plat, plon = point[1], point[0]
                         dist = haversine(lat, lon, plat, plon)
                         if dist < min_dist:
                             min_dist = dist
 
-                if min_dist < nearest_dist:
-                    nearest_dist = min_dist
-
                 if min_dist <= 1000:
-                    weight = 1.0 / (min_dist + 1.0)
+                    # [추가] 전체 최소거리 반영
+                    if min_dist < global_min_dist:
+                        global_min_dist = min_dist
+
+                    weight = 1/(min_dist+1)
                     total_weight += weight
                     speed = props.get("speed")
-                    if isinstance(speed, (int, float)):
-                        weighted_speed_sum += float(speed) * weight
+                    if speed is not None:
+                        weighted_speed_sum += speed * weight
                     congestion = props.get("congestion")
                     if congestion in congestion_counts:
                         congestion_counts[congestion] += weight
                     road_type = props.get("roadType")
                     if road_type:
-                        road_type_counts[road_type] = road_type_counts.get(road_type, 0.0) + weight
+                        road_type_counts[road_type] = road_type_counts.get(road_type, 0) + weight
 
             if total_weight > 0:
-                avg_speed = round(weighted_speed_sum/total_weight,2)
-                max_congestion = max(congestion_counts.items(), key=lambda x:x[1])[0]
-                most_common_road_type = max(road_type_counts.items(), key=lambda x:x[1])[0] if road_type_counts else None
+                avg_speed = round(weighted_speed_sum / total_weight, 2)
+                max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
+                most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
+
                 latest_traffic = {
-                    "features": [ {
+                    "features": [{
                         "speed": avg_speed,
                         "congestion": max_congestion,
                         "roadType": most_common_road_type,
-                        "updateTime": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "distance": None if nearest_dist == float('inf') else round(nearest_dist)
-                    } ]
+                        # [변경] KST 기준 업데이트 시각 저장
+                        "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                        # [변경] 전체 최소거리 사용
+                        "distance": None if global_min_dist == float('inf') else round(global_min_dist)
+                    }]
                 }
                 print("latest_traffic ========== : ", latest_traffic)
             else:
-                latest_traffic = {"features":[]}
+                latest_traffic = {"features": []}
         except Exception as e:
             print("[Traffic update error]", e)
 
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
+
 
 # ------------------ 교통 기반 권고 ------------------
 def decide_params_from_traffic(tr):
@@ -291,18 +298,21 @@ def get_road_type_text(rt):
 
 @app.route("/current_road_status")
 def current_road_status():
-    if not latest_traffic: return jsonify({"error":"No traffic data"}),503
-    transformed=[]
-    for f in latest_traffic.get("features",[]):
+    if not latest_traffic:
+        return jsonify({"error":"No traffic data"}), 503
+
+    transformed = []
+    for f in latest_traffic.get("features", []):
         transformed.append({
             "speed": f.get("speed"),
             "congestion": get_congestion_text(f.get("congestion")),
             "roadType": get_road_type_text(f.get("roadType")),
             "trafficIndex": f.get("trafficIndex"),
             "distance": f.get("distance"),
-            "updateTime": f.get("updateTime"),
+            # [추가] 프론트로 그대로 전달
+            "updateTime": f.get("updateTime")
         })
-    return jsonify({"features":transformed}) if transformed else (jsonify({"error":"No traffic data"}),503)
+    return jsonify({"features": transformed})
 
 @app.route("/traffic_decision")
 def traffic_decision():

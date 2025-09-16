@@ -357,6 +357,7 @@ function ensureRoadSpan() {
   }
   return roadSpan;
 }
+
 function renderRoadStatus() {
   const roadSpan = document.getElementById("road_status") || ensureRoadSpan();
 
@@ -368,12 +369,18 @@ function renderRoadStatus() {
   const congestion = (latestRoadData.congestion ?? "-");
   const roadType = (latestRoadData.roadType ?? "-");
   const distance = (latestRoadData.distance ?? "-");
-  const updateTime = latestRoadData.updateTime || new Date().toLocaleString();
+
+  // [변경] 서버가 준 updateTime을 우선 사용, 없으면 수신시각 사용
+  const updateTime = latestRoadData.updateTime;
+  const stamp = updateTime ? updateTime : new Date().toLocaleString();
+  const label = updateTime ? "업데이트" : "수신";
 
   roadSpan.textContent =
     `[속도] ${speed} km/h, [혼잡도] ${congestion}, ` +
-    `[도로유형] ${roadType}, [구간거리] ${distance} m, [업데이트] ${updateTime}`;
+    `[도로유형] ${roadType}, [구간거리] ${distance} m, ` +
+    `[${label}] ${stamp}`;
 }
+
 
 function startGPSAutoUpdate(intervalMs=1000){
   if (gpsInterval) clearInterval(gpsInterval);
