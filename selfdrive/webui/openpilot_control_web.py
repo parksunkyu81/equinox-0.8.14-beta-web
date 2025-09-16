@@ -27,7 +27,39 @@ save_lock = threading.Lock()
 app = Flask(__name__)
 params = Params()
 
-# ------------------ 유틸리티 ------------------
+# ------------------ 기본값 & 유틸 ------------------
+DEFAULTS = {
+    "AccelControl":  "AUTO",
+    "DynamicTRGap":  "AUTO",
+    "minTR":         "1.0",
+    "globalDfMod":   "1.0",
+    "accelBoost":    0,       # 0 / 5 / 10 / 15
+    "AgilityBump":         "0.00",  # 0.00 ~ 0.10
+    "GlideAggressiveness": "0.50",  # 0.00 ~ 1.00
+    "JerkLimit":           "2.50",  # m/s^3, >= 0
+}
+
+def _clamp_float(val, lo, hi, digits=2):
+    try:
+        v = float(val)
+    except Exception:
+        v = float(lo)
+    v = max(lo, min(hi, v))
+    fmt = "{:." + str(digits) + "f}"
+    return fmt.format(v)
+
+def _nonneg_float(val, default="0.00", digits=2, hi=None):
+    try:
+        v = float(val)
+    except Exception:
+        v = float(default)
+    if v < 0:
+        v = 0.0
+    if hi is not None:
+        v = min(v, float(hi))
+    fmt = "{:." + str(digits) + "f}"
+    return fmt.format(v)
+
 def haversine(lat1, lon1, lat2, lon2):
     R = 6371000
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
@@ -60,7 +92,7 @@ def get_current_gps():
     lat, lon = last_gps_status.get("lat"), last_gps_status.get("lon")
     return (lat, lon) if lat is not None and lon is not None else (None, None)
 
-# ------------------ SubMaster 업데이트 ------------------
+# ------------------ SubMaster ------------------
 def sm_updater():
     global _latest_is_highway
     while True:
@@ -79,12 +111,10 @@ def get_is_highway():
     # 1순위: SubMaster 최신 값
     if sm.alive.get('controlsState') and sm.updated.get('controlsState'):
         return _latest_is_highway
-
     # 2순위: TMap 기반 추정
     if latest_traffic.get("features"):
         road_type = latest_traffic["features"][0].get("roadType")
         return road_type in ["001", "002"]
-
     # 최종 fallback
     return False
 
@@ -109,8 +139,8 @@ def gps_listener():
                     speed_knots = float(parts[7]) if parts[7] else 0.0
                     speed_kmh = round(speed_knots * 1.852, 2)
                     last_gps_status = {
-                        "lat": round(lat,6) if lat else None,
-                        "lon": round(lon,6) if lon else None,
+                        "lat": round(lat,6) if lat is not None else None,
+                        "lon": round(lon,6) if lon is not None else None,
                         "speed": speed_kmh
                     }
                     last_received_time = time.time()
@@ -127,7 +157,9 @@ def gps_listener():
 
 # ------------------ TMap Traffic ------------------
 def fetch_traffic(lat, lon):
-    url = f"https://apis.openapi.sk.com/tmap/traffic?version=1&centerLat={lat}&centerLon={lon}&trafficType=AUTO&radius=4&zoomLevel={ZOOM_LEVEL}"
+    url = (f"https://apis.openapi.sk.com/tmap/traffic"
+           f"?version=1&centerLat={lat}&centerLon={lon}"
+           f"&trafficType=AUTO&radius=4&zoomLevel={ZOOM_LEVEL}")
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     r = requests.get(url, headers=headers, timeout=8)
     r.raise_for_status()
@@ -143,50 +175,61 @@ def traffic_updater():
 
         try:
             data = fetch_traffic(lat, lon)
-            features = data.get("features", [])
+            features = data.get("features", []) or []
             if not features:
                 latest_traffic = {"features": []}
                 time.sleep(TRAFFIC_UPDATE_INTERVAL)
                 continue
 
-            weighted_speed_sum = 0
-            congestion_counts = {0:0,1:0,2:0,3:0,4:0}
+            weighted_speed_sum = 0.0
+            congestion_counts = {0:0.0,1:0.0,2:0.0,3:0.0,4:0.0}
             road_type_counts = {}
-            total_weight = 0
+            total_weight = 0.0
+            nearest_dist = float('inf')
 
             for f in features:
-                props = f.get("properties", {})
-                geom = f.get("geometry", {})
+                props = f.get("properties", {}) or {}
+                geom = f.get("geometry", {}) or {}
                 coords_list = segments_from_coords(geom.get("coordinates",[]))
 
                 min_dist = float('inf')
                 for seg in coords_list:
                     for point in seg:
-                        plat, plon = point[1], point[0]
+                        try:
+                            plat, plon = float(point[1]), float(point[0])
+                        except Exception:
+                            continue
                         dist = haversine(lat, lon, plat, plon)
-                        if dist < min_dist: min_dist = dist
+                        if dist < min_dist:
+                            min_dist = dist
+
+                if min_dist < nearest_dist:
+                    nearest_dist = min_dist
 
                 if min_dist <= 1000:
-                    weight = 1/(min_dist+1)
+                    weight = 1.0 / (min_dist + 1.0)
                     total_weight += weight
                     speed = props.get("speed")
-                    if speed is not None: weighted_speed_sum += speed*weight
+                    if isinstance(speed, (int, float)):
+                        weighted_speed_sum += float(speed) * weight
                     congestion = props.get("congestion")
-                    if congestion in congestion_counts: congestion_counts[congestion]+=weight
+                    if congestion in congestion_counts:
+                        congestion_counts[congestion] += weight
                     road_type = props.get("roadType")
-                    if road_type: road_type_counts[road_type] = road_type_counts.get(road_type,0)+weight
+                    if road_type:
+                        road_type_counts[road_type] = road_type_counts.get(road_type, 0.0) + weight
 
-            if total_weight>0:
+            if total_weight > 0:
                 avg_speed = round(weighted_speed_sum/total_weight,2)
                 max_congestion = max(congestion_counts.items(), key=lambda x:x[1])[0]
-                most_common_road_type = max(road_type_counts.items(), key=lambda x:x[1])[0]
+                most_common_road_type = max(road_type_counts.items(), key=lambda x:x[1])[0] if road_type_counts else None
                 latest_traffic = {
                     "features": [ {
                         "speed": avg_speed,
                         "congestion": max_congestion,
                         "roadType": most_common_road_type,
                         "updateTime": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "distance": round(min_dist)
+                        "distance": None if nearest_dist == float('inf') else round(nearest_dist)
                     } ]
                 }
                 print("latest_traffic ========== : ", latest_traffic)
@@ -196,6 +239,47 @@ def traffic_updater():
             print("[Traffic update error]", e)
 
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
+
+# ------------------ 교통 기반 권고 ------------------
+def decide_params_from_traffic(tr):
+    if not tr or not tr.get("features"):
+        return {
+            "minTR": "1.0",
+            "globalDfMod": "1.0",
+            "accelProfile": "NORMAL",
+            "distanceProfile": "NORMAL",
+            "basis": {"reason": "no_traffic_data"}
+        }
+    f = tr["features"][0]
+    cong = f.get("congestion", 0)
+    spd = f.get("speed", None)
+
+    minTR = 1.0
+    df = 1.0
+    accel = "NORMAL"
+    distp = "NORMAL"
+
+    if cong == 2:  # 서행
+        minTR = 1.2; df = 0.95; accel = "SOFT";   distp = "FAR"
+    elif cong == 3:  # 지체
+        minTR = 1.6; df = 0.90; accel = "SOFTER"; distp = "FAR"
+    elif cong == 4:  # 정체
+        minTR = 2.0; df = 0.85; accel = "ECO";    distp = "FAR"
+
+    if isinstance(spd, (int, float)) and spd <= 30:
+        minTR = max(minTR, 1.6)
+        df = min(df, 0.90)
+        if accel not in ("ECO", "SOFTER"):
+            accel = "SOFTER"
+        distp = "FAR"
+
+    return {
+        "minTR": f"{minTR:.2f}",
+        "globalDfMod": f"{df:.2f}",
+        "accelProfile": accel,
+        "distanceProfile": distp,
+        "basis": {"congestion": cong, "speed": spd}
+    }
 
 # ------------------ Flask Endpoints ------------------
 def get_congestion_text(congestion):
@@ -215,9 +299,14 @@ def current_road_status():
             "congestion": get_congestion_text(f.get("congestion")),
             "roadType": get_road_type_text(f.get("roadType")),
             "trafficIndex": f.get("trafficIndex"),
-            "distance": f.get("distance")
+            "distance": f.get("distance"),
+            "updateTime": f.get("updateTime"),
         })
-    return jsonify({"features":transformed})
+    return jsonify({"features":transformed}) if transformed else (jsonify({"error":"No traffic data"}),503)
+
+@app.route("/traffic_decision")
+def traffic_decision():
+    return jsonify(decide_params_from_traffic(latest_traffic))
 
 @app.route("/update_json", methods=["POST"])
 def update_json():
@@ -229,15 +318,49 @@ def update_json():
         "accelProfile":"AccelControl",
         "distanceProfile":"DynamicTRGap",
         "minTR":"minTR",
-        "globalDfMod":"globalDfMod"
+        "globalDfMod":"globalDfMod",
+        "accelBoost":"accelBoost",
+        "AgilityBump":"AgilityBump",
+        "GlideAggressiveness":"GlideAggressiveness",
+        "JerkLimit":"JerkLimit",
+        "currentProfile":"currentProfile",
     }
     for key, value in new_data.items():
         try:
-            if key in param_key_map:
-                data[param_key_map[key]] = str(value)
-                params.put(param_key_map[key], str(value))
+            mapped = param_key_map.get(key, key)
+
+            if mapped in ["AccelControl","DynamicTRGap"]:
+                data[mapped] = str(value); params.put(mapped, str(value))
+
+            elif mapped == "minTR":
+                norm = _clamp_float(value, 0.50, 3.00, digits=2)
+                data[mapped] = norm; params.put(mapped, norm)
+
+            elif mapped == "globalDfMod":
+                norm = _clamp_float(value, 0.50, 1.50, digits=2)
+                data[mapped] = norm; params.put(mapped, norm)
+
+            elif mapped == "accelBoost":
+                try: iv = int(value)
+                except Exception: iv = 0
+                iv = iv if iv in (0,5,10,15) else 0
+                data[mapped] = iv; params.put(mapped, str(iv))
+
+            elif mapped == "AgilityBump":
+                norm = _clamp_float(value, 0.00, 0.10, digits=2)
+                data[mapped] = norm; params.put(mapped, norm)
+
+            elif mapped == "GlideAggressiveness":
+                norm = _clamp_float(value, 0.00, 1.00, digits=2)
+                data[mapped] = norm; params.put(mapped, norm)
+
+            elif mapped == "JerkLimit":
+                norm = _nonneg_float(value, default=DEFAULTS["JerkLimit"], digits=2, hi=10.0)
+                data[mapped] = norm; params.put(mapped, norm)
+
             else:
-                data[key] = str(value)
+                data[mapped] = str(value)
+
         except Exception as e:
             print(f"Error updating {key}: {e}")
     save_params(data)
@@ -260,31 +383,59 @@ def get_params(): return jsonify(load_params())
 @app.route("/update_params",methods=["POST"])
 def update_params():
     data = load_params()
-    new_data = request.json
-    for key in ["AccelControl","DynamicTRGap","minTR","globalDfMod"]:
-        if key in new_data:
-            val = new_data[key]
-            try:
-                if key in ["minTR","globalDfMod"]:
-                    val=float(val)
-                    data[key]=f"{val:.2f}"
-                    params.put(key,str(val))
-                else:
-                    data[key]=str(val)
-                    params.put(key,str(val))
-            except Exception as e:
-                print(f"Error updating {key}: {e}")
+    new_data = request.json or {}
+    keys = ["AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
+            "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile"]
+    for key in keys:
+        if key not in new_data: continue
+        val = new_data[key]
+        try:
+            if key in ["AccelControl","DynamicTRGap","currentProfile"]:
+                data[key] = str(val); params.put(key, str(val))
+
+            elif key == "minTR":
+                norm = _clamp_float(val, 0.50, 3.00, digits=2)
+                data[key] = norm; params.put(key, norm)
+
+            elif key == "globalDfMod":
+                norm = _clamp_float(val, 0.50, 1.50, digits=2)
+                data[key] = norm; params.put(key, norm)
+
+            elif key == "accelBoost":
+                try: iv = int(val)
+                except Exception: iv = 0
+                iv = iv if iv in (0,5,10,15) else 0
+                data[key] = iv; params.put(key, str(iv))
+
+            elif key == "AgilityBump":
+                norm = _clamp_float(val, 0.00, 0.10, digits=2)
+                data[key] = norm; params.put(key, norm)
+
+            elif key == "GlideAggressiveness":
+                norm = _clamp_float(val, 0.00, 1.00, digits=2)
+                data[key] = norm; params.put(key, norm)
+
+            elif key == "JerkLimit":
+                norm = _nonneg_float(val, default=DEFAULTS["JerkLimit"], digits=2, hi=10.0)
+                data[key] = norm; params.put(key, norm)
+
+        except Exception as e:
+            print(f"Error updating {key}: {e}")
     save_params(data)
     return jsonify({"status":"ok"})
 
 def load_params():
+    data = {}
     if os.path.exists(PARAM_FILE):
         try:
             with open(PARAM_FILE,"r") as f:
-                return json.load(f)
+                data = json.load(f) or {}
         except Exception:
-            pass
-    return {"AccelControl":"AUTO","DynamicTRGap":"AUTO","minTR":"1.0","globalDfMod":"1.0"}
+            data = {}
+    for k, v in DEFAULTS.items():
+        if k not in data:
+            data[k] = v
+    return data
 
 def save_params(data):
     with save_lock:
