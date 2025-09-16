@@ -24,12 +24,14 @@ from pathlib import Path
 - 보안: TMAP_APP_KEY 환경변수 우선.
 """
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent  # .../selfdrive/webui
+
 app = Flask(
     __name__,
     template_folder=str(BASE_DIR / "templates"),
-    static_folder=str(BASE_DIR / "static")
+    static_folder=str(BASE_DIR / "static")  # static 쓰면 같이 지정
 )
+
 
 # ------------------ 전역 ------------------
 sm = messaging.SubMaster(['controlsState'])
@@ -474,11 +476,13 @@ def gps_status():
 
 @app.route("/")
 def index():
-    # 템플릿이 없을 때를 대비한 안전장치(배포 중 임시 확인용)
-    try:
-        return render_template("index.html")
-    except Exception as e:
-        return f"Template load error: {e}<br>searchpath: {app.jinja_loader.searchpath}", 500
+    return render_template("index.html")
+
+# 디버그용: 실제 탐색 경로 확인
+@app.before_first_request
+def _debug_paths():
+    print("TEMPLATE SEARCH:", app.jinja_loader.searchpath)
+
 
 @app.route("/get_params",methods=["GET"])
 def get_params():
