@@ -13,6 +13,7 @@ import traceback
 from collections import deque
 from datetime import datetime as dt, timedelta, timezone
 from pathlib import Path
+from jinja2 import FileSystemLoader
 
 """
 통합 핵심
@@ -25,12 +26,12 @@ from pathlib import Path
 """
 
 BASE_DIR = Path(__file__).resolve().parent  # .../selfdrive/webui
+TEMPLATES_DIR = BASE_DIR / "templates"
 
-app = Flask(
-    __name__,
-    template_folder=str(BASE_DIR / "templates"),
-    static_folder=str(BASE_DIR / "static")  # static 쓰면 같이 지정
-)
+app = Flask(__name__)  # 기존에 template_folder="." 같은 건 빼세요.
+
+# 🔒 어떤 기존 설정이 있더라도 강제로 templates 폴더를 보게 고정
+app.jinja_loader = FileSystemLoader(str(TEMPLATES_DIR))
 
 
 # ------------------ 전역 ------------------
