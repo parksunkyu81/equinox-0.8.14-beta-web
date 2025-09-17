@@ -1487,6 +1487,163 @@ window.addEventListener('load', async function(){
   window.addEventListener('load', primeRoadOnce);
 })();
 
+
+
+/* ==== FINAL PATCH: T맵 권고 적용 버튼 무응답/비활성 문제 강제 복구 ==== */
+(function finalTmapApplyFix(){
+  function toNum(v){ const n=Number(v); return Number.isFinite(n)?n:null; }
+
+  // 근거 유무를 보수적으로 판단 (lastDecision → basis/features/자체필드 → latestRoadData → decision_box 텍스트)
+  function hasDecisionBasis() {
+    const dec = lastDecision;
+    const lr  = window.latestRoadData;
+    const pickObj = (o)=> o && typeof o==='object' ? o : null;
+    const src = pickObj(dec?.basis) || (Array.isArray(dec?.features) ? pickObj(dec.features[0]) : pickObj(dec)) || {};
+    const speed = toNum(src.speed);
+    const dist  = toNum(src.distance);
+    const cong  = (src.congestion!=null) ? src.congestion : null;
+    const rt    = src.roadType || null;
+    if (cong!=null || speed!=null || dist!=null || rt) return true;
+
+    if (lr){
+      const p = lr.properties || lr;
+      if (p.congestion!=null || toNum(p.speed)!=null || toNum(p.distance)!=null || p.roadType) return true;
+    }
+    const box = document.getElementById('decision_box');
+    const txt = (box?.textContent || '').trim();
+    if (txt.includes('근거:') && !txt.includes('정보 없음')) return true;
+    return false;
+  }
+
+  // 어떤 래퍼가 disabled로 만들어도 여기서 즉시 원복
+  function forceEnableApplyButton(){
+    const btn = document.getElementById('btn_apply_decision');
+    if (!btn) return;
+    const ok = hasDecisionBasis();
+    btn.disabled = !ok;
+    btn.setAttribute('aria-disabled', String(!ok));
+    btn.title = ok ? '' : '티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.';
+  }
+
+  // 충돌 없는 최종 적용/해제 핸들러 (UI/서버/라벨/색 전부 동기화)
+  async function patchedApplyDecision(){
+    // 근거 없으면 한 번만 다시 가져와 시도
+    if (!hasDecisionBasis()){
+      try { await fetchDecision?.(); } catch(e){}
+      if (!hasDecisionBasis()){
+        alert('티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.');
+        forceEnableApplyButton();
+        return;
+      }
+    }
+
+    const selectedBtn = document.querySelector("#profile_buttons .selected");
+    const currentKey = (selectedBtn && selectedBtn.textContent)
+      ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
+      : "custom";
+
+    if (!decisionApplied){
+      // 적용 스냅샷
+      prevStateBeforeDecision = getCurrentState();
+      prevProfileKeyBeforeDecision = currentKey;
+
+      const j = lastDecision;
+
+      // 서버 반영
+      await fetch("/update_params", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          AccelControl: j.accelProfile,
+          DynamicTRGap: j.distanceProfile,
+          minTR:        j.minTR,
+          globalDfMod:  j.globalDfMod,
+          currentProfile: "tmap"
+        })
+      }).catch(()=>{});
+
+      // UI 동기화
+      createButtons("dist_buttons", DIST_OPTIONS,  j.distanceProfile);
+      setButtonsSelected("dist_buttons", j.distanceProfile);
+      createButtons("accel_buttons", ACCEL_OPTIONS, j.accelProfile);
+      setButtonsSelected("accel_buttons", j.accelProfile);
+      createSelect("minTR_select",    MIN_TR_OPTIONS,    j.minTR);
+      createSelect("globalDF_select", GLOBAL_DF_OPTIONS, j.globalDfMod);
+      createProfileButtons("tmap", lastRoadCategory);
+      updateProfileDetails("tmap", getCurrentState(), latestGpsData);
+      saveCurrentState("tmap");
+
+      renderDecisionBoxContent?.(j, "✓ 추천값이 현재 설정에 적용되었습니다. (다시 누르면 해제)");
+      decisionApplied = true;
+      setApplyButtonActive?.(true);     // 라벨: "추천값 미적용", 색: 노란색
+      forceEnableApplyButton();
+    } else {
+      // 해제 원복
+      const s = prevStateBeforeDecision || getCurrentState();
+      const restoreKey = prevProfileKeyBeforeDecision || "custom";
+
+      await fetch("/update_params", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          AccelControl: s.accelProfile,
+          DynamicTRGap: s.distanceProfile,
+          minTR:        s.minTR,
+          globalDfMod:  s.globalDfMod,
+          currentProfile: restoreKey
+        })
+      }).catch(()=>{});
+
+      createButtons("dist_buttons", DIST_OPTIONS,  s.distanceProfile);
+      setButtonsSelected("dist_buttons", s.distanceProfile);
+      createButtons("accel_buttons", ACCEL_OPTIONS, s.accelProfile);
+      setButtonsSelected("accel_buttons", s.accelProfile);
+      createSelect("minTR_select",    MIN_TR_OPTIONS,    s.minTR);
+      createSelect("globalDF_select", GLOBAL_DF_OPTIONS, s.globalDfMod);
+      createProfileButtons(restoreKey, lastRoadCategory);
+      updateProfileDetails(restoreKey, getCurrentState(), latestGpsData);
+      saveCurrentState(restoreKey);
+
+      renderDecisionBoxContent?.(lastDecision, "↩ 추천값 적용이 해제되어 원래 설정으로 복구되었습니다.");
+      decisionApplied = false;
+      setApplyButtonActive?.(false);    // 라벨: "추천값 적용", 색: 회색
+      forceEnableApplyButton();
+    }
+  }
+
+  // 우리 핸들러/버튼 상태가 항상 최종으로 적용되게 설치
+  function install(){
+    const btn = document.getElementById('btn_apply_decision');
+    if (btn){
+      btn.onclick = patchedApplyDecision;   // 이전 래퍼가 applyDecision을 가로채도 직접 우리 함수로 연결
+      forceEnableApplyButton();
+    }
+    // 권고 박스가 다시 렌더될 때마다 enable 상태 재평가 (다른 래퍼의 비활성화를 무력화)
+    if (typeof window.renderDecisionBoxContent === 'function' && !install._patchedRDBC){
+      const orig = window.renderDecisionBoxContent;
+      window.renderDecisionBoxContent = function(){
+        const r = orig.apply(this, arguments);
+        try { forceEnableApplyButton(); } catch(e){}
+        return r;
+      };
+      install._patchedRDBC = true;
+    }
+
+    // decision_box 내용 변화(근거 표시) 감지해 즉시 버튼 상태 갱신
+    const box = document.getElementById('decision_box');
+    if (box && typeof MutationObserver !== 'undefined' && !install._obs){
+      const obs = new MutationObserver(()=>{ try{ forceEnableApplyButton(); }catch(e){} });
+      obs.observe(box, { childList:true, subtree:true, characterData:true });
+      install._obs = obs;
+    }
+  }
+
+  // DOM 준비 후/로드 후 모두 설치 (중복 설치 방지)
+  if (document.readyState === 'complete' || document.readyState === 'interactive'){
+    setTimeout(install, 0);
+  }
+  window.addEventListener('load', install);
+})();
+
+
 // ===== 초기 로드 =====
 async function onLoad(){
   loadDriverStyle(); setInterval(loadDriverStyle, 10000);
