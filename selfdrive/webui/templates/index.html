@@ -183,6 +183,9 @@ const HIGHWAY_KEYS = ["highway_heavy","highway_free","auto_highway"];
 let decisionApplied = false;
 let prevStateBeforeDecision = null;
 
+// ★ 추가: 적용 전 선택돼 있던 프로파일 키를 기억
+let prevProfileKeyBeforeDecision = null;
+
 // 현재 도로 카테고리 추적
 let lastRoadCategory = null;
 
@@ -220,6 +223,7 @@ function setApplyButtonActive(active){
   if(!btn) return;
   btn.classList.toggle("selected", !!active);
   btn.setAttribute("aria-pressed", !!active);
+  btn.textContent = active ? "추천값 미적용" : "추천값 적용";   // ★ 라벨 토글
 }
 
 // ===== 상태/도움 함수 =====
@@ -705,27 +709,37 @@ async function fetchDecision(){
 // 추천값 적용/해제 토글
 async function applyDecision(){
   try{
+    // 근거 없으면 막기 (버튼 disabled이거나 lastDecision 없음)
+    const btn = document.getElementById("btn_apply_decision");
     if (!lastDecision) await fetchDecision();
-    const j = lastDecision;
+    if (btn && btn.disabled) return;
 
+    // 현재 선택된 프로파일 키 스냅샷
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const currentKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
       : "custom";
 
     if (!decisionApplied) {
+      // ====== 적용 단계 ======
       prevStateBeforeDecision = getCurrentState();
+      prevProfileKeyBeforeDecision = currentKey;        // ★ 이전 프로파일 키 저장
 
+      const j = lastDecision;
+
+      // 서버에 저장
       await fetch("/update_params", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
           AccelControl: j.accelProfile,
           DynamicTRGap: j.distanceProfile,
           minTR:        j.minTR,
-          globalDfMod:  j.globalDfMod
+          globalDfMod:  j.globalDfMod,
+          currentProfile: "tmap"                          // ★ 현재 프로파일도 tmap으로
         })
       });
 
+      // UI 반영 (버튼/셀렉트 + 프로파일 버튼 하이라이트까지)
       createButtons("dist_buttons",  DIST_OPTIONS,  j.distanceProfile);
       setButtonsSelected("dist_buttons", j.distanceProfile);
 
@@ -735,14 +749,21 @@ async function applyDecision(){
       createSelect("minTR_select",    MIN_TR_OPTIONS,    j.minTR);
       createSelect("globalDF_select", GLOBAL_DF_OPTIONS, j.globalDfMod);
 
-      updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
+      // ★ 프로파일 선택 영역도 '티맵 교통'이 선택되도록
+      createProfileButtons("tmap", lastRoadCategory);
+      updateProfileDetails("tmap", getCurrentState(), latestGpsData);
+
+      // ★ JSON/Params에 currentProfile까지 동기화 저장
+      saveCurrentState("tmap");
 
       renderDecisionBoxContent(j, "✓ 추천값이 현재 설정에 적용되었습니다. (다시 누르면 해제)");
       decisionApplied = true;
-      setApplyButtonActive(true);
+      setApplyButtonActive(true);   // ★ 노란색 + 라벨 '추천값 미적용'
 
     } else {
+      // ====== 해제 단계 (원복) ======
       const s = prevStateBeforeDecision || getCurrentState();
+      const restoreKey = prevProfileKeyBeforeDecision || "custom";
 
       await fetch("/update_params", {
         method:"POST", headers:{"Content-Type":"application/json"},
@@ -750,10 +771,12 @@ async function applyDecision(){
           AccelControl: s.accelProfile,
           DynamicTRGap: s.distanceProfile,
           minTR:        s.minTR,
-          globalDfMod:  s.globalDfMod
+          globalDfMod:  s.globalDfMod,
+          currentProfile: restoreKey                    // ★ 이전 프로파일 키로 복원
         })
       });
 
+      // UI 원복
       createButtons("dist_buttons",  DIST_OPTIONS,  s.distanceProfile);
       setButtonsSelected("dist_buttons", s.distanceProfile);
 
@@ -763,11 +786,16 @@ async function applyDecision(){
       createSelect("minTR_select",    MIN_TR_OPTIONS,    s.minTR);
       createSelect("globalDF_select", GLOBAL_DF_OPTIONS, s.globalDfMod);
 
-      updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
+      // ★ 프로파일 버튼도 복원
+      createProfileButtons(restoreKey, lastRoadCategory);
+      updateProfileDetails(restoreKey, getCurrentState(), latestGpsData);
+
+      // ★ 저장
+      saveCurrentState(restoreKey);
 
       renderDecisionBoxContent(lastDecision, "↩ 추천값 적용이 해제되어 원래 설정으로 복구되었습니다.");
       decisionApplied = false;
-      setApplyButtonActive(false);
+      setApplyButtonActive(false);  // ★ 회색 + 라벨 '추천값 적용'
     }
   }catch(e){
     alert("권고값 적용/해제 중 오류가 발생했습니다.");
