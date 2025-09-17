@@ -42,7 +42,8 @@ p { color: #ccc; }
   .radio-group { flex-direction: column; }
   .select-inline { flex-direction: column; align-items: flex-start; }
 }
-.small { font-size: 12px; opacity: 0.85; color:#cfcfcf; }
+.small { font-size: 12px; opacity: 0.75; }
+.inline-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .box { background:#222; border:1px solid #555; border-radius:8px; padding:10px; font-size:14px; }
 .subgrid-3 { display:grid; grid-template-columns: 1fr; gap:12px; }
 .kv { display:flex; justify-content:space-between; gap:8px; font-size:12px; color:#ddd; margin-top:6px; }
@@ -115,10 +116,9 @@ p { color: #ccc; }
   <div class="small">* 가속 응답을 +0/5/10/15%로 상향합니다. 프로파일(AccelControl)은 변경되지 않습니다.</div>
 </div>
 
-<!-- 필터/보정 모듈 (Agility / Glide / Jerk) -->
+<!-- ✅ 추가: 필터/보정 모듈 (Agility / Glide / Jerk) -->
 <div class="section-box">
   <h2>필터/보정 모듈</h2>
-
   <div class="subgrid-3">
     <div class="box">
       <div style="font-weight:bold; margin-bottom:6px;">Agility Bump</div>
@@ -136,7 +136,7 @@ p { color: #ccc; }
       <div class="small" style="margin-top:6px;">
         <span class="badge">범위</span> 0 ~ 1 &nbsp;|&nbsp;
         <span class="badge">기본</span> 0.50 근처<br>
-        엑셀 오프시 코스팅 성향 강도. <b>높을수록</b> 더 오래 굴러감(회복 가속이 늦어질 수 있음).
+        엑셀 오프시 코스팅 성향 강도. <b>높을수록</b> 더 오래 굴러감(회복 가속이 늦을 수 있음).
       </div>
     </div>
 
@@ -152,7 +152,7 @@ p { color: #ccc; }
   </div>
 </div>
 
-<!-- 교통 권고 섹션 -->
+<!-- 교통 권고 섹션 (버튼만 동작, 백엔드 없을 때도 안전) -->
 <div class="section-box">
   <h2>T맵 교통 권고</h2>
   <button id="btn_apply_decision">추천값 적용</button>
@@ -160,120 +160,26 @@ p { color: #ccc; }
 </div>
 
 <script>
-// ===== 옵션/프로파일 정의 =====
+// ===== 옵션 =====
 const DIST_OPTIONS = ["LONG","MEDIUM","SHORT","AUTO"];
 const ACCEL_OPTIONS = ["ECO","NORMAL","SPORT","TRAFFIC","AUTO"];
 const MIN_TR_OPTIONS = ["0.6","0.7","0.8","0.9","1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0"];
 const GLOBAL_DF_OPTIONS = ["1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0","2.1","2.2","2.3","2.4","2.5"];
 
-// 고급 파라메타 셀렉트 항목
+// ✅ 추가 파라메타 옵션
 const AGILITY_OPTIONS = ["0.00","0.02","0.04","0.06","0.08","0.10"];
 const GLIDE_OPTIONS   = ["0.00","0.25","0.50","0.75","1.00"];
-const JERK_OPTIONS    = ["1.00","1.50","2.00","2.50","3.00","3.50","4.00","5.00"];
+const JERK_OPTIONS    = ["0.50","1.00","1.50","2.00","2.50","3.00","3.50","4.00","5.00"];
 
-const PROFILES = {
-  city_heavy:    {distanceProfile:"SHORT",  accelProfile:"TRAFFIC", minTR:"1.0", globalDfMod:"0.9"},
-  city_free:     {distanceProfile:"MEDIUM", accelProfile:"NORMAL",  minTR:"1.2", globalDfMod:"1.0"},
-  auto_city:     {distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.5", globalDfMod:"1.8"},
-  highway_heavy: {distanceProfile:"MEDIUM", accelProfile:"ECO",     minTR:"1.5", globalDfMod:"0.95"},
-  highway_free:  {distanceProfile:"LONG",   accelProfile:"SPORT",   minTR:"2.0", globalDfMod:"1.0"},
-  auto_highway:  {distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.2", globalDfMod:"1.5"},
-  tmap:          {distanceProfile:"AUTO",   accelProfile:"TRAFFIC", minTR:"1.3", globalDfMod:"1.0"}
-};
+// ===== no-op 스텁 (백엔드 미연동 시 에러 방지) =====
+function saveCurrentState(){/* no-op */}
+async function safeFetch(url, opts){ try{ return await fetch(url, opts); }catch{ return { ok:false, json:async()=>({}) }; }}
 
-const PROFILE_NAMES = {
-  city_heavy:"막히는 시내", city_free:"안 막히는 시내", auto_city:"자동 시내",
-  highway_heavy:"막히는 고속도로", highway_free:"안 막히는 고속도로",
-  auto_highway:"자동 고속도로", custom:"커스텀", tmap:"티맵 교통"
-};
-
-// 시내/고속도로 키 묶음
-const CITY_KEYS = ["city_heavy","city_free","auto_city"];
-const HIGHWAY_KEYS = ["highway_heavy","highway_free","auto_highway"];
-
-// 상태
-let decisionApplied = false;
-let prevStateBeforeDecision = null;
-let lastRoadCategory = null;
-let lastDecision = null;
-
-// no-op 안전 스텁들 (백엔드 미연동/누락 대비)
-function saveCurrentState(){ /* no-op */ }
-function ensureRoadSpan(){ /* no-op */ }
-function renderRoadStatus(){ /* no-op */ }
-function loadDriverStyle(){
-  // no-op: 기본 표시만 유지
-  document.getElementById('brake_val').textContent = '1.20';
-  document.getElementById('accel_val').textContent = '0.95';
-  document.getElementById('brake_slider').value = 1.20;
-  document.getElementById('accel_slider').value = 0.95;
-}
-function startGPSAutoUpdate(){ /* no-op */ }
-function startRoadAutoUpdate(){ /* no-op */ }
-async function fetchDecision(){
-  const box = document.getElementById("decision_box");
-  box.style.display = "block";
-  lastDecision = { accelProfile:"TRAFFIC", distanceProfile:"AUTO", minTR:"1.3", globalDfMod:"1.0" };
-  box.innerHTML = `
-    <div><b>추천 accelProfile</b>: ${lastDecision.accelProfile}</div>
-    <div><b>추천 distanceProfile</b>: ${lastDecision.distanceProfile}</div>
-    <div><b>추천 minTR</b>: ${lastDecision.minTR}</div>
-    <div><b>추천 globalDfMod</b>: ${lastDecision.globalDfMod}</div>
-    <div class="small" style="margin-top:6px;">근거: (샘플) 혼잡도 중간, 시내 도로</div>
-  `;
-}
-async function applyDecision(){
-  const box = document.getElementById("decision_box");
-  if (!lastDecision) await fetchDecision();
-  if (!decisionApplied){
-    // 적용
-    createButtons("dist_buttons", DIST_OPTIONS,  lastDecision.distanceProfile);
-    createButtons("accel_buttons", ACCEL_OPTIONS, lastDecision.accelProfile);
-    createSelect("minTR_select",   MIN_TR_OPTIONS,    lastDecision.minTR);
-    createSelect("globalDF_select",GLOBAL_DF_OPTIONS, lastDecision.globalDfMod);
-    updateProfileDetails(document.querySelector("#profile_buttons .selected") ? "custom" : "custom", getCurrentState());
-    box.innerHTML += `<div class="small" style="margin-top:6px; color:#ffeb3b;">✓ 추천값 적용</div>`;
-    decisionApplied = true;
-    document.getElementById("btn_apply_decision").classList.add("selected");
-  }else{
-    // 해제(간단 복구: AUTO/기본값으로)
-    createButtons("dist_buttons", DIST_OPTIONS,  "AUTO");
-    createButtons("accel_buttons", ACCEL_OPTIONS, "AUTO");
-    createSelect("minTR_select",   MIN_TR_OPTIONS,    "1.0");
-    createSelect("globalDF_select",GLOBAL_DF_OPTIONS, "1.0");
-    updateProfileDetails("custom", getCurrentState());
-    box.innerHTML += `<div class="small" style="margin-top:6px; color:#ffeb3b;">↩ 추천값 해제</div>`;
-    decisionApplied = false;
-    document.getElementById("btn_apply_decision").classList.remove("selected");
-  }
-}
-
-// 유틸
-function normalize(v){ return String(v ?? "").trim().toUpperCase(); }
-function canonicalDistance(v){
-  const k = normalize(v);
-  return ["LONG","MEDIUM","SHORT","AUTO"].includes(k) ? k : "AUTO";
-}
-function canonicalAccel(v){
-  const k = normalize(v);
-  return ["ECO","NORMAL","SPORT","TRAFFIC","AUTO"].includes(k) ? k : "AUTO";
-}
-
-// 상태 읽기
-function getCurrentState(){
-  return {
-    distanceProfile: document.querySelector("#dist_buttons .selected")?.textContent || DIST_OPTIONS[0],
-    accelProfile:    document.querySelector("#accel_buttons .selected")?.textContent || ACCEL_OPTIONS[0],
-    minTR:           String(document.getElementById("minTR_select").value),
-    globalDfMod:     String(document.getElementById("globalDF_select").value)
-  };
-}
-
-// 버튼/셀렉트 생성
+// ===== UI 유틸 =====
 function createButtons(containerId, options, selectedValue){
   const container = document.getElementById(containerId);
   container.innerHTML = "";
-  const sel = String(selectedValue);
+  const sel = String(selectedValue ?? options[0]);
   options.forEach(opt=>{
     const btn = document.createElement("button");
     btn.textContent = opt;
@@ -281,117 +187,112 @@ function createButtons(containerId, options, selectedValue){
     btn.onclick = ()=>{
       Array.from(container.children).forEach(b=>b.classList.remove("selected"));
       btn.classList.add("selected");
-      updateProfileDetails("custom", getCurrentState());
-      saveCurrentState("custom");
+      updateProfileDetails();
+      saveCurrentState();
     };
     container.appendChild(btn);
   });
 }
-function createSelect(selectId, options, selectedValue){
+function createSelect(selectId, options, selectedValue, onChange){
   const select = document.getElementById(selectId);
   select.innerHTML = "";
-  const sel = String(selectedValue);
+  const sel = String(selectedValue ?? options[0]);
   options.forEach(opt=>{
     const o = document.createElement("option");
     o.value = opt; o.textContent = opt;
     if (opt===sel) o.selected = true;
     select.appendChild(o);
   });
-  select.onchange = ()=>{ updateProfileDetails("custom", getCurrentState()); saveCurrentState("custom"); };
-}
-function createSelectSimple(selectId, options, selectedValue, onChange){
-  const select = document.getElementById(selectId);
-  select.innerHTML = "";
-  const sel = String(selectedValue);
-  options.forEach(opt=>{
-    const o = document.createElement("option");
-    o.value = opt; o.textContent = opt;
-    if (opt===sel) o.selected = true;
-    select.appendChild(o);
-  });
-  if (onChange) select.onchange = onChange;
+  select.onchange = onChange || (()=>{ updateProfileDetails(); saveCurrentState(); });
 }
 
-// --- 현재 프로파일 박스 (Agility/Glide/Jerk 포함 표기) ---
-function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
-  const detailsDiv = document.getElementById("profile_details");
+// ===== 상태 읽기 =====
+function getCurrentState(){
+  return {
+    distanceProfile: document.querySelector("#dist_buttons .selected")?.textContent || "AUTO",
+    accelProfile:    document.querySelector("#accel_buttons .selected")?.textContent || "AUTO",
+    minTR:           String(document.getElementById("minTR_select").value || "1.0"),
+    globalDfMod:     String(document.getElementById("globalDF_select").value || "1.0"),
+    accelBoost:      parseInt(document.getElementById("accelBoost_select").value || "0", 10),
+    agility:         document.getElementById("agility_select")?.value ?? "-",
+    glide:           document.getElementById("glide_select")?.value ?? "-",
+    jerk:            document.getElementById("jerk_select")?.value ?? "-"
+  };
+}
 
-  // 현재값 읽기
-  const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
-  const agilityVal = document.getElementById("agility_select")?.value ?? "-";
-  const glideVal   = document.getElementById("glide_select")?.value ?? "-";
-  const jerkVal    = document.getElementById("jerk_select")?.value ?? "-";
-
-  // GPS 간단 표기 (스텁)
-  const gpsText = gpsErrorMsg || (gpsData
-    ? `lat=${(gpsData.lat||0).toFixed?.(4)||gpsData.lat}, lon=${(gpsData.lon||0).toFixed?.(4)||gpsData.lon}, speed=${(gpsData.speed||0).toFixed?.(2)||gpsData.speed}`
-    : "NO DATA");
-
-  detailsDiv.innerHTML = `
-    <strong style="color:orange;">프로파일:</strong> <span>${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
-    <strong style="color:orange;">Distance Profile:</strong> <span style="color:#fff;">${state.distanceProfile}</span><br>
-    <strong style="color:orange;">Accel Profile:</strong> <span style="color:#fff;">${state.accelProfile}</span><br>
-    <strong style="color:orange;">Accel Boost:</strong> <span style="color:#fff;">${accelBoostVal}%</span><br>
-    <strong style="color:orange;">Min TR:</strong> <span style="color:#fff;">${state.minTR}</span><br>
-    <strong style="color:orange;">TR Safety Scale:</strong> <span style="color:#fff;">${state.globalDfMod}</span><br>
+// ===== 현재 프로파일 영역 업데이트 (여기에 세 값 표시) =====
+function updateProfileDetails(){
+  const s = getCurrentState();
+  const details = document.getElementById("profile_details");
+  details.innerHTML = `
+    <strong style="color:orange;">프로파일:</strong> <span>커스텀</span><br>
+    <strong style="color:orange;">Distance Profile:</strong> <span style="color:#fff;">${s.distanceProfile}</span><br>
+    <strong style="color:orange;">Accel Profile:</strong> <span style="color:#fff;">${s.accelProfile}</span><br>
+    <strong style="color:orange;">Accel Boost:</strong> <span style="color:#fff;">${s.accelBoost}%</span><br>
+    <strong style="color:orange;">Min TR:</strong> <span style="color:#fff;">${s.minTR}</span><br>
+    <strong style="color:orange;">TR Safety Scale:</strong> <span style="color:#fff;">${s.globalDfMod}</span><br>
 
     <div style="margin-top:8px; border-top:1px solid #555; padding-top:8px;">
       <span class="badge">고급 파라메타</span>
-      <div class="kv"><span>AgilityBump</span><span class="hl">${agilityVal}</span></div>
+      <div class="kv"><span>AgilityBump</span><span class="hl">${s.agility}</span></div>
       <div class="small">범위: 0.00~0.10 · 권장 0.00~0.06 · 출발/재가속 민첩성 가중치 (낮을수록 부드러움)</div>
 
-      <div class="kv"><span>GlideAggressiveness</span><span class="hl">${glideVal}</span></div>
+      <div class="kv"><span>GlideAggressiveness</span><span class="hl">${s.glide}</span></div>
       <div class="small">범위: 0~1 · 코스팅 성향 강도 (높을수록 더 오래 굴러감)</div>
 
-      <div class="kv"><span>JerkLimit (m/s³)</span><span class="hl">${jerkVal}</span></div>
+      <div class="kv"><span>JerkLimit (m/s³)</span><span class="hl">${s.jerk}</span></div>
       <div class="small">범위: 0.1~10.0 · 가/감속 변화율 제한 (낮을수록 승차감↑, 반응성↓)</div>
     </div>
-
-    <div class="small" style="margin-top:6px; color:#9fd3ff;">GPS: ${gpsText}</div>
   `;
 }
 
-// --- 고급 파라메타 저장(스텁: UI 반영만) ---
-async function saveAdvancedParams(){
-  // 백엔드 연동 없으면 화면 갱신만
-  updateProfileDetails("custom", getCurrentState());
-}
-
 // ===== 초기 로드 =====
-function onLoad(){
-  // 기본 UI 구성
-  // 프로파일 버튼
-  const profileContainer = document.getElementById("profile_buttons");
-  ["custom","city_heavy","city_free","auto_city","highway_heavy","highway_free","auto_highway","tmap"].forEach(k=>{
-    const b=document.createElement("button");
-    b.textContent = PROFILE_NAMES[k]; if(k==="custom") b.classList.add("selected");
-    b.onclick=()=>{ Array.from(profileContainer.children).forEach(x=>x.classList.remove("selected")); b.classList.add("selected"); updateProfileDetails(k, getCurrentState()); };
-    profileContainer.appendChild(b);
-  });
-
-  // Distance/Accel 버튼 & 기본 셀렉트
-  createButtons("dist_buttons", DIST_OPTIONS,  "AUTO");
+async function onLoad(){
+  // 기본 버튼/셀렉트 구성 (먼저 생성)
+  createButtons("dist_buttons",  DIST_OPTIONS,  "AUTO");
   createButtons("accel_buttons", ACCEL_OPTIONS, "AUTO");
   createSelect("minTR_select",   MIN_TR_OPTIONS,    "1.0");
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, "1.0");
+  document.getElementById("accelBoost_select").onchange = updateProfileDetails;
 
-  // accelBoost 바인딩
-  document.getElementById("accelBoost_select").addEventListener("change", ()=>updateProfileDetails("custom", getCurrentState()));
+  // ✅ 고급 파라메타 셀렉트 먼저 생성
+  createSelect("agility_select", AGILITY_OPTIONS, "0.02", updateProfileDetails);
+  createSelect("glide_select",   GLIDE_OPTIONS,   "0.50", updateProfileDetails);
+  createSelect("jerk_select",    JERK_OPTIONS,    "3.00", updateProfileDetails);
 
-  // 고급 파라메타 셀렉트 생성 + 변경 시 저장
-  createSelectSimple("agility_select", AGILITY_OPTIONS, "0.02", async ()=>{ await saveAdvancedParams(); });
-  createSelectSimple("glide_select",   GLIDE_OPTIONS,   "0.50", async ()=>{ await saveAdvancedParams(); });
-  createSelectSimple("jerk_select",    JERK_OPTIONS,    "3.00", async ()=>{ await saveAdvancedParams(); });
+  // 백엔드 값 있으면 반영(없어도 조용히 통과)
+  const r = await safeFetch("/get_params");
+  if (r && r.ok){
+    const d = await r.json();
+    if (d){
+      if (d.AgilityBump) document.getElementById("agility_select").value = String(Number(d.AgilityBump).toFixed(2));
+      if (d.GlideAggressiveness!=null) document.getElementById("glide_select").value = Number(d.GlideAggressiveness).toFixed(2);
+      if (d.JerkLimit!=null){
+        const v = Number(d.JerkLimit);
+        // 옵션에 없을 수 있으니 가장 가까운 값으로 스냅
+        const candidates = JERK_OPTIONS.map(parseFloat);
+        let best = candidates[0], diff = Math.abs(v-best);
+        candidates.forEach(c=>{ const df=Math.abs(v-c); if(df<diff){diff=df; best=c;} });
+        document.getElementById("jerk_select").value = best.toFixed(2);
+      }
+    }
+  }
 
-  // 현재 프로파일 최초 렌더
-  loadDriverStyle();
-  updateProfileDetails("custom", getCurrentState());
+  // ➜ 이제 표시 (생성 후 렌더!)
+  updateProfileDetails();
 
-  // 권고 버튼
-  document.getElementById("btn_apply_decision").onclick = applyDecision;
+  // 권고 버튼 (데모)
+  document.getElementById("btn_apply_decision").onclick = ()=>{
+    const box = document.getElementById("decision_box");
+    box.style.display = "block";
+    box.innerHTML = `<div><b>추천값</b>이 표시되는 자리입니다. (데모)</div>`;
+  };
 
-  // 권고값 최초 표시
-  fetchDecision();
+  // 운전자 성향(데모 값)
+  document.getElementById('brake_val').textContent = '1.20';
+  document.getElementById('accel_val').textContent = '0.95';
+  document.getElementById('brake_slider').value = 1.20;
+  document.getElementById('accel_slider').value = 0.95;
 }
 
 window.onload = onLoad;
