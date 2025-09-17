@@ -289,53 +289,75 @@ function deepFindFirst(obj, keyMatchers, valueTest = ()=>true){
 
 function extractBasis(j){
   // 1순위 basis, 2순위 features[0], 3순위 최상위
-  let src = (j && typeof j === "object" && (j.basis || (Array.isArray(j.features)&&j.features[0]) || j)) || {};
-  // 숫자/문자 후보 탐색
-  const speedVal = deepFindFirst(src,
+  const src0 = (j && typeof j === "object" && (j.basis || (Array.isArray(j.features)&&j.features[0]) || j)) || {};
+  const lrRaw = (typeof window !== 'undefined' && window.latestRoadData) ? window.latestRoadData : latestRoadData;
+  const lr    = lrRaw && lrRaw.properties ? lrRaw.properties : lrRaw;
+
+  const pickNum = (v)=>{ const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
+  const isObj = (o)=> o && typeof o === 'object';
+
+  function deepFindFirst(obj, keyMatchers, valueTest = ()=>true){
+    const q = [obj];
+    while(q.length){
+      const cur = q.shift();
+      if (!isObj(cur)) continue;
+      for (const [k, v] of Object.entries(cur)){
+        const lk = String(k).toLowerCase();
+        if (keyMatchers.some(m => lk.includes(m)) && valueTest(v, lk)) return v;
+        if (isObj(v)) q.push(v);
+        if (Array.isArray(v)) q.push(...v);
+      }
+    }
+    return null;
+  }
+
+  const speedVal = deepFindFirst(src0,
     ["speed","avg_speed","avgspeed","average_speed","spd","speedavg"],
-    (v, lk)=> toNum(v)!=null && toNum(v) >= 0 && toNum(v) <= 300
+    (v)=> pickNum(v)!=null && pickNum(v) >= 0 && pickNum(v) <= 300
   );
-  const distanceVal = deepFindFirst(src,
+  const distanceVal = deepFindFirst(src0,
     ["distance","dist","length","len","segment","sectionlen","section_len"],
-    (v)=> toNum(v)!=null && toNum(v) >= 0
+    (v)=> pickNum(v)!=null && pickNum(v) >= 0
   );
-  const congestionVal = deepFindFirst(src,
+  const congestionVal = deepFindFirst(src0,
     ["congestion","level","traffic_level","jam","grade"],
-    (v)=> (typeof v === "string" && v.length<32) || (toNum(v)!=null && toNum(v)>=0 && toNum(v)<=10)
+    (v)=> (typeof v === "string" && v.length<64) || (pickNum(v)!=null && pickNum(v)>=0 && pickNum(v)<=10)
   );
-  const roadTypeVal = deepFindFirst(src,
+  const roadTypeVal = deepFindFirst(src0,
     ["roadtype","road_type","type","roadclass","class"],
-    (v)=> typeof v === "string" && v.length<64
+    (v)=> typeof v === "string" && v.length<128
   );
-  const updateTimeVal = deepFindFirst(src,
-    ["update","updated","timestamp","collected","time","ts"],
+  const updateTimeVal = deepFindFirst(src0,
+    ["update","updated","timestamp","collected","time","ts","updatetime"],
     (v)=> typeof v === "string" || Number.isFinite(v)
   );
 
-  // 폴백: latestRoadData
-  const basis = {
-    speed:      toNum(speedVal)    ?? (toNum(latestRoadData?.speed) ?? null),
-    distance:   toNum(distanceVal) ?? (toNum(latestRoadData?.distance) ?? null),
-    congestion: (congestionVal ?? latestRoadData?.congestion ?? null),
-    roadType:   (roadTypeVal ?? latestRoadData?.roadType ?? null),
-    updateTime: (updateTimeVal ?? latestRoadData?.updateTime ?? null)
+  // 폴백: latestRoadData / window.latestRoadData
+  return {
+    speed:      pickNum(speedVal)    ?? pickNum(lr?.speed)     ?? null,
+    distance:   pickNum(distanceVal) ?? pickNum(lr?.distance)  ?? null,
+    congestion: (congestionVal ?? lr?.congestion ?? null),
+    roadType:   (roadTypeVal ?? lr?.roadType ?? null),
+    updateTime: (updateTimeVal ?? lr?.updateTime ?? null)
   };
-  return basis;
 }
+
 
 // 추천 박스 렌더(항상 교체)
 function renderDecisionBoxContent(j, statusMsg){
   const box = document.getElementById("decision_box");
   if (!box) return;
 
-  const acc     = canonicalAccel(j.accelProfile);
-  const dist    = canonicalDistance(j.distanceProfile);
-  const minTR   = String(j.minTR);
-  const gdf     = String(j.globalDfMod);
+  const acc  = canonicalAccel(j.accelProfile);
+  const dist = canonicalDistance(j.distanceProfile);
+  const minTR = String(j.minTR);
+  const gdf   = String(j.globalDfMod);
 
   const b = extractBasis(j);
+  const hasBasis = !!(b && (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null));
+
   let basisLine = "근거: 정보 없음";
-  if (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null){
+  if (hasBasis){
     const speedStr  = (b.speed!=null)    ? `${Math.round(b.speed)} km/h` : "-";
     const distStr   = (b.distance!=null) ? `${Math.round(b.distance)} m` : "-";
     const roadStr   = b.roadType ?? "-";
@@ -356,6 +378,14 @@ function renderDecisionBoxContent(j, statusMsg){
   }
   box.innerHTML = html;
   box.style.display = "block";
+
+  // ★ 버튼 상태를 여기서 확정
+  const btn = document.getElementById("btn_apply_decision");
+  if (btn){
+    btn.disabled = !hasBasis;
+    btn.setAttribute("aria-disabled", String(!hasBasis));
+    btn.title = hasBasis ? "" : "티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.";
+  }
 }
 
 function refreshProfileButtonsByRoadType(gps){
@@ -582,23 +612,37 @@ function startGPSAutoUpdate(intervalMs=1000){
 
 function startRoadAutoUpdate(intervalMs=120000){
   if (roadInterval) clearInterval(roadInterval);
-  roadInterval = setInterval(async()=>{
+
+  const tick = async () => {
     try{
       const ctrl = new AbortController();
       const t = setTimeout(()=>ctrl.abort(), 5000);
-      const res = await fetch("/current_road_status", { signal: ctrl.signal });
+      const res = await fetch("/current_road_status", { signal: ctrl.signal, cache: "no-store" });
       clearTimeout(t);
       if (!res.ok) throw new Error("Road fetch failed: "+res.status);
       const data = await res.json();
       latestRoadData = (data.features && data.features.length>0) ? data.features[0] : null;
-    }catch(e){ latestRoadData = null; }
+      // ★ 전역(window)에도 미러
+      window.latestRoadData = latestRoadData;
+    }catch(e){
+      latestRoadData = null;
+      window.latestRoadData = null;
+    }
 
+    // 현재 프로파일이 tmap이면 도로 상태 라벨 갱신
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const currentKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
       : "custom";
     if (currentKey === "tmap") renderRoadStatus();
-  }, intervalMs);
+
+    // ★ 권고 박스도 근거 반영해 재렌더
+    if (lastDecision) renderDecisionBoxContent(lastDecision);
+  };
+
+  // ★ 즉시 1회 실행(120초 기다리지 않음)
+  tick();
+  roadInterval = setInterval(tick, intervalMs);
 }
 
 // ===== accelBoost =====
@@ -651,6 +695,8 @@ async function fetchDecision(){
       globalDfMod:     String(j.globalDfMod)
     };
     renderDecisionBoxContent(lastDecision);
+     // ★ 보강: 도로데이터가 이미 있다면 근거가 바로 채워지도록 한 번 더
+    if (latestRoadData || window.latestRoadData) renderDecisionBoxContent(lastDecision);
   }catch(e){
     box.textContent = "권고값을 가져오지 못했습니다.";
   }
