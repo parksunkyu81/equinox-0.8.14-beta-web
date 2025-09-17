@@ -38,11 +38,13 @@ input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #fff; pointer-events: none;
 }
 p { color: #ccc; }
-.small { font-size: 12px; opacity: 0.8; }
+@media (max-width: 700px) {
+  .radio-group { flex-direction: column; }
+  .select-inline { flex-direction: column; align-items: flex-start; }
+}
+.small { font-size: 12px; opacity: 0.75; }
+.inline-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .box { background:#222; border:1px solid #555; border-radius:8px; padding:10px; font-size:14px; }
-.subgrid-3 { display:grid; grid-template-columns: 1fr; gap:12px; }
-.badge { display:inline-block; padding:2px 6px; border:1px solid #666; border-radius:6px; font-size:12px; color:#ddd; background:#1a1a1a; }
-.hl { color:#ffeb3b; }
 </style>
 </head>
 <body>
@@ -110,42 +112,6 @@ p { color: #ccc; }
   <div class="small">* 가속 응답을 +0/5/10/15%로 상향합니다. 프로파일(AccelControl)은 변경되지 않습니다.</div>
 </div>
 
-<!-- 필터/보정 모듈 (Agility / Glide / Jerk) -->
-<div class="section-box">
-  <h2>필터/보정 모듈</h2>
-  <div class="subgrid-3">
-    <div class="box">
-      <div style="font-weight:bold; margin-bottom:6px;">Agility Bump</div>
-      <select id="agility_select"></select>
-      <div class="small" style="margin-top:6px;">
-        <span class="badge">범위</span> 0.00 ~ 0.10 &nbsp;|&nbsp;
-        <span class="badge">권장</span> 0.00 ~ 0.06<br>
-        출발/재가속 순간의 민첩성 가중치. <b>낮을수록</b> 더 부드러움, <b>높을수록</b> 즉각 반응.
-      </div>
-    </div>
-
-    <div class="box">
-      <div style="font-weight:bold; margin-bottom:6px;">Glide Aggressiveness</div>
-      <select id="glide_select"></select>
-      <div class="small" style="margin-top:6px;">
-        <span class="badge">범위</span> 0 ~ 1 &nbsp;|&nbsp;
-        <span class="badge">기본</span> 0.50 근처<br>
-        엑셀 오프시 코스팅 성향 강도. <b>높을수록</b> 더 오래 굴러감(회복 가속이 늦을 수 있음).
-      </div>
-    </div>
-
-    <div class="box">
-      <div style="font-weight:bold; margin-bottom:6px;">Jerk Limit (m/s³)</div>
-      <select id="jerk_select"></select>
-      <div class="small" style="margin-top:6px;">
-        <span class="badge">범위</span> 0.1 ~ 10.0 &nbsp;|&nbsp;
-        <span class="badge">일반</span> 2.0 ~ 4.0<br>
-        가/감속 <i>변화율</i> 제한(저크). <b>낮을수록</b> 승차감↑, <b>높을수록</b> 반응성↑.
-      </div>
-    </div>
-  </div>
-</div>
-
 <!-- 교통 권고 섹션 -->
 <div class="section-box">
   <h2>T맵 교통 권고</h2>
@@ -160,12 +126,6 @@ const ACCEL_OPTIONS = ["ECO","NORMAL","SPORT","TRAFFIC","AUTO"];
 const MIN_TR_OPTIONS = ["0.6","0.7","0.8","0.9","1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0"];
 const GLOBAL_DF_OPTIONS = ["1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0","2.1","2.2","2.3","2.4","2.5"];
 
-// 고급 파라메타 옵션
-const AGILITY_OPTIONS = ["0.00","0.02","0.04","0.06","0.08","0.10"];
-const GLIDE_OPTIONS   = ["0.00","0.25","0.50","0.75","1.00"];
-const JERK_OPTIONS    = ["1.00","1.50","2.00","2.50","3.00","3.50","4.00","5.00"];
-
-// 프로파일 프리셋 & 이름
 const PROFILES = {
   city_heavy:    {distanceProfile:"SHORT",  accelProfile:"TRAFFIC", minTR:"1.0", globalDfMod:"0.9"},
   city_free:     {distanceProfile:"MEDIUM", accelProfile:"NORMAL",  minTR:"1.2", globalDfMod:"1.0"},
@@ -175,26 +135,28 @@ const PROFILES = {
   auto_highway:  {distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.2", globalDfMod:"1.5"},
   tmap:          {distanceProfile:"AUTO",   accelProfile:"TRAFFIC", minTR:"1.3", globalDfMod:"1.0"}
 };
+
 const PROFILE_NAMES = {
   city_heavy:"막히는 시내", city_free:"안 막히는 시내", auto_city:"자동 시내",
   highway_heavy:"막히는 고속도로", highway_free:"안 막히는 고속도로",
   auto_highway:"자동 고속도로", custom:"커스텀", tmap:"티맵 교통"
 };
 
-// 시내/고속도로 키 묶음 (필요 시 버튼 필터에 사용)
+// 시내/고속도로 키 묶음
 const CITY_KEYS = ["city_heavy","city_free","auto_city"];
 const HIGHWAY_KEYS = ["highway_heavy","highway_free","auto_highway"];
 
-// 상태
+// 추천값 적용 토글 & 복구용 스냅샷
 let decisionApplied = false;
 let prevStateBeforeDecision = null;
-let lastDecision = null;
+
+// 현재 도로 카테고리 추적
 let lastRoadCategory = null;
 
-// 최신 데이터
-let latestGpsData = null, gpsInterval=null, roadInterval=null, latestRoadData=null;
+// 추천값 캐시 (초기 null)
+let lastDecision = null;
 
-/* ───────────────── 별칭 정규화 ───────────────── */
+/* ───────────────── 별칭 정규화 테이블(확장) ───────────────── */
 const DIST_ALIASES = {
   "LONG":"LONG","L":"LONG","FREE":"LONG","FREEFLOW":"LONG","FAR":"LONG","FURTHER":"LONG","FARTHER":"LONG","LONGER":"LONG",
   "MEDIUM":"MEDIUM","MED":"MEDIUM","MID":"MEDIUM","AVERAGE":"MEDIUM",
@@ -208,13 +170,75 @@ const ACCEL_ALIASES = {
   "TRAFFIC":"TRAFFIC","CONGESTION":"TRAFFIC","JAM":"TRAFFIC",
   "AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"
 };
-function normalize(v){ return String(v ?? "").trim().toUpperCase(); }
-function canonicalDistance(v){ const k = normalize(v); return DIST_ALIASES[k] || (DIST_OPTIONS.includes(k) ? k : "AUTO"); }
-function canonicalAccel(v){ const k = normalize(v); return ACCEL_ALIASES[k]  || (ACCEL_OPTIONS.includes(k) ? k : "AUTO"); }
 
-/* ───────────────── 추천 박스 헬퍼 ───────────────── */
+function normalize(v){ return String(v ?? "").trim().toUpperCase(); }
+function canonicalDistance(v){
+  const k = normalize(v);
+  return DIST_ALIASES[k] || (DIST_OPTIONS.includes(k) ? k : "AUTO");
+}
+function canonicalAccel(v){
+  const k = normalize(v);
+  return ACCEL_ALIASES[k] || (ACCEL_OPTIONS.includes(k) ? k : "AUTO");
+}
+
+// 추천값 적용 버튼 노란색 토글
+function setApplyButtonActive(active){
+  const btn = document.getElementById("btn_apply_decision");
+  if(!btn) return;
+  btn.classList.toggle("selected", !!active);
+  btn.setAttribute("aria-pressed", !!active);
+}
+
+// ===== 상태/도움 함수 =====
+function getCurrentState(){
+  return {
+    distanceProfile: document.querySelector("#dist_buttons .selected")?.textContent || DIST_OPTIONS[0],
+    accelProfile:    document.querySelector("#accel_buttons .selected")?.textContent || ACCEL_OPTIONS[0],
+    minTR:           String(document.getElementById("minTR_select").value),
+    globalDfMod:     String(document.getElementById("globalDF_select").value)
+  };
+}
+function getRoadCategoryFromGpsData(gps){
+  if (!gps) return null;
+  return gps.isHighway ? "highway" : "city";
+}
+function allowedKeysFor(category){
+  if (category === "city")    return [...CITY_KEYS, "tmap", "custom"];
+  if (category === "highway") return [...HIGHWAY_KEYS, "tmap", "custom"];
+  return ["tmap","custom"]; // GPS 미확정
+}
+function profileKeyByLabel(label){
+  return Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || null;
+}
+
+// ===== 프로파일 버튼 생성(필터링) =====
+function createProfileButtons(selectedProfileKey, category=null){
+  const container = document.getElementById("profile_buttons");
+  container.innerHTML = "";
+  const keys = allowedKeysFor(category);
+  keys.forEach(key=>{
+    const btn = document.createElement("button");
+    btn.textContent = PROFILE_NAMES[key];
+    if (key===selectedProfileKey) btn.classList.add("selected");
+    btn.onclick = ()=>applyProfile(key, category);
+    container.appendChild(btn);
+  });
+}
+
+// 버튼 하이라이트 보조
+function setButtonsSelected(containerId, value){
+  const c = document.getElementById(containerId); if(!c) return;
+  const target = normalize(value);
+  Array.from(c.children).forEach(btn=>{
+    if (normalize(btn.textContent) === target) btn.classList.add('selected');
+    else btn.classList.remove('selected');
+  });
+}
+
+// ---------- 근거(basis) 추출 유틸 (깊은 스캔) ----------
 function toNum(v){ const n = parseFloat(v); return Number.isFinite(n) ? n : null; }
 function isObj(x){ return x && typeof x === 'object'; }
+
 function deepFindFirst(obj, keyMatchers, valueTest = ()=>true){
   const queue = [obj];
   while(queue.length){
@@ -229,35 +253,64 @@ function deepFindFirst(obj, keyMatchers, valueTest = ()=>true){
   }
   return null;
 }
+
 function extractBasis(j){
+  // 1순위 basis, 2순위 features[0], 3순위 최상위
   let src = (j && typeof j === "object" && (j.basis || (Array.isArray(j.features)&&j.features[0]) || j)) || {};
-  const speedVal     = deepFindFirst(src,["speed","avg_speed","speedavg"],(v)=> toNum(v)!=null && toNum(v)>=0 && toNum(v)<=300);
-  const distanceVal  = deepFindFirst(src,["distance","dist","length","segment"],(v)=> toNum(v)!=null && toNum(v)>=0);
-  const congestionVal= deepFindFirst(src,["congestion","level","traffic_level","jam"],(v)=> (typeof v==="string"&&v.length<32)||(toNum(v)!=null&&toNum(v)>=0&&toNum(v)<=10));
-  const roadTypeVal  = deepFindFirst(src,["roadtype","road_type","class"],(v)=> typeof v==="string"&&v.length<64);
-  const updateTimeVal= deepFindFirst(src,["update","updated","timestamp","time","ts"],(v)=> typeof v==="string"||Number.isFinite(v));
-  return {
+  // 숫자/문자 후보 탐색
+  const speedVal = deepFindFirst(src,
+    ["speed","avg_speed","avgspeed","average_speed","spd","speedavg"],
+    (v, lk)=> toNum(v)!=null && toNum(v) >= 0 && toNum(v) <= 300
+  );
+  const distanceVal = deepFindFirst(src,
+    ["distance","dist","length","len","segment","sectionlen","section_len"],
+    (v)=> toNum(v)!=null && toNum(v) >= 0
+  );
+  const congestionVal = deepFindFirst(src,
+    ["congestion","level","traffic_level","jam","grade"],
+    (v)=> (typeof v === "string" && v.length<32) || (toNum(v)!=null && toNum(v)>=0 && toNum(v)<=10)
+  );
+  const roadTypeVal = deepFindFirst(src,
+    ["roadtype","road_type","type","roadclass","class"],
+    (v)=> typeof v === "string" && v.length<64
+  );
+  const updateTimeVal = deepFindFirst(src,
+    ["update","updated","timestamp","collected","time","ts"],
+    (v)=> typeof v === "string" || Number.isFinite(v)
+  );
+
+  // 폴백: latestRoadData
+  const basis = {
     speed:      toNum(speedVal)    ?? (toNum(latestRoadData?.speed) ?? null),
     distance:   toNum(distanceVal) ?? (toNum(latestRoadData?.distance) ?? null),
     congestion: (congestionVal ?? latestRoadData?.congestion ?? null),
     roadType:   (roadTypeVal ?? latestRoadData?.roadType ?? null),
     updateTime: (updateTimeVal ?? latestRoadData?.updateTime ?? null)
   };
+  return basis;
 }
+
+// 추천 박스 렌더(항상 교체)
 function renderDecisionBoxContent(j, statusMsg){
   const box = document.getElementById("decision_box");
   if (!box) return;
-  const acc  = canonicalAccel(j.accelProfile);
-  const dist = canonicalDistance(j.distanceProfile);
-  const minTR= String(j.minTR);
-  const gdf  = String(j.globalDfMod);
+
+  const acc     = canonicalAccel(j.accelProfile);
+  const dist    = canonicalDistance(j.distanceProfile);
+  const minTR   = String(j.minTR);
+  const gdf     = String(j.globalDfMod);
+
   const b = extractBasis(j);
-  const speedStr = (b.speed!=null)?`${Math.round(b.speed)} km/h`:"-";
-  const distStr  = (b.distance!=null)?`${Math.round(b.distance)} m`:"-";
-  const roadStr  = b.roadType ?? "-";
-  const congStr  = (b.congestion!=null)?String(b.congestion):"-";
-  const timeLabel = b.updateTime ? `, 업데이트=${b.updateTime}` : "";
-  const basisLine = `근거: congestion=${congStr}, speed=${speedStr}, 도로유형=${roadStr}, 구간거리=${distStr}${timeLabel}`;
+  let basisLine = "근거: 정보 없음";
+  if (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null){
+    const speedStr  = (b.speed!=null)    ? `${Math.round(b.speed)} km/h` : "-";
+    const distStr   = (b.distance!=null) ? `${Math.round(b.distance)} m` : "-";
+    const roadStr   = b.roadType ?? "-";
+    const congStr   = (b.congestion!=null) ? String(b.congestion) : "-";
+    const timeLabel = b.updateTime ? `, 업데이트=${b.updateTime}` : "";
+    basisLine = `근거: congestion=${congStr}, speed=${speedStr}, 도로유형=${roadStr}, 구간거리=${distStr}${timeLabel}`;
+  }
+
   let html = `
     <div><b>추천 accelProfile</b>: ${acc}</div>
     <div><b>추천 distanceProfile</b>: ${dist}</div>
@@ -272,59 +325,23 @@ function renderDecisionBoxContent(j, statusMsg){
   box.style.display = "block";
 }
 
-/* ───────────────── 버튼 상태 ───────────────── */
-function setApplyButtonActive(active){
-  const btn = document.getElementById("btn_apply_decision");
-  if(!btn) return;
-  btn.classList.toggle("selected", !!active);
-  btn.setAttribute("aria-pressed", !!active);
+function refreshProfileButtonsByRoadType(gps){
+  const category = getRoadCategoryFromGpsData(gps); // null | "city" | "highway"
+  if (category === lastRoadCategory) return;
+
+  const selectedBtn = document.querySelector("#profile_buttons .selected");
+  const currentKey = selectedBtn ? profileKeyByLabel(selectedBtn.textContent.trim()) : "custom";
+
+  const allowed = allowedKeysFor(category);
+  let nextKey = currentKey;
+  if (!allowed.includes(currentKey)) {
+    nextKey = category === "highway" ? "auto_highway" : (category === "city" ? "auto_city" : "custom");
+  }
+  createProfileButtons(nextKey, category);
+  lastRoadCategory = category;
 }
 
-/* ───────────────── 상태/도움 함수 ───────────────── */
-function getCurrentState(){
-  return {
-    distanceProfile: document.querySelector("#dist_buttons .selected")?.textContent || DIST_OPTIONS[0],
-    accelProfile:    document.querySelector("#accel_buttons .selected")?.textContent || ACCEL_OPTIONS[0],
-    minTR:           String(document.getElementById("minTR_select").value),
-    globalDfMod:     String(document.getElementById("globalDF_select").value)
-  };
-}
-
-/* ───────────────── 프로파일 버튼 ───────────────── */
-function profileKeyByLabel(label){
-  return Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || null;
-}
-function allowedKeysFor(category){
-  if (category === "city")    return [...CITY_KEYS, "tmap", "custom"];
-  if (category === "highway") return [...HIGHWAY_KEYS, "tmap", "custom"];
-  return ["tmap","custom"]; // GPS 미확정
-}
-function getRoadCategoryFromGpsData(gps){
-  if (!gps) return null;
-  return gps.isHighway ? "highway" : "city";
-}
-function createProfileButtons(selectedProfileKey, category=null){
-  const container = document.getElementById("profile_buttons");
-  container.innerHTML = "";
-  const keys = allowedKeysFor(category);
-  keys.forEach(key=>{
-    const btn = document.createElement("button");
-    btn.textContent = PROFILE_NAMES[key];
-    if (key===selectedProfileKey) btn.classList.add("selected");
-    btn.onclick = ()=>applyProfile(key, category);
-    container.appendChild(btn);
-  });
-}
-function setButtonsSelected(containerId, value){
-  const c = document.getElementById(containerId); if(!c) return;
-  const target = normalize(value);
-  Array.from(c.children).forEach(btn=>{
-    if (normalize(btn.textContent) === target) btn.classList.add('selected');
-    else btn.classList.remove('selected');
-  });
-}
-
-/* ───────────────── UI 생성 ───────────────── */
+// ===== UI 생성/반영 =====
 function createButtons(containerId, options, selectedValue){
   const container = document.getElementById(containerId);
   container.innerHTML = "";
@@ -341,6 +358,7 @@ function createButtons(containerId, options, selectedValue){
     container.appendChild(btn);
   });
 }
+
 function createSelect(selectId, options, selectedValue){
   const select = document.getElementById(selectId);
   select.innerHTML = "";
@@ -353,20 +371,74 @@ function createSelect(selectId, options, selectedValue){
   });
   select.onchange = detectCustomAndSave;
 }
-function createSelectSimple(selectId, options, selectedValue, onChange){
-  const select = document.getElementById(selectId);
-  select.innerHTML = "";
-  const sel = String(selectedValue);
-  options.forEach(opt=>{
-    const o = document.createElement("option");
-    o.value = opt; o.textContent = opt;
-    if (opt===sel) o.selected = true;
-    select.appendChild(o);
-  });
-  if (onChange) select.onchange = onChange;
+
+function applyProfile(name, categoryHint=null){
+  const p = PROFILES[name]; if (!p) return;
+  createProfileButtons(name, categoryHint ?? lastRoadCategory);
+  createButtons("dist_buttons", DIST_OPTIONS,  p.distanceProfile);
+  createButtons("accel_buttons", ACCEL_OPTIONS, p.accelProfile);
+  createSelect("minTR_select",   MIN_TR_OPTIONS,    p.minTR);
+  createSelect("globalDF_select",GLOBAL_DF_OPTIONS, p.globalDfMod);
+  updateProfileDetails(name, getCurrentState());
+  if (name === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
+  saveCurrentState(name);
 }
 
-/* ───────────────── 저장/복구 ───────────────── */
+function applyCustomProfile(){
+  const state = getCurrentState();
+  createProfileButtons("custom", lastRoadCategory);
+  updateProfileDetails("custom", state);
+  saveCurrentState("custom");
+}
+
+function detectCustomAndSave(){
+  const state = getCurrentState();
+  let matchedKey = null;
+  Object.keys(PROFILES).forEach(key=>{
+    const p = PROFILES[key];
+    if (p.distanceProfile===state.distanceProfile &&
+        p.accelProfile   ===state.accelProfile &&
+        String(p.minTR)  ===state.minTR &&
+        String(p.globalDfMod)===state.globalDfMod){
+      matchedKey = key;
+    }
+  });
+  const k = matchedKey || "custom";
+  createProfileButtons(k, lastRoadCategory);
+  updateProfileDetails(k, state);
+  saveCurrentState(k);
+}
+
+// ---- 현재 프로파일 박스(Accel Boost 흰색 + 값 반영) ----
+function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
+  const detailsDiv = document.getElementById("profile_details");
+  const gpsSpan = document.getElementById("profile_gps") || (()=>{
+    const s=document.createElement("span"); s.id="profile_gps"; return s;
+  })();
+
+  // 현재 accelBoost(%)
+  const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
+
+  if (!gpsData || gpsData.lat==null || gpsData.lon==null || gpsData.speed==null){
+    gpsSpan.textContent = gpsErrorMsg || "NO DATA";
+  } else {
+    const roadTypeStr = gpsData.isHighway ? "고속도로" : "시내";
+    gpsSpan.textContent = `lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}, roadType=${roadTypeStr}`;
+  }
+  detailsDiv.innerHTML = `
+    <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
+    <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance" style="color:#fff;">${state.distanceProfile}</span><br>
+    <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel" style="color:#fff;">${state.accelProfile}</span><br>
+    <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost" style="color:#fff;">${accelBoostVal}%</span><br>
+    <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span><br>
+    <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
+    <strong style="color:orange;">GPS:</strong> `;
+  detailsDiv.appendChild(gpsSpan);
+
+  if (profileName === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
+}
+
+// ===== 저장 =====
 function saveCurrentState(profileName){
   const state = getCurrentState();
   fetch("/update_json", {
@@ -385,104 +457,61 @@ function saveCurrentState(profileName){
   }).catch(()=>{});
 }
 
-/* ───────────────── 현재 프로파일(여기에 GPS/Tmap 표시) ───────────────── */
-function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
-  const detailsDiv = document.getElementById("profile_details");
-
-  // 현재 accelBoost/고급 파라미터
-  const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
-  const agilityVal = document.getElementById("agility_select")?.value ?? "-";
-  const glideVal   = document.getElementById("glide_select")?.value ?? "-";
-  const jerkVal    = document.getElementById("jerk_select")?.value ?? "-";
-
-  // GPS 라인 (TR Safety Scale 아래에 바로 출력)
-  let gpsLine = gpsErrorMsg || "데이터 없음";
-  if (gpsData && gpsData.lat!=null && gpsData.lon!=null){
-    const roadTypeStr = gpsData.isHighway ? "고속도로" : "시내";
-    const spd = (gpsData.speed!=null && Number.isFinite(gpsData.speed)) ? gpsData.speed : null;
-    gpsLine = `lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${spd!=null?spd.toFixed(2):"N/A"}, roadType=${roadTypeStr}`;
-  }
-
-  // T맵 라인 (TR Safety Scale 아래 GPS 다음 줄)
-  let tmapLine = "데이터 없음";
-  if (latestRoadData){
-    const speed = (latestRoadData.speed ?? "-");
-    const congestion = (latestRoadData.congestion ?? "-");
-    const roadType = (latestRoadData.roadType ?? "-");
-    const distance = (latestRoadData.distance ?? "-");
-    const updateTime = latestRoadData.updateTime;
-    const stamp = updateTime ? updateTime : new Date().toLocaleString();
-    const label = updateTime ? "업데이트" : "수신";
-    tmapLine = `[속도] ${speed} km/h, [혼잡도] ${congestion}, [도로유형] ${roadType}, [구간거리] ${distance} m, [${label}] ${stamp}`;
-  }
-
-  detailsDiv.innerHTML = `
-    <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
-    <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance" style="color:#fff;">${state.distanceProfile}</span><br>
-    <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel" style="color:#fff;">${state.accelProfile}</span><br>
-    <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost" style="color:#fff;">${accelBoostVal}%</span><br>
-    <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span><br>
-    <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
-    <strong style="color:orange;">GPS:</strong> <span id="profile_gps" class="small" style="color:#9fd3ff;">${gpsLine}</span><br>
-    <strong style="color:orange;">T맵:</strong> <span id="profile_tmap" class="small" style="color:#9fd3ff;">${tmapLine}</span><br>
-
-    <div style="margin-top:8px; border-top:1px solid #555; padding-top:8px;">
-      <span class="badge">고급 파라메타</span>
-      <div><b>AgilityBump</b> <span class="hl">${agilityVal}</span> <span class="small">· 범위 0.00~0.10 (권장 0.00~0.06)</span></div>
-      <div><b>GlideAggressiveness</b> <span class="hl">${glideVal}</span> <span class="small">· 범위 0~1</span></div>
-      <div><b>JerkLimit</b> <span class="hl">${jerkVal}</span> <span class="small">· 범위 0.1~10.0 m/s³</span></div>
-    </div>
-  `;
-}
-
-/* ───────────────── 커스텀 판정/저장 ───────────────── */
-function detectCustomAndSave(){
-  const state = getCurrentState();
-  let matchedKey = null;
-  Object.keys(PROFILES).forEach(key=>{
-    const p = PROFILES[key];
-    if (p.distanceProfile===state.distanceProfile &&
-        p.accelProfile   ===state.accelProfile &&
-        String(p.minTR)  ===state.minTR &&
-        String(p.globalDfMod)===state.globalDfMod){
-      matchedKey = key;
-    }
-  });
-  const k = matchedKey || "custom";
-  createProfileButtons(k, getRoadCategoryFromGpsData(latestGpsData));
-  updateProfileDetails(k, state, latestGpsData);
-  saveCurrentState(k);
-}
-
-/* ───────────────── 프로파일 적용 ───────────────── */
-function applyProfile(name, categoryHint=null){
-  const p = PROFILES[name]; if (!p) return;
-  createProfileButtons(name, categoryHint ?? getRoadCategoryFromGpsData(latestGpsData));
-  createButtons("dist_buttons", DIST_OPTIONS,  p.distanceProfile);
-  createButtons("accel_buttons", ACCEL_OPTIONS, p.accelProfile);
-  createSelect("minTR_select",   MIN_TR_OPTIONS,    p.minTR);
-  createSelect("globalDF_select",GLOBAL_DF_OPTIONS, p.globalDfMod);
-  updateProfileDetails(name, getCurrentState(), latestGpsData);
-  saveCurrentState(name);
-}
-
-/* ───────────────── 운전자 스타일(자동 로드) ───────────────── */
+// ===== 운전자 스타일 표시 =====
 async function loadDriverStyle(){
   try{
     const r = await fetch('/static/df_driver_style.json?ts='+Date.now());
     const d = await r.json();
-    if (typeof d.brake_bias === 'number') {
-      document.getElementById('brake_val').textContent = d.brake_bias.toFixed(2);
-      document.getElementById('brake_slider').value = d.brake_bias;
-    }
-    if (typeof d.accel_bias === 'number') {
-      document.getElementById('accel_val').textContent = d.accel_bias.toFixed(2);
-      document.getElementById('accel_slider').value = d.accel_bias;
-    }
-  }catch(e){ /* 조용히 무시 */ }
+    document.getElementById('brake_val').textContent = d.brake_bias.toFixed(2);
+    document.getElementById('accel_val').textContent = d.accel_bias.toFixed(2);
+    document.getElementById('brake_slider').value = d.brake_bias;
+    document.getElementById('accel_slider').value = d.accel_bias;
+  }catch(e){}
 }
 
-/* ───────────────── GPS/도로 자동 갱신 ───────────────── */
+// ===== GPS/도로 자동 갱신 =====
+let latestGpsData = null, gpsInterval=null, roadInterval=null, latestRoadData=null;
+
+// --- 티맵 도로상태 영역 생성 & 렌더러 ---
+function ensureRoadSpan() {
+  const detailsDiv = document.getElementById("profile_details");
+  let roadSpan = document.getElementById("road_status");
+  if (!roadSpan) {
+    const br = document.createElement("br");
+    const label = document.createElement("strong");
+    label.style.color = "orange";
+    label.textContent = "도로 상태: ";
+    roadSpan = document.createElement("span");
+    roadSpan.id = "road_status";
+    detailsDiv.appendChild(br);
+    detailsDiv.appendChild(label);
+    detailsDiv.appendChild(roadSpan);
+  }
+  return roadSpan;
+}
+
+function renderRoadStatus() {
+  const roadSpan = document.getElementById("road_status") || ensureRoadSpan();
+
+  if (!latestRoadData) {
+    roadSpan.textContent = "데이터 없음";
+    return;
+  }
+  const speed = (latestRoadData.speed ?? "-");
+  const congestion = (latestRoadData.congestion ?? "-");
+  const roadType = (latestRoadData.roadType ?? "-");
+  const distance = (latestRoadData.distance ?? "-");
+
+  const updateTime = latestRoadData.updateTime;
+  const stamp = updateTime ? updateTime : new Date().toLocaleString();
+  const label = updateTime ? "업데이트" : "수신";
+
+  roadSpan.textContent =
+    `[속도] ${speed} km/h, [혼잡도] ${congestion}, ` +
+    `[도로유형] ${roadType}, [구간거리] ${distance} m, ` +
+    `[${label}] ${stamp}`;
+}
+
 function startGPSAutoUpdate(intervalMs=1000){
   if (gpsInterval) clearInterval(gpsInterval);
   gpsInterval = setInterval(async()=>{
@@ -490,66 +519,56 @@ function startGPSAutoUpdate(intervalMs=1000){
     try{
       const ctrl = new AbortController();
       const t = setTimeout(()=>ctrl.abort(), 5000);
-      const res = await fetch("/gps_status", { signal: ctrl.signal, cache:"no-store" });
+      const res = await fetch("/gps_status", { signal: ctrl.signal });
       clearTimeout(t);
       if (!res.ok) throw new Error("GPS fetch failed: "+res.status);
       const data = await res.json();
       const lat = typeof data.lat==="number" ? data.lat : (parseFloat(data.lat) || null);
       const lon = typeof data.lon==="number" ? data.lon : (parseFloat(data.lon) || null);
-      const speed = typeof data.speed==="number" ? data.speed : (data.speed!=null ? parseFloat(data.speed) : null);
-      if (lat!=null && lon!=null){
-        latestGpsData = { lat, lon, speed: Number.isFinite(speed)?speed:null, isHighway: !!data.isHighway, raw:data };
+      const speed = typeof data.speed==="number" ? data.speed : (parseFloat(data.speed) || null);
+      if (lat!=null && lon!=null && speed!=null){
+        latestGpsData = { lat, lon, speed, isHighway: data.isHighway ?? false, raw: data };
         gpsToPass = latestGpsData;
       }else{
         gpsErrorMsg = "GPS 신호 없음";
       }
     }catch(err){
-      gpsErrorMsg = "GPS 오류";
+      gpsErrorMsg = "GPS 오류: " + err.message;
     }
+
+    refreshProfileButtonsByRoadType(latestGpsData);
+
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const profileKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
       : "custom";
     const state = getCurrentState();
     updateProfileDetails(profileKey, state, gpsToPass, gpsErrorMsg);
-    refreshProfileButtonsByRoadType(latestGpsData);
   }, intervalMs);
 }
+
 function startRoadAutoUpdate(intervalMs=120000){
   if (roadInterval) clearInterval(roadInterval);
   roadInterval = setInterval(async()=>{
     try{
       const ctrl = new AbortController();
       const t = setTimeout(()=>ctrl.abort(), 5000);
-      const res = await fetch("/current_road_status", { signal: ctrl.signal, cache:"no-store" });
+      const res = await fetch("/current_road_status", { signal: ctrl.signal });
       clearTimeout(t);
       if (!res.ok) throw new Error("Road fetch failed: "+res.status);
       const data = await res.json();
-      latestRoadData = (data && data.features && data.features.length>0) ? data.features[0] : (isObj(data)?data:null);
+      latestRoadData = (data.features && data.features.length>0) ? data.features[0] : null;
     }catch(e){ latestRoadData = null; }
-    // 프로파일 박스의 T맵 라인 갱신
+
     const selectedBtn = document.querySelector("#profile_buttons .selected");
-    const profileKey = (selectedBtn && selectedBtn.textContent)
+    const currentKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
       : "custom";
-    updateProfileDetails(profileKey, getCurrentState(), latestGpsData);
+    if (currentKey === "tmap") renderRoadStatus();
   }, intervalMs);
 }
-function refreshProfileButtonsByRoadType(gps){
-  const category = getRoadCategoryFromGpsData(gps);
-  if (category === lastRoadCategory) return;
-  const selectedBtn = document.querySelector("#profile_buttons .selected");
-  const currentKey = selectedBtn ? profileKeyByLabel(selectedBtn.textContent.trim()) : "custom";
-  const allowed = allowedKeysFor(category);
-  let nextKey = currentKey;
-  if (!allowed.includes(currentKey)) {
-    nextKey = category === "highway" ? "auto_highway" : (category === "city" ? "auto_city" : "custom");
-  }
-  createProfileButtons(nextKey, category);
-  lastRoadCategory = category;
-}
 
-/* ───────────────── accelBoost, 고급 파라메타 저장 ───────────────── */
+// ===== accelBoost =====
 async function loadAccelBoost(){
   try{
     const r = await fetch("/get_params");
@@ -558,8 +577,14 @@ async function loadAccelBoost(){
   }catch(e){
     document.getElementById("accelBoost_select").value = "0";
   }
-  updateProfileDetails(document.querySelector("#profile_buttons .selected") ? profileKeyByLabel(document.querySelector("#profile_buttons .selected").textContent.trim()) || "custom" : "custom", getCurrentState(), latestGpsData);
+
+  const selectedBtn = document.querySelector("#profile_buttons .selected");
+  const currentKey = (selectedBtn && selectedBtn.textContent)
+    ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
+    : "custom";
+  updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
 }
+
 function bindAccelBoost(){
   const sel = document.getElementById("accelBoost_select");
   sel.addEventListener("change", async ()=>{
@@ -568,6 +593,7 @@ function bindAccelBoost(){
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({ accelBoost: val })
     }).catch(()=>{});
+
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const currentKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
@@ -575,34 +601,14 @@ function bindAccelBoost(){
     updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
   });
 }
-async function saveAdvancedParams(){
-  const agility = document.getElementById("agility_select").value;
-  const glide   = document.getElementById("glide_select").value;
-  const jerk    = document.getElementById("jerk_select").value;
-  try{
-    await fetch("/update_params", {
-      method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({
-        AgilityBump: agility,
-        GlideAggressiveness: glide,
-        JerkLimit: jerk
-      })
-    });
-  }catch(e){}
-  const selectedBtn = document.querySelector("#profile_buttons .selected");
-  const currentKey = (selectedBtn && selectedBtn.textContent)
-    ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
-    : "custom";
-  updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
-}
 
-/* ───────────────── 티맵 권고: 자동 로드 + 토글 적용 ───────────────── */
+// 추천값 조회(정규화/캐시/표시) — 페이지 로드시 자동 호출
 async function fetchDecision(){
   const box = document.getElementById("decision_box");
   box.style.display = "block";
   box.textContent = "불러오는 중...";
   try{
-    const r = await fetch("/traffic_decision", { cache:"no-store" });
+    const r = await fetch("/traffic_decision");
     const j = await r.json();
     lastDecision = {
       ...j,
@@ -616,6 +622,8 @@ async function fetchDecision(){
     box.textContent = "권고값을 가져오지 못했습니다.";
   }
 }
+
+// 추천값 적용/해제 토글
 async function applyDecision(){
   try{
     if (!lastDecision) await fetchDecision();
@@ -637,7 +645,7 @@ async function applyDecision(){
           minTR:        j.minTR,
           globalDfMod:  j.globalDfMod
         })
-      }).catch(()=>{});
+      });
 
       createButtons("dist_buttons",  DIST_OPTIONS,  j.distanceProfile);
       setButtonsSelected("dist_buttons", j.distanceProfile);
@@ -649,6 +657,7 @@ async function applyDecision(){
       createSelect("globalDF_select", GLOBAL_DF_OPTIONS, j.globalDfMod);
 
       updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
+
       renderDecisionBoxContent(j, "✓ 추천값이 현재 설정에 적용되었습니다. (다시 누르면 해제)");
       decisionApplied = true;
       setApplyButtonActive(true);
@@ -664,7 +673,7 @@ async function applyDecision(){
           minTR:        s.minTR,
           globalDfMod:  s.globalDfMod
         })
-      }).catch(()=>{});
+      });
 
       createButtons("dist_buttons",  DIST_OPTIONS,  s.distanceProfile);
       setButtonsSelected("dist_buttons", s.distanceProfile);
@@ -686,32 +695,20 @@ async function applyDecision(){
   }
 }
 
-/* ───────────────── 초기 로드 ───────────────── */
+// ===== 초기 로드 =====
 async function onLoad(){
-  // 프로파일 버튼(초기엔 GPS 미확정이라 tmap/custom만)
-  createProfileButtons("custom", null);
+  loadDriverStyle(); setInterval(loadDriverStyle, 10000);
 
-  // 메인 옵션들
+  createProfileButtons("custom", null);
   createButtons("dist_buttons", DIST_OPTIONS,  "AUTO");
   createButtons("accel_buttons", ACCEL_OPTIONS, "AUTO");
   createSelect("minTR_select",   MIN_TR_OPTIONS,    "1.0");
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, "1.0");
+  updateProfileDetails("custom", getCurrentState());
+  setApplyButtonActive(false);
 
-  // 고급 파라메타 UI
-  createSelectSimple("agility_select", AGILITY_OPTIONS, "0.02", saveAdvancedParams);
-  createSelectSimple("glide_select",   GLIDE_OPTIONS,   "0.50", saveAdvancedParams);
-  createSelectSimple("jerk_select",    JERK_OPTIONS,    "3.00", saveAdvancedParams);
-
-  // accelBoost
-  await loadAccelBoost();
-  bindAccelBoost();
-
-  // 드라이버 성향 자동 로드 + 주기 갱신
-  loadDriverStyle(); setInterval(loadDriverStyle, 10000);
-
-  // 서버 기본값 있으면 반영
   try{
-    const r = await fetch("/get_params", { cache:"no-store" });
+    const r = await fetch("/get_params");
     const d = await r.json();
     const state = {
       distanceProfile: canonicalDistance(d.DynamicTRGap || "AUTO"),
@@ -725,29 +722,17 @@ async function onLoad(){
     createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
     createSelect("minTR_select",   MIN_TR_OPTIONS,    state.minTR);
     createSelect("globalDF_select",GLOBAL_DF_OPTIONS, state.globalDfMod);
+    updateProfileDetails(state.currentProfile, state);
+  }catch(e){}
 
-    // 고급 파라메타 초기값
-    if (d.AgilityBump!=null) document.getElementById("agility_select").value = Number(d.AgilityBump).toFixed(2);
-    if (d.GlideAggressiveness!=null) document.getElementById("glide_select").value = Number(d.GlideAggressiveness).toFixed(2);
-    if (d.JerkLimit!=null){
-      const v = Number(d.JerkLimit);
-      const candidates = JERK_OPTIONS.map(parseFloat);
-      let best = candidates[0], diff = Math.abs(v-best);
-      candidates.forEach(c=>{ const df=Math.abs(v-c); if(df<diff){diff=df; best=c;} });
-      document.getElementById("jerk_select").value = best.toFixed(2);
-    }
+  await loadAccelBoost();
+  bindAccelBoost();
 
-    updateProfileDetails(state.currentProfile, state, latestGpsData);
-  }catch(e){
-    updateProfileDetails("custom", getCurrentState(), latestGpsData);
-  }
-
-  // T맵 권고: 기본 표시
-  fetchDecision();
   document.getElementById("btn_apply_decision").onclick = applyDecision;
-  setApplyButtonActive(false);
 
-  // GPS/도로상태 자동 갱신 시작
+  // 페이지 로드시 추천값 자동 표시
+  fetchDecision();
+
   startGPSAutoUpdate();
   startRoadAutoUpdate();
 }
