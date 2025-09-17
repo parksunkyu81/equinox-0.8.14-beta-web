@@ -248,6 +248,7 @@ def traffic_updater():
 
 
 # ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
+# ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
 def decide_params_from_traffic(tr):
     """
     반환 형식:
@@ -256,11 +257,9 @@ def decide_params_from_traffic(tr):
       - accelProfile ∈ {"ECO","NORMAL","SPORT","TRAFFIC"}
       - distanceProfile ∈ {"LONG","MEDIUM","SHORT"}
       - basis: 근거 (사람이 읽기 쉬운 텍스트 + 원시 값)
+      - applyEnabled: 근거가 정상일 때 True → 프론트에서 버튼 활성화 용
     """
-
-    # ---- 내부 헬퍼(전역 오염 방지용) ----
     def _to_congestion_code(v):
-        # 숫자/문자 모두 허용 (0~4 or "원활/서행/지체/정체/자료없음")
         mapping = {"자료없음":0, "원활":1, "서행":2, "지체":3, "정체":4}
         if isinstance(v, (int, float)):
             try: return int(v)
@@ -273,7 +272,6 @@ def decide_params_from_traffic(tr):
         return 0
 
     def _secs_since_update(ts_str):
-        # "YYYY-MM-DD HH:MM:SS" (KST) → 경과초
         if not ts_str: return None
         try:
             dt = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
@@ -282,15 +280,16 @@ def decide_params_from_traffic(tr):
             return None
 
     def _neutral(basis):
-        return {
+        out = {
             "minTR": "1.30",
             "globalDfMod": "1.00",
             "accelProfile": "NORMAL",
             "distanceProfile": "MEDIUM",
-            "basis": basis
+            "basis": basis,
+            "applyEnabled": False
         }
+        return out
 
-    # ---- 입력 검증 ----
     if not tr or not tr.get("features"):
         return _neutral({"reason": "no_traffic_data"})
 
@@ -299,34 +298,29 @@ def decide_params_from_traffic(tr):
     cong = _to_congestion_code(cong_raw)
     spd = f.get("speed", None)
     dist = f.get("distance", None)
-    rtyp = f.get("roadType", None)  # 코드("001","002","004",...)가 들어옴
+    rtyp = f.get("roadType", None)
     ts = f.get("updateTime", None)
 
-    # 속도 보정(없으면 GPS로 폴백)
     try:
         gps_speed = float(last_gps_status.get("speed") or 0.0)
     except Exception:
         gps_speed = 0.0
     speed = spd if isinstance(spd, (int, float)) else gps_speed
 
-    # 신뢰도: 거리/신선도/속도
     age_s = _secs_since_update(ts)
-    close_ok = (dist is None) or (isinstance(dist, (int, float)) and dist <= 250)   # 250m 이내면 OK
-    fresh_ok = (age_s is None) or (age_s <= 300)                                     # 5분 이내면 OK
+    close_ok = (dist is None) or (isinstance(dist, (int, float)) and dist <= 250)
+    fresh_ok = (age_s is None) or (age_s <= 300)  # 5분
     speed_ok = (isinstance(speed, (int, float)) and speed >= 0)
     conf_score = int(bool(close_ok)) + int(bool(fresh_ok)) + int(bool(speed_ok))
     confidence = "high" if conf_score == 3 else ("mid" if conf_score == 2 else "low")
 
-    # 고속도로 여부: 반드시 제공된 get_is_highway()만 사용
     is_hw = bool(get_is_highway())
 
-    # ---- 기본값(중립) ----
     minTR = 1.30
     df = 1.00
-    dprof = "MEDIUM"   # {LONG, MEDIUM, SHORT}
-    aprof = "NORMAL"   # {ECO, NORMAL, SPORT, TRAFFIC}
+    dprof = "MEDIUM"
+    aprof = "NORMAL"
 
-    # ---- 혼잡도 우선 로직 ----
     if cong == 1:  # 원활
         if is_hw:
             dprof = "LONG"
@@ -357,18 +351,17 @@ def decide_params_from_traffic(tr):
         minTR = 1.80
         df = 0.92
         if is_hw and speed >= 70:
-            # 실제 속도가 높으면 과보수 방지
-            minTR = 1.70
+            minTR = 1.70  # 과보수 방지
 
     elif cong == 4:  # 정체
         dprof = "LONG"; aprof = "ECO"
         minTR = 2.00
         df = 0.90
 
-    else:  # 0 또는 불명
+    else:  # 0/불명
         minTR = 1.30; df = 1.00; dprof = "MEDIUM"; aprof = "NORMAL"
 
-    # ---- 속도 기반 미세 보정(혼잡도 결정을 해치지 않게) ----
+    # 속도 미세 보정
     if speed_ok:
         if speed <= 20:
             minTR = max(minTR, 2.00)
@@ -383,10 +376,9 @@ def decide_params_from_traffic(tr):
             dprof = "LONG"
             aprof = "SPORT"
 
-    # ---- 신뢰도 낮으면 과한 보정 억제 ----
+    # 신뢰도 낮으면 과한 보정 억제
     if confidence == "low":
         if cong <= 1:
-            # 데이터 애매 + 원활/불명 → 완전 중립
             return _neutral({
                 "congestion": get_congestion_text(cong),
                 "speed": float(speed) if speed_ok else None,
@@ -396,7 +388,6 @@ def decide_params_from_traffic(tr):
                 "isHighway": is_hw,
                 "confidence": confidence
             })
-        # 서행 이상이면 완전 중립까진 아니고 보수값만 유지
         minTR = max(minTR, 1.50 if cong >= 2 else 1.30)
         df = 0.95 if cong == 2 else (0.92 if cong == 3 else (0.90 if cong == 4 else 1.00))
         if aprof == "SPORT":
@@ -404,7 +395,7 @@ def decide_params_from_traffic(tr):
         if dprof == "SHORT":
             dprof = "MEDIUM"
 
-    # ---- 서버 클램프 범위 준수 ----
+    # 서버 클램프
     try:
         minTR = max(0.50, min(3.00, float(minTR)))
         df = max(0.50, min(1.50, float(df)))
@@ -412,22 +403,32 @@ def decide_params_from_traffic(tr):
         minTR, df = 1.30, 1.00
 
     basis = {
-        "congestion": get_congestion_text(cong),   # "원활/서행/지체/정체/자료없음"
+        "congestion": get_congestion_text(cong),
         "speed": float(speed) if speed_ok else None,
-        "roadType": get_road_type_text(rtyp),      # 사람이 읽는 라벨
+        "roadType": get_road_type_text(rtyp),
         "distance": dist,
         "updateTime": ts,
         "isHighway": is_hw,
         "confidence": confidence
     }
 
+    # 버튼 활성화 조건: 근거 1개 이상 + 신뢰도 mid/high
+    good_cong = basis["congestion"] in ("원활","서행","지체","정체")
+    good_speed = isinstance(basis["speed"], (int, float))
+    good_road = basis["roadType"] and basis["roadType"] != "-"
+    good_dist = basis["distance"] is not None
+    apply_enabled = (good_cong or good_speed or good_road or good_dist) and (confidence in ("mid","high"))
+
     return {
         "minTR": f"{minTR:.2f}",
         "globalDfMod": f"{df:.2f}",
         "accelProfile": aprof,
         "distanceProfile": dprof,
-        "basis": basis
+        "basis": basis,
+        "applyEnabled": apply_enabled,   # ★ 프론트가 이 값으로 버튼 활성화
+        "profile": "tmap"                # 적용 시 currentProfile 로 사용
     }
+
 
 
 # ------------------ Flask Endpoints ------------------
@@ -459,6 +460,42 @@ def current_road_status():
 @app.route("/traffic_decision")
 def traffic_decision():
     return jsonify(decide_params_from_traffic(latest_traffic))
+
+@app.route("/apply_traffic_decision", methods=["POST"])
+def apply_traffic_decision():
+    dec = decide_params_from_traffic(latest_traffic)
+    if not dec.get("applyEnabled", False):
+        return jsonify({
+            "status": "blocked",
+            "reason": "basis_not_ready",
+            "decision": dec
+        }), 409
+
+    # 저장 값 구성
+    acc = dec["accelProfile"]
+    dist = dec["distanceProfile"]
+    mintr = _clamp_float(dec["minTR"], 0.50, 3.00, digits=2)
+    gdf   = _clamp_float(dec["globalDfMod"], 0.50, 1.50, digits=2)
+
+    data = load_params()
+    data["AccelControl"]  = str(acc);  params.put("AccelControl", str(acc))
+    data["DynamicTRGap"]  = str(dist); params.put("DynamicTRGap", str(dist))
+    data["minTR"]         = mintr;     params.put("minTR", mintr)
+    data["globalDfMod"]   = gdf;       params.put("globalDfMod", gdf)
+    data["currentProfile"]= "tmap";    params.put("currentProfile", "tmap")
+    save_params(data)
+
+    return jsonify({
+        "status": "ok",
+        "applied": {
+            "AccelControl": acc,
+            "DynamicTRGap": dist,
+            "minTR": mintr,
+            "globalDfMod": gdf,
+            "currentProfile": "tmap"
+        },
+        "decision": dec
+    })
 
 @app.route("/update_json", methods=["POST"])
 def update_json():
