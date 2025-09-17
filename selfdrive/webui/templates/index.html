@@ -42,8 +42,7 @@ p { color: #ccc; }
   .radio-group { flex-direction: column; }
   .select-inline { flex-direction: column; align-items: flex-start; }
 }
-.small { font-size: 12px; opacity: 0.75; }
-.inline-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.small { font-size: 12px; opacity: 0.85; color:#cfcfcf; }
 .box { background:#222; border:1px solid #555; border-radius:8px; padding:10px; font-size:14px; }
 .subgrid-3 { display:grid; grid-template-columns: 1fr; gap:12px; }
 .kv { display:flex; justify-content:space-between; gap:8px; font-size:12px; color:#ddd; margin-top:6px; }
@@ -116,7 +115,7 @@ p { color: #ccc; }
   <div class="small">* 가속 응답을 +0/5/10/15%로 상향합니다. 프로파일(AccelControl)은 변경되지 않습니다.</div>
 </div>
 
-<!-- ✅ 추가: 필터/보정 모듈 (Agility / Glide / Jerk) -->
+<!-- 필터/보정 모듈 (Agility / Glide / Jerk) -->
 <div class="section-box">
   <h2>필터/보정 모듈</h2>
   <div class="subgrid-3">
@@ -152,7 +151,7 @@ p { color: #ccc; }
   </div>
 </div>
 
-<!-- 교통 권고 섹션 (버튼만 동작, 백엔드 없을 때도 안전) -->
+<!-- 교통 권고 섹션 -->
 <div class="section-box">
   <h2>T맵 교통 권고</h2>
   <button id="btn_apply_decision">추천값 적용</button>
@@ -160,20 +159,51 @@ p { color: #ccc; }
 </div>
 
 <script>
-// ===== 옵션 =====
+// ===== 옵션/프로파일 정의 =====
 const DIST_OPTIONS = ["LONG","MEDIUM","SHORT","AUTO"];
 const ACCEL_OPTIONS = ["ECO","NORMAL","SPORT","TRAFFIC","AUTO"];
 const MIN_TR_OPTIONS = ["0.6","0.7","0.8","0.9","1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0"];
 const GLOBAL_DF_OPTIONS = ["1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0","2.1","2.2","2.3","2.4","2.5"];
 
-// ✅ 추가 파라메타 옵션
+// 고급 파라메타 옵션
 const AGILITY_OPTIONS = ["0.00","0.02","0.04","0.06","0.08","0.10"];
 const GLIDE_OPTIONS   = ["0.00","0.25","0.50","0.75","1.00"];
 const JERK_OPTIONS    = ["0.50","1.00","1.50","2.00","2.50","3.00","3.50","4.00","5.00"];
 
-// ===== no-op 스텁 (백엔드 미연동 시 에러 방지) =====
-function saveCurrentState(){/* no-op */}
-async function safeFetch(url, opts){ try{ return await fetch(url, opts); }catch{ return { ok:false, json:async()=>({}) }; }}
+// 프로파일 프리셋 & 이름
+const PROFILES = {
+  city_heavy:    {distanceProfile:"SHORT",  accelProfile:"TRAFFIC", minTR:"1.0", globalDfMod:"0.9"},
+  city_free:     {distanceProfile:"MEDIUM", accelProfile:"NORMAL",  minTR:"1.2", globalDfMod:"1.0"},
+  auto_city:     {distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.5", globalDfMod:"1.8"},
+  highway_heavy: {distanceProfile:"MEDIUM", accelProfile:"ECO",     minTR:"1.5", globalDfMod:"0.95"},
+  highway_free:  {distanceProfile:"LONG",   accelProfile:"SPORT",   minTR:"2.0", globalDfMod:"1.0"},
+  auto_highway:  {distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.2", globalDfMod:"1.5"},
+  tmap:          {distanceProfile:"AUTO",   accelProfile:"TRAFFIC", minTR:"1.3", globalDfMod:"1.0"}
+};
+const PROFILE_NAMES = {
+  city_heavy:"막히는 시내", city_free:"안 막히는 시내", auto_city:"자동 시내",
+  highway_heavy:"막히는 고속도로", highway_free:"안 막히는 고속도로",
+  auto_highway:"자동 고속도로", custom:"커스텀", tmap:"티맵 교통"
+};
+
+// 상태
+let decisionApplied = false;
+let prevStateBeforeDecision = null;
+let lastDecision = null;
+
+// ===== no-op 스텁(백엔드 없어도 죽지 않도록) =====
+function saveCurrentState(){ /* no-op */ }
+async function fetchDecision(){
+  const box = document.getElementById("decision_box");
+  box.style.display = "block";
+  lastDecision = { accelProfile:"TRAFFIC", distanceProfile:"AUTO", minTR:"1.3", globalDfMod:"1.0" };
+  box.innerHTML = `
+    <div><b>추천 accelProfile</b>: ${lastDecision.accelProfile}</div>
+    <div><b>추천 distanceProfile</b>: ${lastDecision.distanceProfile}</div>
+    <div><b>추천 minTR</b>: ${lastDecision.minTR}</div>
+    <div><b>추천 globalDfMod</b>: ${lastDecision.globalDfMod}</div>
+  `;
+}
 
 // ===== UI 유틸 =====
 function createButtons(containerId, options, selectedValue){
@@ -187,8 +217,8 @@ function createButtons(containerId, options, selectedValue){
     btn.onclick = ()=>{
       Array.from(container.children).forEach(b=>b.classList.remove("selected"));
       btn.classList.add("selected");
-      updateProfileDetails();
-      saveCurrentState();
+      updateProfileDetails("custom", getCurrentState(), latestGpsData);
+      saveCurrentState("custom");
     };
     container.appendChild(btn);
   });
@@ -203,7 +233,7 @@ function createSelect(selectId, options, selectedValue, onChange){
     if (opt===sel) o.selected = true;
     select.appendChild(o);
   });
-  select.onchange = onChange || (()=>{ updateProfileDetails(); saveCurrentState(); });
+  select.onchange = onChange || (()=>{ updateProfileDetails("custom", getCurrentState(), latestGpsData); saveCurrentState("custom"); });
 }
 
 // ===== 상태 읽기 =====
@@ -212,87 +242,127 @@ function getCurrentState(){
     distanceProfile: document.querySelector("#dist_buttons .selected")?.textContent || "AUTO",
     accelProfile:    document.querySelector("#accel_buttons .selected")?.textContent || "AUTO",
     minTR:           String(document.getElementById("minTR_select").value || "1.0"),
-    globalDfMod:     String(document.getElementById("globalDF_select").value || "1.0"),
-    accelBoost:      parseInt(document.getElementById("accelBoost_select").value || "0", 10),
-    agility:         document.getElementById("agility_select")?.value ?? "-",
-    glide:           document.getElementById("glide_select")?.value ?? "-",
-    jerk:            document.getElementById("jerk_select")?.value ?? "-"
+    globalDfMod:     String(document.getElementById("globalDF_select").value || "1.0")
   };
 }
 
-// ===== 현재 프로파일 영역 업데이트 (여기에 세 값 표시) =====
-function updateProfileDetails(){
-  const s = getCurrentState();
-  const details = document.getElementById("profile_details");
-  details.innerHTML = `
-    <strong style="color:orange;">프로파일:</strong> <span>커스텀</span><br>
-    <strong style="color:orange;">Distance Profile:</strong> <span style="color:#fff;">${s.distanceProfile}</span><br>
-    <strong style="color:orange;">Accel Profile:</strong> <span style="color:#fff;">${s.accelProfile}</span><br>
-    <strong style="color:orange;">Accel Boost:</strong> <span style="color:#fff;">${s.accelBoost}%</span><br>
-    <strong style="color:orange;">Min TR:</strong> <span style="color:#fff;">${s.minTR}</span><br>
-    <strong style="color:orange;">TR Safety Scale:</strong> <span style="color:#fff;">${s.globalDfMod}</span><br>
+// ===== 현재 프로파일 표시 (GPS + 추가 파라메타 함께) =====
+function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
+  const detailsDiv = document.getElementById("profile_details");
+
+  // 추가 파라메타 현재값
+  const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
+  const agilityVal = document.getElementById("agility_select")?.value ?? "-";
+  const glideVal   = document.getElementById("glide_select")?.value ?? "-";
+  const jerkVal    = document.getElementById("jerk_select")?.value ?? "-";
+
+  // GPS 텍스트
+  let gpsText = gpsErrorMsg || "NO DATA";
+  if (gpsData && gpsData.lat!=null && gpsData.lon!=null){
+    const roadTypeStr = gpsData.isHighway ? "고속도로" : "시내";
+    const spd = (gpsData.speed!=null && Number.isFinite(gpsData.speed)) ? gpsData.speed : null;
+    gpsText = `lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${spd!=null?spd.toFixed(2):"N/A"}, roadType=${roadTypeStr}`;
+  }
+
+  detailsDiv.innerHTML = `
+    <strong style="color:orange;">프로파일:</strong> <span>${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
+    <strong style="color:orange;">Distance Profile:</strong> <span style="color:#fff;">${state.distanceProfile}</span><br>
+    <strong style="color:orange;">Accel Profile:</strong> <span style="color:#fff;">${state.accelProfile}</span><br>
+    <strong style="color:orange;">Accel Boost:</strong> <span style="color:#fff;">${accelBoostVal}%</span><br>
+    <strong style="color:orange;">Min TR:</strong> <span style="color:#fff;">${state.minTR}</span><br>
+    <strong style="color:orange;">TR Safety Scale:</strong> <span style="color:#fff;">${state.globalDfMod}</span><br>
 
     <div style="margin-top:8px; border-top:1px solid #555; padding-top:8px;">
       <span class="badge">고급 파라메타</span>
-      <div class="kv"><span>AgilityBump</span><span class="hl">${s.agility}</span></div>
+      <div class="kv"><span>AgilityBump</span><span class="hl">${agilityVal}</span></div>
       <div class="small">범위: 0.00~0.10 · 권장 0.00~0.06 · 출발/재가속 민첩성 가중치 (낮을수록 부드러움)</div>
 
-      <div class="kv"><span>GlideAggressiveness</span><span class="hl">${s.glide}</span></div>
+      <div class="kv"><span>GlideAggressiveness</span><span class="hl">${glideVal}</span></div>
       <div class="small">범위: 0~1 · 코스팅 성향 강도 (높을수록 더 오래 굴러감)</div>
 
-      <div class="kv"><span>JerkLimit (m/s³)</span><span class="hl">${s.jerk}</span></div>
+      <div class="kv"><span>JerkLimit (m/s³)</span><span class="hl">${jerkVal}</span></div>
       <div class="small">범위: 0.1~10.0 · 가/감속 변화율 제한 (낮을수록 승차감↑, 반응성↓)</div>
     </div>
+
+    <div class="small" style="margin-top:6px; color:#9fd3ff;">GPS: ${gpsText}</div>
   `;
 }
 
+// ===== GPS: 기존 소스 방식대로 서버에서 수신 =====
+let latestGpsData = null;
+let gpsInterval = null;
+
+// /gps_status 포맷 예시 가정: { lat: number|string, lon: number|string, speed: number|string, isHighway: boolean }
+function startGPSAutoUpdate(intervalMs=1000){
+  if (gpsInterval) clearInterval(gpsInterval);
+  gpsInterval = setInterval(async ()=>{
+    let gpsToPass = null, gpsErrorMsg = null;
+    try{
+      const ctrl = new AbortController();
+      const timeout = setTimeout(()=>ctrl.abort(), 4000); // 4초 타임아웃
+      const res = await fetch("/gps_status", { signal: ctrl.signal, cache: "no-store" });
+      clearTimeout(timeout);
+      if (!res.ok) throw new Error("HTTP "+res.status);
+      const data = await res.json();
+
+      const lat = typeof data.lat==="number" ? data.lat : parseFloat(data.lat);
+      const lon = typeof data.lon==="number" ? data.lon : parseFloat(data.lon);
+      const speed = typeof data.speed==="number" ? data.speed : (data.speed!=null ? parseFloat(data.speed) : null);
+      const isHighway = !!data.isHighway;
+
+      if (Number.isFinite(lat) && Number.isFinite(lon)){
+        latestGpsData = { lat, lon, speed: Number.isFinite(speed)?speed:null, isHighway, raw:data };
+        gpsToPass = latestGpsData;
+      }else{
+        gpsErrorMsg = "GPS 형식 오류";
+      }
+    }catch(err){
+      gpsErrorMsg = "GPS 수신 실패";
+    }
+
+    const state = getCurrentState();
+    updateProfileDetails("custom", state, gpsToPass, gpsErrorMsg);
+  }, intervalMs);
+}
+
 // ===== 초기 로드 =====
-async function onLoad(){
-  // 기본 버튼/셀렉트 구성 (먼저 생성)
-  createButtons("dist_buttons",  DIST_OPTIONS,  "AUTO");
+function onLoad(){
+  // 프로파일 버튼
+  const profileContainer = document.getElementById("profile_buttons");
+  ["custom","city_heavy","city_free","auto_city","highway_heavy","highway_free","auto_highway","tmap"].forEach(k=>{
+    const b=document.createElement("button");
+    b.textContent = PROFILE_NAMES[k];
+    if(k==="custom") b.classList.add("selected");
+    b.onclick=()=>{
+      Array.from(profileContainer.children).forEach(x=>x.classList.remove("selected"));
+      b.classList.add("selected");
+      updateProfileDetails(k, getCurrentState(), latestGpsData);
+    };
+    profileContainer.appendChild(b);
+  });
+
+  // Distance/Accel 버튼 & 셀렉트
+  createButtons("dist_buttons", DIST_OPTIONS,  "AUTO");
   createButtons("accel_buttons", ACCEL_OPTIONS, "AUTO");
   createSelect("minTR_select",   MIN_TR_OPTIONS,    "1.0");
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, "1.0");
-  document.getElementById("accelBoost_select").onchange = updateProfileDetails;
 
-  // ✅ 고급 파라메타 셀렉트 먼저 생성
-  createSelect("agility_select", AGILITY_OPTIONS, "0.02", updateProfileDetails);
-  createSelect("glide_select",   GLIDE_OPTIONS,   "0.50", updateProfileDetails);
-  createSelect("jerk_select",    JERK_OPTIONS,    "3.00", updateProfileDetails);
+  // accelBoost 반영
+  document.getElementById("accelBoost_select").onchange = ()=>updateProfileDetails("custom", getCurrentState(), latestGpsData);
 
-  // 백엔드 값 있으면 반영(없어도 조용히 통과)
-  const r = await safeFetch("/get_params");
-  if (r && r.ok){
-    const d = await r.json();
-    if (d){
-      if (d.AgilityBump) document.getElementById("agility_select").value = String(Number(d.AgilityBump).toFixed(2));
-      if (d.GlideAggressiveness!=null) document.getElementById("glide_select").value = Number(d.GlideAggressiveness).toFixed(2);
-      if (d.JerkLimit!=null){
-        const v = Number(d.JerkLimit);
-        // 옵션에 없을 수 있으니 가장 가까운 값으로 스냅
-        const candidates = JERK_OPTIONS.map(parseFloat);
-        let best = candidates[0], diff = Math.abs(v-best);
-        candidates.forEach(c=>{ const df=Math.abs(v-c); if(df<diff){diff=df; best=c;} });
-        document.getElementById("jerk_select").value = best.toFixed(2);
-      }
-    }
-  }
+  // 고급 파라메타 셀렉트 생성 + 변경 시 즉시 반영
+  createSelect("agility_select", AGILITY_OPTIONS, "0.02", ()=>updateProfileDetails("custom", getCurrentState(), latestGpsData));
+  createSelect("glide_select",   GLIDE_OPTIONS,   "0.50", ()=>updateProfileDetails("custom", getCurrentState(), latestGpsData));
+  createSelect("jerk_select",    JERK_OPTIONS,    "3.00", ()=>updateProfileDetails("custom", getCurrentState(), latestGpsData));
 
-  // ➜ 이제 표시 (생성 후 렌더!)
-  updateProfileDetails();
+  // 최초 렌더
+  updateProfileDetails("custom", getCurrentState(), latestGpsData);
 
-  // 권고 버튼 (데모)
-  document.getElementById("btn_apply_decision").onclick = ()=>{
-    const box = document.getElementById("decision_box");
-    box.style.display = "block";
-    box.innerHTML = `<div><b>추천값</b>이 표시되는 자리입니다. (데모)</div>`;
-  };
+  // 권고 버튼 데모
+  document.getElementById("btn_apply_decision").onclick = fetchDecision;
 
-  // 운전자 성향(데모 값)
-  document.getElementById('brake_val').textContent = '1.20';
-  document.getElementById('accel_val').textContent = '0.95';
-  document.getElementById('brake_slider').value = 1.20;
-  document.getElementById('accel_slider').value = 0.95;
+  // ✅ 서버에서 GPS 가져오기 시작 (기존 소스 방식)
+  startGPSAutoUpdate(1000);
 }
 
 window.onload = onLoad;
