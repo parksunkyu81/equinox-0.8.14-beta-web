@@ -737,6 +737,239 @@ async function adv_saveParams(){
   }catch(e){}
 }
 
+
+
+
+/* === TMAP TRAFFIC BRIDGE PATCH: 통신+적용 일원화 === */
+(function(){
+  // 1) Traffic 엔드포인트 후보(환경에 맞게 추가/수정 가능)
+  const TRAFFIC_ENDPOINTS = [
+    { url: '/traffic_decision' },                 // 기존 UI용
+    { url: '/traffic/recommendation' },          // 백엔드 라우팅 케이스
+    { url: 'http://127.0.0.1:7766/decision' },   // 로컬 Traffic 모듈
+    { url: 'http://localhost:7766/decision' }
+  ];
+  const REQ_TIMEOUT_MS = 5000;
+
+  // 2) 유틸
+  const toNum = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
+  const canonAccel = (v) => (window.canonicalAccel ? window.canonicalAccel(v) : String(v||'AUTO').toUpperCase());
+  const canonDist  = (v) => (window.canonicalDistance ? window.canonicalDistance(v) : String(v||'AUTO').toUpperCase());
+
+  function timeoutFetch(url, opts = {}) {
+    const ctrl = new AbortController();
+    const id = setTimeout(() => ctrl.abort(), REQ_TIMEOUT_MS);
+    return fetch(url, { ...opts, signal: ctrl.signal, cache:'no-store' })
+      .finally(() => clearTimeout(id));
+  }
+
+  // 3) 도로 데이터/근거 정규화
+  function normalizeRoadData(data){
+    if (!data) return null;
+    if (Array.isArray(data.features) && data.features.length) return normalizeRoadData(data.features[0]);
+    if (data && data.type === 'Feature' && data.properties)   return normalizeRoadData(data.properties);
+    const p = data.properties || data;
+    const speed      = toNum(p.speed ?? p.avg_speed ?? p.average_speed ?? p.spd);
+    const congestion = (p.congestion ?? p.level ?? p.traffic_level ?? p.jam ?? p.grade ?? null);
+    const roadType   = (p.roadType ?? p.road_type ?? p.type ?? p.roadclass ?? p.class ?? null);
+    const distance   = toNum(p.distance ?? p.len ?? p.length ?? p.segment ?? p.section_len);
+    const updateTime = (p.updateTime ?? p.updated ?? p.timestamp ?? p.collected ?? p.time ?? p.ts ?? null);
+    if ([speed,congestion,roadType,distance,updateTime].every(v=>v==null)) return null;
+    return { speed, congestion, roadType, distance, updateTime };
+  }
+
+  // 4) 권고값 정규화(서버마다 키가 달라도 흡수)
+  function normalizeDecision(raw){
+    if (!raw || typeof raw!=='object') return null;
+
+    // 다양한 스키마 흡수
+    const src = raw.recommendation || raw.params || raw;
+    const accel = src.accelProfile ?? src.AccelControl ?? src.accel ?? src.accel_mode;
+    const dist  = src.distanceProfile ?? src.DynamicTRGap ?? src.distance ?? src.distance_mode;
+    const minTR = src.minTR ?? src.min_tr ?? src.minTr;
+    const gdf   = src.globalDfMod ?? src.tr_safety_scale ?? src.dfmod ?? src.global_df;
+
+    const decision = {
+      accelProfile:    canonAccel(accel || 'AUTO'),
+      distanceProfile: canonDist(dist || 'AUTO'),
+      minTR:           String(minTR ?? '1.0'),
+      globalDfMod:     String(gdf ?? '1.0'),
+      basis:           raw.basis || raw.roadStatus || raw.features?.[0] || raw
+    };
+    // sanity check
+    if (!decision.accelProfile || !decision.distanceProfile) return null;
+    return decision;
+  }
+
+  // 5) Traffic와 통신(여러 엔드포인트 순차 시도)
+  async function fetchTrafficDecisionMulti(){
+    for (const ep of TRAFFIC_ENDPOINTS){
+      try{
+        const res = await timeoutFetch(ep.url);
+        if (!res.ok) continue;
+        const j = await res.json();
+        const d = normalizeDecision(j);
+        if (d) return d;
+      }catch(e){ /* try next */ }
+    }
+    return null;
+  }
+
+  // 6) UI 권고박스 렌더(기존 함수 재사용)
+  function renderDecision(dec, statusMsg){
+    if (typeof window.renderDecisionBoxContent === 'function') {
+      window.renderDecisionBoxContent(dec, statusMsg);
+    } else {
+      // 최소 표시
+      const box = document.getElementById('decision_box');
+      if (box){
+        box.style.display='block';
+        box.textContent = dec ? ('accel=' + dec.accelProfile + ', dist=' + dec.distanceProfile) : '권고값을 가져오지 못했습니다.';
+        if (statusMsg) box.insertAdjacentHTML('beforeend', `<div class="small" style="margin-top:6px;color:#ffeb3b">${statusMsg}</div>`);
+      }
+    }
+  }
+
+  // 7) 권고값 캐시 확보(없으면 백엔드 재조회)
+  async function ensureDecision(){
+    if (window.lastDecision) return true;
+    const d = await fetchTrafficDecisionMulti();
+    if (d){
+      window.lastDecision = d;
+      renderDecision(d);
+      return true;
+    }
+    renderDecision(null);
+    return false;
+  }
+
+  // 8) 버튼 활성/비활성 관리(근거 유무와 무관하게 “값”만 있으면 적용은 가능하게)
+  function enableApplyButton(enabled){
+    const btn = document.getElementById('btn_apply_decision');
+    if (!btn) return;
+    btn.disabled = !enabled;
+    btn.setAttribute('aria-disabled', String(!enabled));
+    btn.title = enabled ? '' : '권고값을 가져오지 못해 적용할 수 없습니다.';
+  }
+
+  // 9) 최종 적용/해제(현재 프로파일로 연계 저장까지 원샷)
+  async function applyDecisionStrict(){
+    const ok = await ensureDecision();
+    if (!ok){ enableApplyButton(false); return; }
+    enableApplyButton(true);
+
+    // 현재 선택된 프로파일 키
+    const selectedBtn = document.querySelector("#profile_buttons .selected");
+    const currentKey = (selectedBtn && selectedBtn.textContent)
+      ? (Object.keys(window.PROFILE_NAMES || {}).find(k => window.PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
+      : "custom";
+
+    // 권고값
+    const j = window.lastDecision;
+    const isApplying = !window.decisionApplied;
+
+    if (isApplying){
+      // 스냅샷
+      window.prevStateBeforeDecision = window.getCurrentState ? window.getCurrentState() : null;
+      window.prevProfileKeyBeforeDecision = currentKey;
+
+      // 서버 저장
+      try{
+        await fetch("/update_params", {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body: JSON.stringify({
+            AccelControl: j.accelProfile,
+            DynamicTRGap: j.distanceProfile,
+            minTR:        j.minTR,
+            globalDfMod:  j.globalDfMod,
+            currentProfile: "tmap"
+          })
+        });
+      }catch(e){ /* ignore network blips */ }
+
+      // UI 동기화
+      window.createButtons?.("dist_buttons",  window.DIST_OPTIONS,  j.distanceProfile);
+      window.setButtonsSelected?.("dist_buttons", j.distanceProfile);
+      window.createButtons?.("accel_buttons", window.ACCEL_OPTIONS, j.accelProfile);
+      window.setButtonsSelected?.("accel_buttons", j.accelProfile);
+      window.createSelect?.("minTR_select",    window.MIN_TR_OPTIONS,    j.minTR);
+      window.createSelect?.("globalDF_select", window.GLOBAL_DF_OPTIONS, j.globalDfMod);
+      window.createProfileButtons?.("tmap", window.lastRoadCategory);
+      if (window.updateProfileDetails && window.getCurrentState){
+        window.updateProfileDetails("tmap", window.getCurrentState(), window.latestGpsData);
+      }
+      window.saveCurrentState?.("tmap");
+      window.setApplyButtonActive?.(true);
+      window.decisionApplied = true;
+      renderDecision(j, "✓ 추천값이 현재 설정에 적용되었습니다. (다시 누르면 해제)");
+
+    } else {
+      // 원복
+      const s = window.prevStateBeforeDecision || (window.getCurrentState ? window.getCurrentState() : null) || {
+        distanceProfile:"AUTO", accelProfile:"AUTO", minTR:"1.0", globalDfMod:"1.0"
+      };
+      const restoreKey = window.prevProfileKeyBeforeDecision || "custom";
+
+      try{
+        await fetch("/update_params", {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body: JSON.stringify({
+            AccelControl: s.accelProfile,
+            DynamicTRGap: s.distanceProfile,
+            minTR:        s.minTR,
+            globalDfMod:  s.globalDfMod,
+            currentProfile: restoreKey
+          })
+        });
+      }catch(e){}
+
+      window.createButtons?.("dist_buttons",  window.DIST_OPTIONS,  s.distanceProfile);
+      window.setButtonsSelected?.("dist_buttons", s.distanceProfile);
+      window.createButtons?.("accel_buttons", window.ACCEL_OPTIONS, s.accelProfile);
+      window.setButtonsSelected?.("accel_buttons", s.accelProfile);
+      window.createSelect?.("minTR_select",    window.MIN_TR_OPTIONS,    s.minTR);
+      window.createSelect?.("globalDF_select", window.GLOBAL_DF_OPTIONS, s.globalDfMod);
+      window.createProfileButtons?.(restoreKey, window.lastRoadCategory);
+      if (window.updateProfileDetails && window.getCurrentState){
+        window.updateProfileDetails(restoreKey, window.getCurrentState(), window.latestGpsData);
+      }
+      window.saveCurrentState?.(restoreKey);
+      window.setApplyButtonActive?.(false);
+      window.decisionApplied = false;
+      renderDecision(window.lastDecision, "↩ 추천값 적용이 해제되어 원래 설정으로 복구되었습니다.");
+    }
+  }
+
+  // 10) 기존 함수에 브리지 주입(중복 핸들러 무시하고 단일 바인딩 유지)
+  window.fetchDecision = async function(){
+    const d = await fetchTrafficDecisionMulti();
+    window.lastDecision = d;
+    renderDecision(d);
+    enableApplyButton(!!d);
+  };
+
+  function bindButton(){
+    const btn = document.getElementById('btn_apply_decision');
+    if (btn) {
+      btn.onclick = applyDecisionStrict;
+      enableApplyButton(true); // 최초에는 누를 수 있도록(서버 통신 실패 시 자동 비활성)
+    }
+  }
+  if (document.readyState === 'complete' || document.readyState === 'interactive') bindButton();
+  else window.addEventListener('load', bindButton);
+
+  // 도로 상태가 들어오면 권고박스도 재렌더(근거 갱신)
+  const origStartRoadAutoUpdate = window.startRoadAutoUpdate;
+  window.startRoadAutoUpdate = function(ms){
+    origStartRoadAutoUpdate?.(ms);
+    // 첫 실행 직후 권고 재획득(근거/UI 싱크)
+    setTimeout(()=>{ window.fetchDecision?.(); }, 0);
+  };
+})();
+
+
+
+
 // ===== 초기 로드 =====
 async function onLoad(){
   loadDriverStyle(); setInterval(loadDriverStyle, 10000);
