@@ -247,46 +247,188 @@ def traffic_updater():
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
 
 
-# ------------------ 교통 기반 권고 ------------------
+# ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
 def decide_params_from_traffic(tr):
-    if not tr or not tr.get("features"):
+    """
+    반환 형식:
+      - minTR: "0.50" ~ "3.00"
+      - globalDfMod: "0.50" ~ "1.50"
+      - accelProfile ∈ {"ECO","NORMAL","SPORT","TRAFFIC"}
+      - distanceProfile ∈ {"LONG","MEDIUM","SHORT"}
+      - basis: 근거 (사람이 읽기 쉬운 텍스트 + 원시 값)
+    """
+
+    # ---- 내부 헬퍼(전역 오염 방지용) ----
+    def _to_congestion_code(v):
+        # 숫자/문자 모두 허용 (0~4 or "원활/서행/지체/정체/자료없음")
+        mapping = {"자료없음":0, "원활":1, "서행":2, "지체":3, "정체":4}
+        if isinstance(v, (int, float)):
+            try: return int(v)
+            except Exception: return 0
+        if isinstance(v, str):
+            s = v.strip()
+            if s.isdigit():
+                return int(s)
+            return mapping.get(s, 0)
+        return 0
+
+    def _secs_since_update(ts_str):
+        # "YYYY-MM-DD HH:MM:SS" (KST) → 경과초
+        if not ts_str: return None
+        try:
+            dt = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
+            return max(0, int((datetime.now(KST) - dt).total_seconds()))
+        except Exception:
+            return None
+
+    def _neutral(basis):
         return {
-            "minTR": "1.0",
-            "globalDfMod": "1.0",
+            "minTR": "1.30",
+            "globalDfMod": "1.00",
             "accelProfile": "NORMAL",
-            "distanceProfile": "NORMAL",
-            "basis": {"reason": "no_traffic_data"}
+            "distanceProfile": "MEDIUM",
+            "basis": basis
         }
+
+    # ---- 입력 검증 ----
+    if not tr or not tr.get("features"):
+        return _neutral({"reason": "no_traffic_data"})
+
     f = tr["features"][0]
-    cong = f.get("congestion", 0)
+    cong_raw = f.get("congestion", 0)
+    cong = _to_congestion_code(cong_raw)
     spd = f.get("speed", None)
+    dist = f.get("distance", None)
+    rtyp = f.get("roadType", None)  # 코드("001","002","004",...)가 들어옴
+    ts = f.get("updateTime", None)
 
-    minTR = 1.0
-    df = 1.0
-    accel = "NORMAL"
-    distp = "NORMAL"
+    # 속도 보정(없으면 GPS로 폴백)
+    try:
+        gps_speed = float(last_gps_status.get("speed") or 0.0)
+    except Exception:
+        gps_speed = 0.0
+    speed = spd if isinstance(spd, (int, float)) else gps_speed
 
-    if cong == 2:  # 서행
-        minTR = 1.2; df = 0.95; accel = "SOFT";   distp = "FAR"
+    # 신뢰도: 거리/신선도/속도
+    age_s = _secs_since_update(ts)
+    close_ok = (dist is None) or (isinstance(dist, (int, float)) and dist <= 250)   # 250m 이내면 OK
+    fresh_ok = (age_s is None) or (age_s <= 300)                                     # 5분 이내면 OK
+    speed_ok = (isinstance(speed, (int, float)) and speed >= 0)
+    conf_score = int(bool(close_ok)) + int(bool(fresh_ok)) + int(bool(speed_ok))
+    confidence = "high" if conf_score == 3 else ("mid" if conf_score == 2 else "low")
+
+    # 고속도로 여부: 반드시 제공된 get_is_highway()만 사용
+    is_hw = bool(get_is_highway())
+
+    # ---- 기본값(중립) ----
+    minTR = 1.30
+    df = 1.00
+    dprof = "MEDIUM"   # {LONG, MEDIUM, SHORT}
+    aprof = "NORMAL"   # {ECO, NORMAL, SPORT, TRAFFIC}
+
+    # ---- 혼잡도 우선 로직 ----
+    if cong == 1:  # 원활
+        if is_hw:
+            dprof = "LONG"
+            if speed >= 110:
+                minTR = 1.90; aprof = "SPORT"
+            elif speed >= 90:
+                minTR = 1.70; aprof = "NORMAL"
+            else:
+                minTR = 1.50; aprof = "NORMAL"
+        else:
+            dprof = "MEDIUM"
+            if speed <= 35:
+                minTR = 1.35
+            elif speed >= 60:
+                minTR = 1.40
+            else:
+                minTR = 1.30
+
+    elif cong == 2:  # 서행
+        dprof = "LONG"; aprof = "TRAFFIC"
+        minTR = 1.50 if is_hw else 1.40
+        df = 0.95
+        if speed <= 25:
+            minTR = max(minTR, 1.60)
+
     elif cong == 3:  # 지체
-        minTR = 1.6; df = 0.90; accel = "SOFTER"; distp = "FAR"
-    elif cong == 4:  # 정체
-        minTR = 2.0; df = 0.85; accel = "ECO";    distp = "FAR"
+        dprof = "LONG"; aprof = "TRAFFIC"
+        minTR = 1.80
+        df = 0.92
+        if is_hw and speed >= 70:
+            # 실제 속도가 높으면 과보수 방지
+            minTR = 1.70
 
-    if isinstance(spd, (int, float)) and spd <= 30:
-        minTR = max(minTR, 1.6)
-        df = min(df, 0.90)
-        if accel not in ("ECO", "SOFTER"):
-            accel = "SOFTER"
-        distp = "FAR"
+    elif cong == 4:  # 정체
+        dprof = "LONG"; aprof = "ECO"
+        minTR = 2.00
+        df = 0.90
+
+    else:  # 0 또는 불명
+        minTR = 1.30; df = 1.00; dprof = "MEDIUM"; aprof = "NORMAL"
+
+    # ---- 속도 기반 미세 보정(혼잡도 결정을 해치지 않게) ----
+    if speed_ok:
+        if speed <= 20:
+            minTR = max(minTR, 2.00)
+            dprof = "LONG"
+            if cong <= 1:
+                aprof = "TRAFFIC"
+        elif 20 < speed <= 35 and cong <= 1 and not is_hw:
+            minTR = max(minTR, 1.35)
+            dprof = "MEDIUM"
+        elif speed >= 100 and is_hw and cong <= 1:
+            minTR = max(minTR, 1.80)
+            dprof = "LONG"
+            aprof = "SPORT"
+
+    # ---- 신뢰도 낮으면 과한 보정 억제 ----
+    if confidence == "low":
+        if cong <= 1:
+            # 데이터 애매 + 원활/불명 → 완전 중립
+            return _neutral({
+                "congestion": get_congestion_text(cong),
+                "speed": float(speed) if speed_ok else None,
+                "roadType": get_road_type_text(rtyp),
+                "distance": dist,
+                "updateTime": ts,
+                "isHighway": is_hw,
+                "confidence": confidence
+            })
+        # 서행 이상이면 완전 중립까진 아니고 보수값만 유지
+        minTR = max(minTR, 1.50 if cong >= 2 else 1.30)
+        df = 0.95 if cong == 2 else (0.92 if cong == 3 else (0.90 if cong == 4 else 1.00))
+        if aprof == "SPORT":
+            aprof = "NORMAL"
+        if dprof == "SHORT":
+            dprof = "MEDIUM"
+
+    # ---- 서버 클램프 범위 준수 ----
+    try:
+        minTR = max(0.50, min(3.00, float(minTR)))
+        df = max(0.50, min(1.50, float(df)))
+    except Exception:
+        minTR, df = 1.30, 1.00
+
+    basis = {
+        "congestion": get_congestion_text(cong),   # "원활/서행/지체/정체/자료없음"
+        "speed": float(speed) if speed_ok else None,
+        "roadType": get_road_type_text(rtyp),      # 사람이 읽는 라벨
+        "distance": dist,
+        "updateTime": ts,
+        "isHighway": is_hw,
+        "confidence": confidence
+    }
 
     return {
         "minTR": f"{minTR:.2f}",
         "globalDfMod": f"{df:.2f}",
-        "accelProfile": accel,
-        "distanceProfile": distp,
-        "basis": {"congestion": cong, "speed": spd}
+        "accelProfile": aprof,
+        "distanceProfile": dprof,
+        "basis": basis
     }
+
 
 # ------------------ Flask Endpoints ------------------
 def get_congestion_text(congestion):
