@@ -149,15 +149,48 @@ const PROFILE_NAMES = {
 const CITY_KEYS = ["city_heavy","city_free","auto_city"];
 const HIGHWAY_KEYS = ["highway_heavy","highway_free","auto_highway"];
 
-// [ADD] 추천값 적용 토글 상태 + 복구용 스냅샷
+// 추천값 적용 토글 & 복구용 스냅샷
 let decisionApplied = false;
 let prevStateBeforeDecision = null;
 
-// 현재 도로 카테고리 추적 (null | "city" | "highway")
+// 현재 도로 카테고리 추적
 let lastRoadCategory = null;
 
-// 추천값 캐시
-let lastDecision = lastDecision || null;
+// 추천값 캐시 (초기 null)
+let lastDecision = null;
+
+// ── 별칭 정규화 테이블
+const DIST_ALIASES = {
+  "LONG":"LONG","L":"LONG","FREE":"LONG",
+  "MEDIUM":"MEDIUM","MED":"MEDIUM","MID":"MEDIUM",
+  "SHORT":"SHORT","S":"SHORT","NEAR":"SHORT",
+  "AUTO":"AUTO","A":"AUTO"
+};
+const ACCEL_ALIASES = {
+  "ECO":"ECO","ECONOMY":"ECO",
+  "NORMAL":"NORMAL","STD":"NORMAL","STANDARD":"NORMAL",
+  "SPORT":"SPORT","SPORTS":"SPORT",
+  "TRAFFIC":"TRAFFIC","CONGESTION":"TRAFFIC",
+  "AUTO":"AUTO","A":"AUTO"
+};
+
+function normalize(v){ return String(v ?? "").trim().toUpperCase(); }
+function canonicalDistance(v){
+  const k = normalize(v);
+  return DIST_ALIASES[k] || (DIST_OPTIONS.includes(k) ? k : "AUTO");
+}
+function canonicalAccel(v){
+  const k = normalize(v);
+  return ACCEL_ALIASES[k] || (ACCEL_OPTIONS.includes(k) ? k : "AUTO");
+}
+
+// 추천값 적용 버튼 노란색 토글
+function setApplyButtonActive(active){
+  const btn = document.getElementById("btn_apply_decision");
+  if(!btn) return;
+  btn.classList.toggle("selected", !!active);
+  btn.setAttribute("aria-pressed", !!active);
+}
 
 // ===== 상태/도움 함수 =====
 function getCurrentState(){
@@ -175,8 +208,7 @@ function getRoadCategoryFromGpsData(gps){
 function allowedKeysFor(category){
   if (category === "city")    return [...CITY_KEYS, "tmap", "custom"];
   if (category === "highway") return [...HIGHWAY_KEYS, "tmap", "custom"];
-  // GPS 미확정 시: 티맵/커스텀만 우선 노출
-  return ["tmap","custom"];
+  return ["tmap","custom"]; // GPS 미확정
 }
 function profileKeyByLabel(label){
   return Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || null;
@@ -194,11 +226,9 @@ function createProfileButtons(selectedProfileKey, category=null){
     btn.onclick = ()=>applyProfile(key, category);
     container.appendChild(btn);
   });
-  // custom 포함
 }
 
 // 버튼 하이라이트 보조
-function normalize(v){ return String(v ?? "").trim().toUpperCase(); }
 function setButtonsSelected(containerId, value){
   const c = document.getElementById(containerId); if(!c) return;
   const target = normalize(value);
@@ -208,21 +238,28 @@ function setButtonsSelected(containerId, value){
   });
 }
 
-// [NEW] 추천 박스 렌더: 매번 box 전체를 "교체" 렌더
+// 추천 박스 렌더(항상 교체)
 function renderDecisionBoxContent(j, statusMsg){
   const box = document.getElementById("decision_box");
   if (!box) return;
+
+  // 방어적으로도 정규화해서 표기
+  const acc  = canonicalAccel(j.accelProfile);
+  const dist = canonicalDistance(j.distanceProfile);
+  const minTR = String(j.minTR);
+  const gdf   = String(j.globalDfMod);
+
   let html = `
-    <div><b>추천 accelProfile</b>: ${j.accelProfile}</div>
-    <div><b>추천 distanceProfile</b>: ${j.distanceProfile}</div>
-    <div><b>추천 minTR</b>: ${j.minTR}</div>
-    <div><b>추천 globalDfMod</b>: ${j.globalDfMod}</div>
+    <div><b>추천 accelProfile</b>: ${acc}</div>
+    <div><b>추천 distanceProfile</b>: ${dist}</div>
+    <div><b>추천 minTR</b>: ${minTR}</div>
+    <div><b>추천 globalDfMod</b>: ${gdf}</div>
     <div class="small" style="margin-top:6px;">근거: congestion=${j.basis?.congestion ?? "-"}, speed=${j.basis?.speed ?? "-"}</div>
   `;
   if (statusMsg){
     html += `<div id="decision_status" class="small" style="margin-top:6px; color:#ffeb3b;">${statusMsg}</div>`;
   }
-  box.innerHTML = html;          // ★ append(+=) 말고, 교체 렌더!
+  box.innerHTML = html;
   box.style.display = "block";
 }
 
@@ -281,11 +318,7 @@ function applyProfile(name, categoryHint=null){
   createSelect("minTR_select",   MIN_TR_OPTIONS,    p.minTR);
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, p.globalDfMod);
   updateProfileDetails(name, getCurrentState());
-  // --- tmap으로 전환 시 즉시 도로 상태 표시 ---
-  if (name === "tmap") {
-    ensureRoadSpan();
-    renderRoadStatus();
-  }
+  if (name === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
   saveCurrentState(name);
 }
 
@@ -314,10 +347,12 @@ function detectCustomAndSave(){
   saveCurrentState(k);
 }
 
-// ---- 현재 프로파일 박스(Accel Boost 흰색 고정 + 값 반영) ----
+// ---- 현재 프로파일 박스(Accel Boost 흰색 + 값 반영) ----
 function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
   const detailsDiv = document.getElementById("profile_details");
-  const gpsSpan = document.getElementById("profile_gps") || (()=>{const s=document.createElement("span");s.id="profile_gps";return s;})();
+  const gpsSpan = document.getElementById("profile_gps") || (()=>{
+    const s=document.createElement("span"); s.id="profile_gps"; return s;
+  })();
 
   // 현재 accelBoost(%)
   const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
@@ -338,10 +373,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">GPS:</strong> `;
   detailsDiv.appendChild(gpsSpan);
 
-  if (profileName === "tmap") {
-    ensureRoadSpan();
-    renderRoadStatus();
-  }
+  if (profileName === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
 }
 
 // ===== 저장 =====
@@ -370,9 +402,8 @@ async function loadDriverStyle(){
     const d = await r.json();
     document.getElementById('brake_val').textContent = d.brake_bias.toFixed(2);
     document.getElementById('accel_val').textContent = d.accel_bias.toFixed(2);
-    const b = document.getElementById('brake_slider');
-    const a = document.getElementById('accel_slider');
-    b.value = d.brake_bias; a.value = d.accel_bias;
+    document.getElementById('brake_slider').value = d.brake_bias;
+    document.getElementById('accel_slider').value = d.accel_bias;
   }catch(e){}
 }
 
@@ -470,14 +501,12 @@ function startRoadAutoUpdate(intervalMs=120000){
       latestRoadData = (data.features && data.features.length>0) ? data.features[0] : null;
     }catch(e){ latestRoadData = null; }
 
-    // --- 현재 프로파일이 tmap이면 즉시 화면 갱신 ---
+    // 현재 프로파일이 tmap이면 즉시 화면 갱신
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const currentKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
       : "custom";
-    if (currentKey === "tmap") {
-      renderRoadStatus();
-    }
+    if (currentKey === "tmap") renderRoadStatus();
   }, intervalMs);
 }
 
@@ -517,7 +546,7 @@ function bindAccelBoost(){
   });
 }
 
-// 기존 fetchDecision() 전체 교체
+// 추천값 조회(정규화/캐시/표시)
 async function fetchDecision(){
   const box = document.getElementById("decision_box");
   box.style.display = "block";
@@ -525,18 +554,35 @@ async function fetchDecision(){
   try{
     const r = await fetch("/traffic_decision");
     const j = await r.json();
-    lastDecision = j;
-    renderDecisionBoxContent(j);   // ★ 항상 교체 렌더
+    // 정규화하여 캐시
+    lastDecision = {
+      ...j,
+      accelProfile: canonicalAccel(j.accelProfile),
+      distanceProfile: canonicalDistance(j.distanceProfile),
+      minTR: String(j.minTR),
+      globalDfMod: String(j.globalDfMod)
+    };
+    renderDecisionBoxContent(lastDecision);
   }catch(e){
     box.textContent = "권고값을 가져오지 못했습니다.";
   }
 }
 
-// [REPLACE] 기존 applyDecision() 전부 교체
-// 기존 applyDecision() 전체 교체
+// 추천값 적용/해제 토글
 async function applyDecision(){
   try{
-    const j = lastDecision || await (await fetch("/traffic_decision")).json();
+    if (!lastDecision) {
+      const r = await fetch("/traffic_decision");
+      const j = await r.json();
+      lastDecision = {
+        ...j,
+        accelProfile: canonicalAccel(j.accelProfile),
+        distanceProfile: canonicalDistance(j.distanceProfile),
+        minTR: String(j.minTR),
+        globalDfMod: String(j.globalDfMod)
+      };
+    }
+    const j = lastDecision;
 
     // 현재 선택된 프로파일 키
     const selectedBtn = document.querySelector("#profile_buttons .selected");
@@ -545,36 +591,37 @@ async function applyDecision(){
       : "custom";
 
     if (!decisionApplied) {
-      // ① 적용
+      // 적용
       prevStateBeforeDecision = getCurrentState();
 
       await fetch("/update_params", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
-          AccelControl: String(j.accelProfile),
-          DynamicTRGap: String(j.distanceProfile),
-          minTR:        String(j.minTR),
-          globalDfMod:  String(j.globalDfMod)
+          AccelControl: j.accelProfile,
+          DynamicTRGap: j.distanceProfile,
+          minTR:        j.minTR,
+          globalDfMod:  j.globalDfMod
         })
       });
 
-      // UI 반영 + 노란색 보장
-      createButtons("dist_buttons",  DIST_OPTIONS,  String(j.distanceProfile));
+      // UI 반영 + 버튼 노란색 보장
+      createButtons("dist_buttons",  DIST_OPTIONS,  j.distanceProfile);
       setButtonsSelected("dist_buttons", j.distanceProfile);
 
-      createButtons("accel_buttons", ACCEL_OPTIONS, String(j.accelProfile));
+      createButtons("accel_buttons", ACCEL_OPTIONS, j.accelProfile);
       setButtonsSelected("accel_buttons", j.accelProfile);
 
-      createSelect("minTR_select",    MIN_TR_OPTIONS,    String(j.minTR));
-      createSelect("globalDF_select", GLOBAL_DF_OPTIONS, String(j.globalDfMod));
+      createSelect("minTR_select",    MIN_TR_OPTIONS,    j.minTR);
+      createSelect("globalDF_select", GLOBAL_DF_OPTIONS, j.globalDfMod);
 
       updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
 
       renderDecisionBoxContent(j, "✓ 추천값이 현재 설정에 적용되었습니다. (다시 누르면 해제)");
       decisionApplied = true;
+      setApplyButtonActive(true);
 
     } else {
-      // ② 해제(복구)
+      // 해제(복구)
       const s = prevStateBeforeDecision || getCurrentState();
 
       await fetch("/update_params", {
@@ -598,9 +645,9 @@ async function applyDecision(){
 
       updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
 
-      // 추천값 내용은 유지해서 비교 쉬움
-      renderDecisionBoxContent(lastDecision || j, "↩ 추천값 적용이 해제되어 원래 설정으로 복구되었습니다.");
+      renderDecisionBoxContent(lastDecision, "↩ 추천값 적용이 해제되어 원래 설정으로 복구되었습니다.");
       decisionApplied = false;
+      setApplyButtonActive(false);
     }
   }catch(e){
     alert("권고값 적용/해제 중 오류가 발생했습니다.");
@@ -618,6 +665,7 @@ async function onLoad(){
   createSelect("minTR_select",   MIN_TR_OPTIONS,    "1.0");
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, "1.0");
   updateProfileDetails("custom", getCurrentState());
+  setApplyButtonActive(false); // 초기 비활성화 표시
 
   try{
     const r = await fetch("/get_params");
@@ -644,8 +692,8 @@ async function onLoad(){
   document.getElementById("btn_fetch_decision").onclick = fetchDecision;
   document.getElementById("btn_apply_decision").onclick = applyDecision;
 
-  // 🔹 페이지 로드시 추천값을 자동으로 불러와 표시
-  fetchDecision(true);
+  // 페이지 로드시 추천값 자동 표시
+  fetchDecision();
 
   startGPSAutoUpdate();
   startRoadAutoUpdate();
