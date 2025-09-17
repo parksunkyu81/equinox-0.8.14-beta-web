@@ -42,6 +42,17 @@ DEFAULTS = {
     "JerkLimit":           "2.50",  # m/s^3, >= 0
 }
 
+def _iso_now_kst():
+    return datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
+
+def _fnum(v):
+    try:
+        if v is None:
+            return None
+        return float(v)
+    except Exception:
+        return None
+
 def _clamp_float(val, lo, hi, digits=2):
     try:
         v = float(val)
@@ -249,44 +260,57 @@ def traffic_updater():
 
 # ------------------ 교통 기반 권고 ------------------
 def decide_params_from_traffic(tr):
-    if not tr or not tr.get("features"):
-        return {
-            "minTR": "1.0",
-            "globalDfMod": "1.0",
-            "accelProfile": "NORMAL",
-            "distanceProfile": "NORMAL",
-            "basis": {"reason": "no_traffic_data"}
-        }
-    f = tr["features"][0]
-    cong = f.get("congestion", 0)
-    spd = f.get("speed", None)
+    """
+    항상 basis를 speed/congestion/roadType/distance/updateTime 5키로 채워서 반환.
+    프론트는 j.basis만 읽어도 즉시 '근거' 라인을 만들 수 있음.
+    추천값은 프론트 옵션과 1:1 매칭되는 표준값만 사용(ECO/NORMAL/SPORT/TRAFFIC, LONG/MEDIUM/SHORT/AUTO).
+    """
+    # 1) 최근 트래픽 feature 한 개 추출
+    f = (tr.get("features") or [None])[0] if tr else None
 
-    minTR = 1.0
-    df = 1.0
-    accel = "NORMAL"
-    distp = "NORMAL"
+    # 원시 값(숫자/코드) 확보
+    cong_code = f.get("congestion") if isinstance(f, dict) else None        # 0..4
+    road_code = f.get("roadType")  if isinstance(f, dict) else None         # "001" 등
+    speed_val = _fnum(f.get("speed")) if isinstance(f, dict) else None
+    distance  = f.get("distance")  if isinstance(f, dict) else None
+    update_ts = f.get("updateTime") if isinstance(f, dict) else None
 
-    if cong == 2:  # 서행
-        minTR = 1.2; df = 0.95; accel = "SOFT";   distp = "FAR"
-    elif cong == 3:  # 지체
-        minTR = 1.6; df = 0.90; accel = "SOFTER"; distp = "FAR"
-    elif cong == 4:  # 정체
-        minTR = 2.0; df = 0.85; accel = "ECO";    distp = "FAR"
+    # 2) 보기 좋은 텍스트로 변환(프론트가 그대로 출력)
+    cong_text = get_congestion_text(cong_code) if cong_code is not None else "자료없음"
+    road_text = get_road_type_text(road_code)   if road_code else "-"
 
-    if isinstance(spd, (int, float)) and spd <= 30:
-        minTR = max(minTR, 1.6)
-        df = min(df, 0.90)
-        if accel not in ("ECO", "SOFTER"):
-            accel = "SOFTER"
-        distp = "FAR"
+    # 3) 하이웨이 판정 + 속도 폴백
+    hw_flag   = bool(get_is_highway())
+    speed_eff = speed_val if speed_val is not None else _fnum(last_gps_status.get("speed"))
 
-    return {
-        "minTR": f"{minTR:.2f}",
-        "globalDfMod": f"{df:.2f}",
-        "accelProfile": accel,
-        "distanceProfile": distp,
-        "basis": {"congestion": cong, "speed": spd}
+    # 4) 규칙 기반 추천
+    #    - 백엔드에서 globalDfMod는 상한 1.50으로 클램프하므로 1.50 이하만 사용
+    if hw_flag:
+        if cong_text in ("정체", "지체") or (speed_eff is not None and speed_eff < 40):
+            decision = dict(distanceProfile="MEDIUM", accelProfile="ECO",    minTR="1.50", globalDfMod="0.95")
+        elif cong_text == "원활" or (speed_eff is not None and speed_eff >= 90):
+            decision = dict(distanceProfile="LONG",   accelProfile="SPORT",  minTR="2.00", globalDfMod="1.00")
+        else:
+            decision = dict(distanceProfile="AUTO",   accelProfile="AUTO",   minTR="1.20", globalDfMod="1.50")
+    else:
+        if cong_text in ("정체", "지체") or (speed_eff is not None and speed_eff < 20):
+            decision = dict(distanceProfile="SHORT",  accelProfile="TRAFFIC", minTR="1.00", globalDfMod="0.90")
+        elif cong_text == "원활" or (speed_eff is not None and speed_eff >= 40):
+            decision = dict(distanceProfile="MEDIUM", accelProfile="NORMAL",  minTR="1.20", globalDfMod="1.00")
+        else:
+            decision = dict(distanceProfile="AUTO",   accelProfile="AUTO",    minTR="1.50", globalDfMod="1.50")
+
+    # 5) basis 구성(항상 5키 채움: 업데이트 시각 없으면 지금 시각, 속도 없으면 GPS 속도 0.0 포함)
+    basis = {
+        "speed":      speed_eff if speed_eff is not None else 0.0,
+        "congestion": cong_text,                # 사람이 읽는 한글 텍스트
+        "roadType":   road_text,                # 사람이 읽는 한글 텍스트
+        "distance":   distance if distance is not None else None,
+        "updateTime": update_ts if update_ts else _iso_now_kst(),
     }
+
+    decision["basis"] = basis
+    return decision
 
 # ------------------ Flask Endpoints ------------------
 def get_congestion_text(congestion):
@@ -316,7 +340,8 @@ def current_road_status():
 
 @app.route("/traffic_decision")
 def traffic_decision():
-    return jsonify(decide_params_from_traffic(latest_traffic))
+    # latest_traffic가 비어도 decide_params_from_traffic가 basis 5키를 채워줌
+    return jsonify(decide_params_from_traffic(latest_traffic or {"features": []}))
 
 @app.route("/update_json", methods=["POST"])
 def update_json():
