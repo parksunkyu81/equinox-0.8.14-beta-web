@@ -989,6 +989,94 @@ window.addEventListener('load', async function(){
   });
 })();
 
+* ✅ T맵 근거/권고 박스가 '도로 상태' 갱신과 동기화되지 않는 문제를 보완
+   - 기존 함수/전역은 수정하지 않고, 안전한 래핑 + 보정 타이머만 추가
+   - 도착한 latestRoadData로 lastDecision의 근거를 보강하여
+     renderDecisionBoxContent(lastDecision) 를 재호출해 '근거' 라인을 갱신  */
+
+(function installDecisionBasisSync(){
+  if (window.__tmap_basis_sync_installed) return;
+  window.__tmap_basis_sync_installed = true;
+
+  function numOrNull(v){
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function hasBasis(b){
+    return !!(b && (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null));
+  }
+
+  // latestRoadData의 다양한 스키마를 최대한 수용해 Basis로 정규화
+  function basisFromLatestRoad(){
+    const r = window.latestRoadData;
+    if (!r) return null;
+
+    const p = r.properties || r; // GeoJSON 형태 대비
+    const speed = numOrNull(p.speed ?? p.avg_speed ?? p.average_speed ?? p.spd);
+    const distance = numOrNull(p.distance ?? p.len ?? p.length ?? p.segment ?? p.section_len);
+    const congestion = (p.congestion ?? p.level ?? p.traffic_level ?? p.jam ?? p.grade ?? null);
+    const roadType = (p.roadType ?? p.road_type ?? p.type ?? p.roadclass ?? p.class ?? null);
+    const updateTime = (p.updateTime ?? p.updated ?? p.timestamp ?? p.collected ?? p.time ?? p.ts ?? null);
+
+    const b = { speed, distance, congestion, roadType, updateTime };
+    return hasBasis(b) ? b : null;
+  }
+
+  // 권고 박스를 최신 도로 데이터로 재렌더
+  function refreshDecisionBoxWithRoadBasis(){
+    if (!window.lastDecision || typeof window.renderDecisionBoxContent !== 'function') return;
+
+    let b = null;
+    try {
+      if (typeof window.extractBasis === 'function') b = window.extractBasis(window.lastDecision);
+    } catch(e){ /* ignore */ }
+
+    if (!hasBasis(b)) b = basisFromLatestRoad();
+    if (!hasBasis(b)) {
+      // 근거가 여전히 없으면 버튼만 비활성화 정리
+      setApplyEnabled(false);
+      return;
+    }
+
+    // lastDecision에 basis를 합쳐 렌더(원본 구조는 유지)
+    const merged = { ...window.lastDecision, basis: b };
+    window.renderDecisionBoxContent(merged);
+
+    // 근거가 생겼으니 버튼 활성화
+    setApplyEnabled(true);
+  }
+
+  function setApplyEnabled(ok){
+    const btn = document.getElementById('btn_apply_decision');
+    if (!btn) return;
+    btn.disabled = !ok;
+    btn.setAttribute('aria-disabled', String(!ok));
+    btn.title = ok ? '' : '티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.';
+    if (!ok) btn.classList.remove('selected');
+  }
+
+  // renderRoadStatus가 불릴 때마다 권고박스도 동기화되도록 래핑
+  if (typeof window.renderRoadStatus === 'function'){
+    const __orig = window.renderRoadStatus;
+    window.renderRoadStatus = function(){
+      const r = __orig.apply(this, arguments);
+      try { refreshDecisionBoxWithRoadBasis(); } catch(e){}
+      return r;
+    };
+  }
+
+  // 초기 수신 타이밍 보정(도로 데이터가 늦게 올 수 있음)
+  const __kick = setInterval(()=> {
+    try { refreshDecisionBoxWithRoadBasis(); } catch(e){}
+  }, 1500);
+
+  // 페이지 떠날 때 정리
+  window.addEventListener('beforeunload', ()=> clearInterval(__kick));
+
+  // fetchDecision 직후 “정보 없음”으로 렌더된 경우도, 도로데이터 수신 뒤 자동 보정됨
+})();
+
 /* ✅ T맵 근거 없으면 '추천값 적용' 버튼 비활성화 (추가 코드)
    - 기존 함수/전역은 건드리지 않고 wrap + observe 만 수행
    - 사용 전역: renderDecisionBoxContent, applyDecision, lastDecision, extractBasis
