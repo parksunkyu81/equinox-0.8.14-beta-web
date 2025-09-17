@@ -1647,6 +1647,200 @@ window.addEventListener('load', async function(){
 
 
 
+/* ==== ULTIMATE HOTFIX v2: 권고 재조회 + 무알럿 적용 ==== */
+(function ultimateTmapApplyFixV2(){
+  function toNum(v){ const n=Number(v); return Number.isFinite(n)?n:null; }
+
+  // 1) 근거 유무: 보이는 텍스트 + latestRoadData 둘 중 하나라도 있으면 OK
+  function basisVisible(){
+    const box=document.getElementById('decision_box');
+    if(!box) return false;
+    const t=(box.textContent||'').replace(/\s+/g,' ').trim();
+    return t.includes('근거:') && !t.includes('정보 없음');
+  }
+  function basisFromLatestRoad(){
+    const lr = window.latestRoadData;
+    if(!lr) return false;
+    const p = lr.properties || lr;
+    return (p.congestion!=null) || (toNum(p.speed)!=null) || (toNum(p.distance)!=null) || !!p.roadType;
+  }
+  function enableBtnFromUI(){
+    const btn=document.getElementById('btn_apply_decision');
+    if(!btn) return;
+    const ok = basisVisible() || basisFromLatestRoad();
+    btn.disabled = !ok;
+    btn.setAttribute('aria-disabled', String(!ok));
+    btn.title = ok ? '' : '티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.';
+    if (!ok){
+      btn.classList.remove('selected');
+      btn.textContent = '추천값 적용';
+      if (window.decisionApplied) window.decisionApplied = false;
+    }
+  }
+
+  // 2) 정규화
+  function normalize(v){ return String(v ?? '').trim().toUpperCase(); }
+  function canonAccel(v){
+    const m={ECO:'ECO',NORMAL:'NORMAL',SPORT:'SPORT',TRAFFIC:'TRAFFIC',AUTO:'AUTO'};
+    const k=normalize(v); return m[k]||'AUTO';
+  }
+  function canonDist(v){
+    const m={LONG:'LONG',MEDIUM:'MEDIUM',SHORT:'SHORT',AUTO:'AUTO'};
+    const k=normalize(v); return m[k]||'AUTO';
+  }
+  function normalizeDecision(j){
+    if(!j||typeof j!=='object') return null;
+    const d={
+      accelProfile:    canonAccel(j.accelProfile ?? j.AccelControl),
+      distanceProfile: canonDist(j.distanceProfile ?? j.DynamicTRGap),
+      minTR:           String(j.minTR ?? '1.0'),
+      globalDfMod:     String(j.globalDfMod ?? '1.0'),
+      basis:           j.basis
+    };
+    // 최소 필드 확인
+    if(!d.accelProfile || !d.distanceProfile || isNaN(Number(d.minTR)) || isNaN(Number(d.globalDfMod))) return null;
+    return d;
+  }
+
+  // 3) lastDecision 확보(캐시 없거나 무효면 직접 재조회)
+  async function getDecisionSafe(){
+    let d = normalizeDecision(window.lastDecision);
+    if (d) return d;
+    try{
+      const res = await fetch('/traffic_decision', { cache:'no-store' });
+      if (!res.ok) throw new Error(String(res.status));
+      const j = await res.json();
+      d = normalizeDecision(j);
+      if (d){
+        window.lastDecision = d;
+        if (typeof window.renderDecisionBoxContent==='function'){
+          window.renderDecisionBoxContent(d);
+        }else{
+          const box=document.getElementById('decision_box');
+          if (box){ box.style.display='block'; box.textContent='권고값을 불러왔습니다.'; }
+        }
+        return d;
+      }
+    }catch(e){}
+    return null;
+  }
+
+  // 4) 적용/해제 본체(알럿 제거, 상태는 박스에 표시)
+  async function applyOrToggle(){
+    const btn=document.getElementById('btn_apply_decision');
+    if (btn && btn.disabled){ return; } // 비활성 시 무시
+
+    // 권고 확보 시도
+    const dec = await getDecisionSafe();
+    if (!dec){
+      const box=document.getElementById('decision_box');
+      if (box){
+        const msg = '<div class="small" style="margin-top:6px; color:#ffb3b3">권고값을 가져오지 못했습니다. (네트워크/서버)</div>';
+        box.insertAdjacentHTML('beforeend', msg);
+      }
+      enableBtnFromUI();
+      return;
+    }
+
+    // 현재 선택 프로파일 키
+    const selectedBtn = document.querySelector("#profile_buttons .selected");
+    const currentKey = (selectedBtn && selectedBtn.textContent)
+      ? (Object.keys(window.PROFILE_NAMES).find(k => window.PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
+      : "custom";
+
+    if (!window.decisionApplied){
+      // ===== 적용 =====
+      window.prevStateBeforeDecision = window.getCurrentState();
+      window.prevProfileKeyBeforeDecision = currentKey;
+
+      await fetch("/update_params", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          AccelControl: dec.accelProfile,
+          DynamicTRGap: dec.distanceProfile,
+          minTR:        dec.minTR,
+          globalDfMod:  dec.globalDfMod,
+          currentProfile: "tmap"
+        })
+      }).catch(()=>{});
+
+      window.createButtons("dist_buttons",  window.DIST_OPTIONS,  dec.distanceProfile);
+      window.setButtonsSelected("dist_buttons", dec.distanceProfile);
+      window.createButtons("accel_buttons", window.ACCEL_OPTIONS, dec.accelProfile);
+      window.setButtonsSelected("accel_buttons", dec.accelProfile);
+      window.createSelect("minTR_select",    window.MIN_TR_OPTIONS,    dec.minTR);
+      window.createSelect("globalDF_select", window.GLOBAL_DF_OPTIONS, dec.globalDfMod);
+      window.createProfileButtons("tmap", window.lastRoadCategory);
+      window.updateProfileDetails("tmap", window.getCurrentState(), window.latestGpsData);
+      window.saveCurrentState("tmap");
+
+      if (typeof window.renderDecisionBoxContent==='function'){
+        window.renderDecisionBoxContent(dec, "✓ 추천값이 현재 설정에 적용되었습니다. (다시 누르면 해제)");
+      }
+      window.decisionApplied = true;
+      if (typeof window.setApplyButtonActive==='function') window.setApplyButtonActive(true);
+      enableBtnFromUI();
+
+    } else {
+      // ===== 해제(원복) =====
+      const s = window.prevStateBeforeDecision || window.getCurrentState();
+      const restoreKey = window.prevProfileKeyBeforeDecision || "custom";
+
+      await fetch("/update_params", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          AccelControl: s.accelProfile,
+          DynamicTRGap: s.distanceProfile,
+          minTR:        s.minTR,
+          globalDfMod:  s.globalDfMod,
+          currentProfile: restoreKey
+        })
+      }).catch(()=>{});
+
+      window.createButtons("dist_buttons",  window.DIST_OPTIONS,  s.distanceProfile);
+      window.setButtonsSelected("dist_buttons", s.distanceProfile);
+      window.createButtons("accel_buttons", window.ACCEL_OPTIONS, s.accelProfile);
+      window.setButtonsSelected("accel_buttons", s.accelProfile);
+      window.createSelect("minTR_select",    window.MIN_TR_OPTIONS,    s.minTR);
+      window.createSelect("globalDF_select", window.GLOBAL_DF_OPTIONS, s.globalDfMod);
+      window.createProfileButtons(restoreKey, window.lastRoadCategory);
+      window.updateProfileDetails(restoreKey, window.getCurrentState(), window.latestGpsData);
+      window.saveCurrentState(restoreKey);
+
+      if (typeof window.renderDecisionBoxContent==='function'){
+        window.renderDecisionBoxContent(window.lastDecision, "↩ 추천값 적용이 해제되어 원래 설정으로 복구되었습니다.");
+      }
+      window.decisionApplied = false;
+      if (typeof window.setApplyButtonActive==='function') window.setApplyButtonActive(false);
+      enableBtnFromUI();
+    }
+  }
+
+  // 5) 최종 바인딩(다른 래퍼가 덮어써도 여러 번 재바인딩)
+  function rebind(){
+    const btn=document.getElementById('btn_apply_decision');
+    if (btn) btn.onclick = applyOrToggle;
+    enableBtnFromUI();
+  }
+  function install(){
+    rebind();
+    let tries=0;
+    const iv=setInterval(()=>{ rebind(); if(++tries>5) clearInterval(iv); }, 300);
+    const box=document.getElementById('decision_box');
+    if (box && typeof MutationObserver!=='undefined'){
+      const obs=new MutationObserver(()=> enableBtnFromUI());
+      obs.observe(box,{childList:true, subtree:true, characterData:true});
+    }
+  }
+  if (document.readyState==='complete' || document.readyState==='interactive') install();
+  else window.addEventListener('load', install);
+})();
+
+
+
+
+
+
 
 
 /* ==== ULTIMATE HOTFIX: T맵 권고 버튼 근거 오판/무응답 완전 복구 ==== */
