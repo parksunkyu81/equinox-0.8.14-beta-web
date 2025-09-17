@@ -1266,6 +1266,131 @@ window.addEventListener('load', async function(){
   window.addEventListener('beforeunload', ()=> clearInterval(tick));
 })();
 
+/* ===== T맵 권고 '근거' 고정 보정 v2 (비침습 추가) ===== */
+(function tmapBasisFixV2(){
+  if (window.__tmapBasisFixV2Installed) return;
+  window.__tmapBasisFixV2Installed = true;
+
+  /* ---------- 유틸: 키 깊은 탐색/정규화 ---------- */
+  function num(v){ const n = Number(v); return Number.isFinite(n) ? n : null; }
+  function isObj(o){ return o && typeof o==='object'; }
+  function deepPick(obj, matchers){
+    if (!isObj(obj)) return null;
+    const q=[obj];
+    while(q.length){
+      const cur = q.shift();
+      if (!isObj(cur)) continue;
+      for (const [k,v] of Object.entries(cur)){
+        const lk = String(k).toLowerCase();
+        if (matchers.some(m => lk.includes(m))) return v;
+        if (isObj(v)) q.push(v);
+        else if (Array.isArray(v)) v.forEach(x=>q.push(x));
+      }
+    }
+    return null;
+  }
+  function buildBasisFrom(anyObj){
+    if (!anyObj) return null;
+    const root = anyObj.properties || anyObj; // GeoJSON 대비
+    const speed    = num(deepPick(root, ["speed","avg_speed","avgspeed","spd","kmh","km/h"]));
+    const distance = num(deepPick(root, ["distance","dist","len","length","section_len","segment"]));
+    const congestion = deepPick(root, ["congestion","traffic","jam","level","grade"]);
+    const roadType   = deepPick(root, ["roadtype","road_type","type","roadclass","class","road"]);
+    const updateTime = deepPick(root, ["update","updated","timestamp","collected","time","ts","updatetime"]);
+    const b = { speed, distance, congestion: (congestion===""||congestion==null)?null:congestion, roadType: roadType||null, updateTime: updateTime||null };
+    return (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null) ? b : null;
+  }
+  function coalesceBasis(dec){
+    // 1) 서버가 준 basis 2) lastDecision 내부 임의 필드 3) latestRoadData 깊은 스캔
+    try{ if (dec && dec.basis){ const b = buildBasisFrom(dec.basis); if (b) return b; } }catch(e){}
+    try{ const b2 = buildBasisFrom(dec); if (b2) return b2; }catch(e){}
+    try{ const b3 = buildBasisFrom(window.latestRoadData); if (b3) return b3; }catch(e){}
+    return null;
+  }
+  function setApplyEnabled(ok){
+    const btn = document.getElementById('btn_apply_decision');
+    if (!btn) return;
+    btn.disabled = !ok;
+    btn.setAttribute('aria-disabled', String(!ok));
+    btn.title = ok ? '' : '티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.';
+    if (!ok) btn.classList.remove('selected');
+  }
+
+  /* ---------- 권고 박스 재렌더 ---------- */
+  function rerenderDecisionWithBasis(statusMsg){
+    if (typeof window.renderDecisionBoxContent !== 'function') return;
+    if (!window.lastDecision) return;
+    const basis = coalesceBasis(window.lastDecision);
+    const merged = basis ? {...window.lastDecision, basis} : {...window.lastDecision};
+    window.renderDecisionBoxContent(merged, statusMsg);
+    setApplyEnabled(!!basis);
+  }
+
+  /* ---------- 기존 함수 래핑: 권고/도로 렌더 후 근거 동기화 ---------- */
+  if (typeof window.renderDecisionBoxContent === 'function'){
+    const __orig = window.renderDecisionBoxContent;
+    window.renderDecisionBoxContent = function(j, statusMsg){
+      // 원본 먼저: 일단 박스를 만든다
+      const r = __orig.apply(this, arguments);
+      // 곧바로 보강(도로데이터가 도착해 있다면 즉시 채움)
+      try { rerenderDecisionWithBasis(statusMsg); } catch(e){}
+      return r;
+    };
+  }
+  if (typeof window.renderRoadStatus === 'function'){
+    const __origRS = window.renderRoadStatus;
+    window.renderRoadStatus = function(){
+      const r = __origRS.apply(this, arguments);
+      // 도로 상태가 갱신될 때마다 권고 박스도 근거 재주입
+      try { rerenderDecisionWithBasis(); } catch(e){}
+      return r;
+    };
+  }
+
+  /* ---------- 첫 로드 지연 보정: 도로상태 1회 즉시 프라임 ---------- */
+  async function primeRoadOnce(){
+    try{
+      const ctrl = new AbortController();
+      const t = setTimeout(()=>ctrl.abort(), 5000);
+      const res = await fetch("/current_road_status", { signal: ctrl.signal, cache:"no-store" });
+      clearTimeout(t);
+      if (res.ok){
+        const data = await res.json();
+        // 기존 변수에만 '추가로' 주입
+        window.latestRoadData = (data && data.features && data.features.length) ? data.features[0] : (data || null);
+        // 현재 프로파일이 tmap이면 즉시 도로상태 라벨도 갱신
+        if (typeof window.renderRoadStatus === 'function') window.renderRoadStatus();
+        // 권고 박스 근거도 즉시 보강
+        rerenderDecisionWithBasis();
+      }
+    }catch(e){ /* 무시(네트워크 일시 오류) */ }
+  }
+
+  /* ---------- fetchDecision 뒤에도 근거 보강 ---------- */
+  if (typeof window.fetchDecision === 'function'){
+    const __origFD = window.fetchDecision;
+    window.fetchDecision = async function(){
+      const ret = await __origFD.apply(this, arguments);
+      try { rerenderDecisionWithBasis(); } catch(e){}
+      return ret;
+    };
+  }
+
+  /* ---------- Mutation 보정: "근거: 정보 없음"이면 주기적으로 재시도(짧게) ---------- */
+  let tries = 0;
+  const kick = setInterval(()=>{
+    try{
+      const box = document.getElementById('decision_box');
+      const txt = (box && box.textContent || '').trim();
+      if (/근거:\s*정보 없음/.test(txt)) rerenderDecisionWithBasis();
+    }catch(e){}
+    if (++tries > 10) clearInterval(kick); // ~15초 보정 후 종료
+  }, 1500);
+
+  /* ---------- onload 시 즉시 프라임 ---------- */
+  window.addEventListener('load', primeRoadOnce);
+})();
+
 // ===== 초기 로드 =====
 async function onLoad(){
   loadDriverStyle(); setInterval(loadDriverStyle, 10000);
