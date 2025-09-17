@@ -112,6 +112,39 @@ p { color: #ccc; }
   <div class="small">* 가속 응답을 +0/5/10/15%로 상향합니다. 프로파일(AccelControl)은 변경되지 않습니다.</div>
 </div>
 
+<!-- ▼▼▼ 추가: 필터/보정 모듈 (Agility / Glide / Jerk) ▼▼▼ -->
+<div class="section-box">
+  <h2>필터/보정 모듈</h2>
+  <div class="box" style="margin-bottom:10px;">
+    <div style="font-weight:bold; margin-bottom:6px;">Agility Bump</div>
+    <select id="agility_select_adv"></select>
+    <div class="small" style="margin-top:6px;">
+      <b>범위:</b> 0.00 ~ 0.10 &nbsp;|&nbsp; <b>권장:</b> 0.00 ~ 0.06<br>
+      출발/재가속 순간의 민첩성 가중치. 낮을수록 더 부드럽고, 높을수록 즉각 반응합니다.
+    </div>
+  </div>
+
+  <div class="box" style="margin-bottom:10px;">
+    <div style="font-weight:bold; margin-bottom:6px;">Glide Aggressiveness</div>
+    <select id="glide_select_adv"></select>
+    <div class="small" style="margin-top:6px;">
+      <b>범위:</b> 0 ~ 1 (0.00, 0.25, 0.50, 0.75, 1.00)<br>
+      엑셀 오프 시 코스팅(관성주행) 성향 강도. 높을수록 더 오래 굴러가 복귀 가속이 늦어질 수 있습니다.
+    </div>
+  </div>
+
+  <div class="box">
+    <div style="font-weight:bold; margin-bottom:6px;">Jerk Limit (m/s³)</div>
+    <select id="jerk_select_adv"></select>
+    <div class="small" style="margin-top:6px;">
+      <b>범위:</b> 1.00 ~ 5.00 (프리셋) &nbsp;|&nbsp; <b>일반:</b> 2.0 ~ 4.0<br>
+      가/감속 <i>변화율</i> 제한(저크). 낮을수록 승차감은 좋아지지만 반응성이 떨어질 수 있습니다.
+    </div>
+  </div>
+</div>
+<!-- ▲▲▲ 추가 끝 ▲▲▲ -->
+
+
 <!-- 교통 권고 섹션 -->
 <div class="section-box">
   <h2>T맵 교통 권고</h2>
@@ -694,6 +727,141 @@ async function applyDecision(){
     alert("권고값 적용/해제 중 오류가 발생했습니다.");
   }
 }
+
+// ===== 추가 전용 상수(기존 것과 충돌 피하기 위해 접두사 사용) =====
+const ADV_AGILITY_OPTIONS = ["0.00","0.02","0.04","0.06","0.08","0.10"];
+const ADV_GLIDE_OPTIONS   = ["0.00","0.25","0.50","0.75","1.00"];
+const ADV_JERK_OPTIONS    = ["1.00","1.50","2.00","2.50","3.00","4.00","5.00"];
+
+// 안전한 no-op 헬퍼: 기존에 없으면 만들어 둠
+if (typeof window.createSelectSimple !== 'function') {
+  window.createSelectSimple = function(selectId, options, selectedValue, onChange){
+    const select = document.getElementById(selectId);
+    if (!select) return;
+    select.innerHTML = "";
+    const sel = String(selectedValue ?? "");
+    options.forEach(opt=>{
+      const o = document.createElement("option");
+      o.value = opt; o.textContent = opt;
+      if (opt===sel) o.selected = true;
+      select.appendChild(o);
+    });
+    if (onChange) select.onchange = onChange;
+  };
+}
+
+// ===== 현재 프로파일 박스에 고급 파라메타를 '추가로' 표시하기 위한 래핑 =====
+(function wrapUpdateProfileDetailsForAdvanced(){
+  if (typeof window.updateProfileDetails !== 'function') return; // 안전
+  const __orig_updateProfileDetails = window.updateProfileDetails;
+
+  window.updateProfileDetails = function(profileName, state, gpsData=null, gpsErr=null){
+    // 원래 동작 먼저 수행
+    __orig_updateProfileDetails(profileName, state, gpsData, gpsErr);
+
+    // 그 다음, 우리 표시를 '추가'로 붙임
+    try {
+      const host = document.getElementById('profile_details');
+      if (!host) return;
+
+      // 기존에 붙인 표시는 한 번 제거 후 갱신
+      const old = document.getElementById('adv_params_row');
+      if (old) old.remove();
+
+      const agility = document.getElementById('agility_select_adv')?.value ?? "-";
+      const glide   = document.getElementById('glide_select_adv')?.value ?? "-";
+      const jerk    = document.getElementById('jerk_select_adv')?.value ?? "-";
+
+      const wrap = document.createElement('div');
+      wrap.id = 'adv_params_row';
+      wrap.style.marginTop = '8px';
+      wrap.style.borderTop = '1px solid #555';
+      wrap.style.paddingTop = '8px';
+      wrap.innerHTML = `
+        <span class="small" style="opacity:0.8; display:inline-block; margin-bottom:4px;">고급 파라메타</span><br>
+        <b>AgilityBump</b>: <span style="color:#ffeb3b">${agility}</span> <span class="small">· 범위 0.00~0.10</span><br>
+        <b>GlideAggressiveness</b>: <span style="color:#ffeb3b">${glide}</span> <span class="small">· 범위 0~1</span><br>
+        <b>JerkLimit</b>: <span style="color:#ffeb3b">${jerk}</span> <span class="small">· 범위 1.00~5.00 m/s³</span>
+      `;
+      host.appendChild(wrap);
+    } catch(e) {
+      // 조용히 무시
+    }
+  };
+})();
+
+// ===== 값 저장 =====
+async function adv_saveParams(){
+  const agility = document.getElementById("agility_select_adv")?.value;
+  const glide   = document.getElementById("glide_select_adv")?.value;
+  const jerk    = document.getElementById("jerk_select_adv")?.value;
+  try{
+    await fetch("/update_params", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({
+        AgilityBump: agility,
+        GlideAggressiveness: glide,
+        JerkLimit: jerk
+      })
+    });
+  }catch(e){}
+  // 현재 선택된 프로파일 키 추적해서 화면 갱신
+  try{
+    const selectedBtn = document.querySelector("#profile_buttons .selected");
+    const label = selectedBtn?.textContent?.trim();
+    const key = (label && window.PROFILE_NAMES)
+      ? (Object.keys(window.PROFILE_NAMES).find(k => window.PROFILE_NAMES[k] === label) || "custom")
+      : "custom";
+    // 기존 getCurrentState / latestGpsData 가 원본에 이미 있음
+    if (typeof window.getCurrentState === 'function' && typeof window.updateProfileDetails === 'function') {
+      window.updateProfileDetails(key, window.getCurrentState(), window.latestGpsData);
+    }
+  }catch(e){}
+}
+
+// ===== 초기화(기존 onload를 덮지 않고 추가로 등록) =====
+window.addEventListener('load', async function(){
+  // 셀렉트 채우기
+  createSelectSimple("agility_select_adv", ADV_AGILITY_OPTIONS, "0.02", adv_saveParams);
+  createSelectSimple("glide_select_adv",   ADV_GLIDE_OPTIONS,   "0.50", adv_saveParams);
+  createSelectSimple("jerk_select_adv",    ADV_JERK_OPTIONS,    "3.00", adv_saveParams);
+
+  // 서버에 저장된 값 불러와서 반영
+  try{
+    const r = await fetch("/get_params", { cache:"no-store" });
+    const d = await r.json();
+
+    if (d.AgilityBump != null) {
+      const v = Number(d.AgilityBump).toFixed(2);
+      if (ADV_AGILITY_OPTIONS.includes(v)) document.getElementById("agility_select_adv").value = v;
+    }
+    if (d.GlideAggressiveness != null) {
+      const v = Number(d.GlideAggressiveness).toFixed(2);
+      if (ADV_GLIDE_OPTIONS.includes(v)) document.getElementById("glide_select_adv").value = v;
+    }
+    if (d.JerkLimit != null) {
+      // 가장 가까운 프리셋으로 스냅
+      const target = Number(d.JerkLimit);
+      const arr = ADV_JERK_OPTIONS.map(parseFloat);
+      let best = arr[0], diff = Math.abs(target - best);
+      arr.forEach(a=>{ const df = Math.abs(target - a); if (df < diff){ diff=df; best=a; }});
+      document.getElementById("jerk_select_adv").value = best.toFixed(2);
+    }
+  }catch(e){ /* 무시 */ }
+
+  // 최초 한 번 현재 프로파일 패널에 값 반영
+  try{
+    const selectedBtn = document.querySelector("#profile_buttons .selected");
+    const label = selectedBtn?.textContent?.trim();
+    const key = (label && window.PROFILE_NAMES)
+      ? (Object.keys(window.PROFILE_NAMES).find(k => window.PROFILE_NAMES[k] === label) || "custom")
+      : "custom";
+    if (typeof window.getCurrentState === 'function' && typeof window.updateProfileDetails === 'function') {
+      window.updateProfileDetails(key, window.getCurrentState(), window.latestGpsData);
+    }
+  }catch(e){}
+});
 
 // ===== 초기 로드 =====
 async function onLoad(){
