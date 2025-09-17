@@ -38,9 +38,13 @@ input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #fff; pointer-events: none;
 }
 p { color: #ccc; }
+@media (max-width: 700px) {
+  .radio-group { flex-direction: column; }
+  .select-inline { flex-direction: column; align-items: flex-start; }
+}
 .small { font-size: 12px; opacity: 0.75; }
+.inline-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .box { background:#222; border:1px solid #555; border-radius:8px; padding:10px; font-size:14px; }
-.inline-2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 </style>
 </head>
 <body>
@@ -149,10 +153,10 @@ let prevStateBeforeDecision = null;
 // 현재 도로 카테고리 추적
 let lastRoadCategory = null;
 
-// 추천값 캐시
+// 추천값 캐시 (초기 null)
 let lastDecision = null;
 
-/* ─────────── 별칭 정규화 테이블(확장) ─────────── */
+/* ───────────────── 별칭 정규화 테이블(확장) ───────────────── */
 const DIST_ALIASES = {
   "LONG":"LONG","L":"LONG","FREE":"LONG","FREEFLOW":"LONG","FAR":"LONG","FURTHER":"LONG","FARTHER":"LONG","LONGER":"LONG",
   "MEDIUM":"MEDIUM","MED":"MEDIUM","MID":"MEDIUM","AVERAGE":"MEDIUM",
@@ -166,11 +170,18 @@ const ACCEL_ALIASES = {
   "TRAFFIC":"TRAFFIC","CONGESTION":"TRAFFIC","JAM":"TRAFFIC",
   "AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"
 };
-function normalize(v){ return String(v ?? "").trim().toUpperCase(); }
-function canonicalDistance(v){ const k = normalize(v); return DIST_ALIASES[k] || (DIST_OPTIONS.includes(k) ? k : "AUTO"); }
-function canonicalAccel(v){ const k = normalize(v); return ACCEL_ALIASES[k] || (ACCEL_OPTIONS.includes(k) ? k : "AUTO"); }
 
-// ===== 추천값 적용 버튼 노란색 토글 =====
+function normalize(v){ return String(v ?? "").trim().toUpperCase(); }
+function canonicalDistance(v){
+  const k = normalize(v);
+  return DIST_ALIASES[k] || (DIST_OPTIONS.includes(k) ? k : "AUTO");
+}
+function canonicalAccel(v){
+  const k = normalize(v);
+  return ACCEL_ALIASES[k] || (ACCEL_OPTIONS.includes(k) ? k : "AUTO");
+}
+
+// 추천값 적용 버튼 노란색 토글
 function setApplyButtonActive(active){
   const btn = document.getElementById("btn_apply_decision");
   if(!btn) return;
@@ -187,13 +198,18 @@ function getCurrentState(){
     globalDfMod:     String(document.getElementById("globalDF_select").value)
   };
 }
-function getRoadCategoryFromGpsData(gps){ if (!gps) return null; return gps.isHighway ? "highway" : "city"; }
+function getRoadCategoryFromGpsData(gps){
+  if (!gps) return null;
+  return gps.isHighway ? "highway" : "city";
+}
 function allowedKeysFor(category){
   if (category === "city")    return [...CITY_KEYS, "tmap", "custom"];
   if (category === "highway") return [...HIGHWAY_KEYS, "tmap", "custom"];
   return ["tmap","custom"]; // GPS 미확정
 }
-function profileKeyByLabel(label){ return Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || null; }
+function profileKeyByLabel(label){
+  return Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || null;
+}
 
 // ===== 프로파일 버튼 생성(필터링) =====
 function createProfileButtons(selectedProfileKey, category=null){
@@ -209,7 +225,7 @@ function createProfileButtons(selectedProfileKey, category=null){
   });
 }
 
-// ===== 버튼 하이라이트 보조 =====
+// 버튼 하이라이트 보조
 function setButtonsSelected(containerId, value){
   const c = document.getElementById(containerId); if(!c) return;
   const target = normalize(value);
@@ -219,88 +235,62 @@ function setButtonsSelected(containerId, value){
   });
 }
 
-// ===== 근거(basis) 파서 (깊은 탐색) =====
-const SPEED_KEYS = ["speed","avgspeed","averagespeed","speedkmh","kmh","velocity","kmspeed","speed_kmh","avg_speed"];
-const CONG_KEYS  = ["congestion","congestionlevel","jam","jamlevel","traffic","trafficlevel","density","occupancy"];
+// ---------- 근거(basis) 추출 유틸 (깊은 스캔) ----------
+function toNum(v){ const n = parseFloat(v); return Number.isFinite(n) ? n : null; }
+function isObj(x){ return x && typeof x === 'object'; }
 
-function normKey(k){ return String(k).toLowerCase().replace(/[^a-z0-9]/g,''); }
-
-function deepFindByKeys(obj, keyList){
-  if (!obj || typeof obj !== 'object') return undefined;
-  const seen = new Set();
-  const stack = [obj];
-  const targets = new Set(keyList.map(normKey));
-  while (stack.length){
-    const cur = stack.pop();
-    if (!cur || typeof cur !== 'object') continue;
-    if (seen.has(cur)) continue; seen.add(cur);
-    if (Array.isArray(cur)){
-      for (const v of cur) stack.push(v);
-      continue;
-    }
-    for (const [k,v] of Object.entries(cur)){
-      const nk = normKey(k);
-      if (targets.has(nk)) return v;
-      if (v && typeof v === 'object') stack.push(v);
+function deepFindFirst(obj, keyMatchers, valueTest = ()=>true){
+  const queue = [obj];
+  while(queue.length){
+    const cur = queue.shift();
+    if (!isObj(cur)) continue;
+    for (const [k, v] of Object.entries(cur)){
+      const lk = k.toLowerCase();
+      if (keyMatchers.some(m => lk.includes(m)) && valueTest(v, lk)) return v;
+      if (isObj(v)) queue.push(v);
+      else if (Array.isArray(v)) queue.push(...v);
     }
   }
-  return undefined;
+  return null;
 }
 
-function extractBasisFields(rawBasisCandidate){
-  // GeoJSON 스타일(features[].properties)도 지원
-  let basis = rawBasisCandidate;
-  if (!basis) return { speed: undefined, congestion: undefined };
+function extractBasis(j){
+  // 1순위 basis, 2순위 features[0], 3순위 최상위
+  let src = (j && typeof j === "object" && (j.basis || (Array.isArray(j.features)&&j.features[0]) || j)) || {};
+  // 숫자/문자 후보 탐색
+  const speedVal = deepFindFirst(src,
+    ["speed","avg_speed","avgspeed","average_speed","spd","speedavg"],
+    (v, lk)=> toNum(v)!=null && toNum(v) >= 0 && toNum(v) <= 300
+  );
+  const distanceVal = deepFindFirst(src,
+    ["distance","dist","length","len","segment","sectionlen","section_len"],
+    (v)=> toNum(v)!=null && toNum(v) >= 0
+  );
+  const congestionVal = deepFindFirst(src,
+    ["congestion","level","traffic_level","jam","grade"],
+    (v)=> (typeof v === "string" && v.length<32) || (toNum(v)!=null && toNum(v)>=0 && toNum(v)<=10)
+  );
+  const roadTypeVal = deepFindFirst(src,
+    ["roadtype","road_type","type","roadclass","class"],
+    (v)=> typeof v === "string" && v.length<64
+  );
+  const updateTimeVal = deepFindFirst(src,
+    ["update","updated","timestamp","collected","time","ts"],
+    (v)=> typeof v === "string" || Number.isFinite(v)
+  );
 
-  // 1) 직접 탐색
-  let speed = deepFindByKeys(basis, SPEED_KEYS);
-  let congestion = deepFindByKeys(basis, CONG_KEYS);
-
-  // 2) 못 찾으면 features -> properties 우선
-  if (speed === undefined || congestion === undefined){
-    const feat = basis.features?.[0] || basis.feature?.[0];
-    const props = feat?.properties || feat;
-    if (props) {
-      if (speed === undefined)      speed = deepFindByKeys(props, SPEED_KEYS);
-      if (congestion === undefined) congestion = deepFindByKeys(props, CONG_KEYS);
-    }
-  }
-
-  return { speed, congestion };
+  // 폴백: latestRoadData
+  const basis = {
+    speed:      toNum(speedVal)    ?? (toNum(latestRoadData?.speed) ?? null),
+    distance:   toNum(distanceVal) ?? (toNum(latestRoadData?.distance) ?? null),
+    congestion: (congestionVal ?? latestRoadData?.congestion ?? null),
+    roadType:   (roadTypeVal ?? latestRoadData?.roadType ?? null),
+    updateTime: (updateTimeVal ?? latestRoadData?.updateTime ?? null)
+  };
+  return basis;
 }
 
-function safeMiniStringify(obj){
-  try{
-    const s = JSON.stringify(obj, (k,v)=>{
-      if (v && typeof v === 'object') {
-        // 값만 간단히
-        const entries = Object.entries(v).slice(0,6).reduce((o,[kk,vv])=>{
-          o[kk] = (typeof vv === 'object') ? '[obj]' : vv; return o;
-        }, {});
-        return entries;
-      }
-      return v;
-    });
-    return s.length > 180 ? s.slice(0,177)+'…' : s;
-  }catch(e){ return '[unprintable]'; }
-}
-
-function formatBasis(decisionObj){
-  // 기준 후보: basis > metrics > evidence > (최후수단) 전체 응답
-  const b = decisionObj?.basis ?? decisionObj?.metrics ?? decisionObj?.evidence ?? decisionObj;
-  const { speed, congestion } = extractBasisFields(b);
-
-  const congStr   = (congestion===undefined || congestion===null) ? "-" : String(congestion);
-  const isNumSpd  = typeof speed === 'number' && isFinite(speed);
-  const spdStr    = (speed===undefined || speed===null) ? "-" : (isNumSpd ? `${speed} km/h` : String(speed));
-
-  if (congStr==="-" && spdStr === "-") {
-    // 그래도 못 찾으면 축약 JSON 그대로 노출(디버깅용)
-    return `raw=${safeMiniStringify(b)}`;
-  }
-  return `congestion=${congStr}, speed=${spdStr}`;
-}
-
+// 추천 박스 렌더(항상 교체)
 function renderDecisionBoxContent(j, statusMsg){
   const box = document.getElementById("decision_box");
   if (!box) return;
@@ -310,15 +300,14 @@ function renderDecisionBoxContent(j, statusMsg){
   const minTR   = String(j.minTR);
   const gdf     = String(j.globalDfMod);
 
-  // 근거 구성
   const b = extractBasis(j);
   let basisLine = "근거: 정보 없음";
   if (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null){
-    const speedStr    = (b.speed!=null)    ? `${Math.round(b.speed)} km/h` : "-";
-    const distStr     = (b.distance!=null) ? `${Math.round(b.distance)} m` : "-";
-    const roadStr     = b.roadType ?? "-";
-    const congStr     = (b.congestion!=null) ? String(b.congestion) : "-";
-    const timeLabel   = b.updateTime ? `, 업데이트=${b.updateTime}` : "";
+    const speedStr  = (b.speed!=null)    ? `${Math.round(b.speed)} km/h` : "-";
+    const distStr   = (b.distance!=null) ? `${Math.round(b.distance)} m` : "-";
+    const roadStr   = b.roadType ?? "-";
+    const congStr   = (b.congestion!=null) ? String(b.congestion) : "-";
+    const timeLabel = b.updateTime ? `, 업데이트=${b.updateTime}` : "";
     basisLine = `근거: congestion=${congStr}, speed=${speedStr}, 도로유형=${roadStr}, 구간거리=${distStr}${timeLabel}`;
   }
 
@@ -336,35 +325,8 @@ function renderDecisionBoxContent(j, statusMsg){
   box.style.display = "block";
 }
 
-
-// 헬퍼 추가: basis 추출
-function toNum(v){ const n = parseFloat(v); return Number.isFinite(n) ? n : null; }
-
-// 다양한 응답 스키마를 지원: j.basis.*, j.*  그리고 latestRoadData 폴백까지
-function extractBasis(j){
-  const src = (j && typeof j === "object") ? (j.basis || j) : {};
-  const basis = {
-    congestion: src.congestion ?? src.trafficCongestion ?? src.level ?? null,
-    speed:      toNum(src.speed ?? src.avgSpeed ?? src.averageSpeed),
-    roadType:   src.roadType ?? src.type ?? null,
-    distance:   toNum(src.distance ?? src.segmentLen ?? src.len),
-    updateTime: src.updateTime ?? src.timestamp ?? null
-  };
-
-  // 누락값은 latestRoadData로 폴백
-  if (basis.congestion==null && latestRoadData?.congestion!=null) basis.congestion = latestRoadData.congestion;
-  if (basis.speed==null && latestRoadData?.speed!=null)           basis.speed      = toNum(latestRoadData.speed);
-  if (!basis.roadType && latestRoadData?.roadType)                basis.roadType   = latestRoadData.roadType;
-  if (basis.distance==null && latestRoadData?.distance!=null)     basis.distance   = toNum(latestRoadData.distance);
-  if (!basis.updateTime && latestRoadData?.updateTime)            basis.updateTime = latestRoadData.updateTime;
-
-  return basis;
-}
-
-
-// ===== 도로 타입에 따른 프로파일 목록 갱신 =====
 function refreshProfileButtonsByRoadType(gps){
-  const category = getRoadCategoryFromGpsData(gps);
+  const category = getRoadCategoryFromGpsData(gps); // null | "city" | "highway"
   if (category === lastRoadCategory) return;
 
   const selectedBtn = document.querySelector("#profile_buttons .selected");
@@ -447,13 +409,14 @@ function detectCustomAndSave(){
   saveCurrentState(k);
 }
 
-// ---- 현재 프로파일 박스 ----
+// ---- 현재 프로파일 박스(Accel Boost 흰색 + 값 반영) ----
 function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
   const detailsDiv = document.getElementById("profile_details");
   const gpsSpan = document.getElementById("profile_gps") || (()=>{
     const s=document.createElement("span"); s.id="profile_gps"; return s;
   })();
 
+  // 현재 accelBoost(%)
   const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
 
   if (!gpsData || gpsData.lat==null || gpsData.lon==null || gpsData.speed==null){
@@ -509,6 +472,7 @@ async function loadDriverStyle(){
 // ===== GPS/도로 자동 갱신 =====
 let latestGpsData = null, gpsInterval=null, roadInterval=null, latestRoadData=null;
 
+// --- 티맵 도로상태 영역 생성 & 렌더러 ---
 function ensureRoadSpan() {
   const detailsDiv = document.getElementById("profile_details");
   let roadSpan = document.getElementById("road_status");
@@ -638,7 +602,7 @@ function bindAccelBoost(){
   });
 }
 
-// ===== 추천값 조회(정규화/캐시/표시) =====
+// 추천값 조회(정규화/캐시/표시) — 페이지 로드시 자동 호출
 async function fetchDecision(){
   const box = document.getElementById("decision_box");
   box.style.display = "block";
@@ -646,14 +610,12 @@ async function fetchDecision(){
   try{
     const r = await fetch("/traffic_decision");
     const j = await r.json();
-    // 메인 값은 정규화해서 캐시
     lastDecision = {
       ...j,
       accelProfile:    canonicalAccel(j.accelProfile),
       distanceProfile: canonicalDistance(j.distanceProfile),
       minTR:           String(j.minTR),
       globalDfMod:     String(j.globalDfMod)
-      // 근거는 render 함수에서 extractBasis로 처리
     };
     renderDecisionBoxContent(lastDecision);
   }catch(e){
@@ -661,20 +623,10 @@ async function fetchDecision(){
   }
 }
 
-// ===== 추천값 적용/해제 토글 =====
+// 추천값 적용/해제 토글
 async function applyDecision(){
   try{
-    if (!lastDecision) {
-      const r = await fetch("/traffic_decision");
-      const j = await r.json();
-      lastDecision = {
-        ...j,
-        accelProfile:   canonicalAccel(j.accelProfile),
-        distanceProfile:canonicalDistance(j.distanceProfile),
-        minTR:          String(j.minTR),
-        globalDfMod:    String(j.globalDfMod)
-      };
-    }
+    if (!lastDecision) await fetchDecision();
     const j = lastDecision;
 
     const selectedBtn = document.querySelector("#profile_buttons .selected");
@@ -778,7 +730,7 @@ async function onLoad(){
 
   document.getElementById("btn_apply_decision").onclick = applyDecision;
 
-  // 버튼 없이 자동으로 추천안 표시
+  // 페이지 로드시 추천값 자동 표시
   fetchDecision();
 
   startGPSAutoUpdate();
