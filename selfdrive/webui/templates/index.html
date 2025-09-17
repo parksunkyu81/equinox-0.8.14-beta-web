@@ -1644,6 +1644,171 @@ window.addEventListener('load', async function(){
 })();
 
 
+
+
+
+
+
+/* ==== ULTIMATE HOTFIX: T맵 권고 버튼 근거 오판/무응답 완전 복구 ==== */
+(function ultimateTmapApplyFix(){
+  function toNum(v){ const n=Number(v); return Number.isFinite(n)?n:null; }
+
+  // 화면의 텍스트를 1순위로 보고 근거 유무를 단순 판단
+  function basisVisible(){
+    const box=document.getElementById('decision_box');
+    if(!box) return false;
+    const t=(box.textContent||'').replace(/\s+/g,' ').trim();
+    return t.includes('근거:') && !t.includes('정보 없음');
+  }
+  // latestRoadData에 최소 한 필드라도 있으면 근거로 인정
+  function basisFromLatestRoad(){
+    const lr = window.latestRoadData;
+    if(!lr) return false;
+    const p = lr.properties || lr;
+    return (p.congestion!=null) || (toNum(p.speed)!=null) || (toNum(p.distance)!=null) || !!p.roadType;
+  }
+
+  function enableBtnFromUI(){
+    const btn=document.getElementById('btn_apply_decision');
+    if(!btn) return;
+    const ok = basisVisible() || basisFromLatestRoad();
+    btn.disabled = !ok;
+    btn.setAttribute('aria-disabled', String(!ok));
+    btn.title = ok ? '' : '티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.';
+    if (!ok){
+      btn.classList.remove('selected');
+      btn.textContent = '추천값 적용';
+      if (window.decisionApplied) window.decisionApplied = false;
+    }
+  }
+
+  async function ultimateApplyDecision(){
+    const btn=document.getElementById('btn_apply_decision');
+    if (btn && btn.disabled){
+      alert('티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.');
+      return;
+    }
+    // lastDecision 없으면 한 번만 가져오기
+    if (!window.lastDecision){ try{ await (window.fetchDecision && window.fetchDecision()); }catch(e){} }
+    if (!window.lastDecision){
+      alert('권고값을 가져오지 못했습니다.');
+      return;
+    }
+
+    const selectedBtn = document.querySelector("#profile_buttons .selected");
+    const currentKey = (selectedBtn && selectedBtn.textContent)
+      ? (Object.keys(window.PROFILE_NAMES).find(k => window.PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
+      : "custom";
+
+    if (!window.decisionApplied){
+      // 적용 스냅샷
+      window.prevStateBeforeDecision = window.getCurrentState();
+      window.prevProfileKeyBeforeDecision = currentKey;
+
+      const j = window.lastDecision;
+
+      // 서버 저장
+      await fetch("/update_params", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          AccelControl: j.accelProfile,
+          DynamicTRGap: j.distanceProfile,
+          minTR:        j.minTR,
+          globalDfMod:  j.globalDfMod,
+          currentProfile: "tmap"
+        })
+      }).catch(()=>{});
+
+      // UI 동기화
+      window.createButtons("dist_buttons",  window.DIST_OPTIONS,  j.distanceProfile);
+      window.setButtonsSelected("dist_buttons", j.distanceProfile);
+      window.createButtons("accel_buttons", window.ACCEL_OPTIONS, j.accelProfile);
+      window.setButtonsSelected("accel_buttons", j.accelProfile);
+      window.createSelect("minTR_select",    window.MIN_TR_OPTIONS,    j.minTR);
+      window.createSelect("globalDF_select", window.GLOBAL_DF_OPTIONS, j.globalDfMod);
+      window.createProfileButtons("tmap", window.lastRoadCategory);
+      window.updateProfileDetails("tmap", window.getCurrentState(), window.latestGpsData);
+      window.saveCurrentState("tmap");
+
+      if (typeof window.renderDecisionBoxContent==='function'){
+        window.renderDecisionBoxContent(j, "✓ 추천값이 현재 설정에 적용되었습니다. (다시 누르면 해제)");
+      }
+      window.decisionApplied = true;
+      if (typeof window.setApplyButtonActive==='function') window.setApplyButtonActive(true); // 라벨/색 토글
+      enableBtnFromUI();
+
+    } else {
+      // 해제(원복)
+      const s = window.prevStateBeforeDecision || window.getCurrentState();
+      const restoreKey = window.prevProfileKeyBeforeDecision || "custom";
+
+      await fetch("/update_params", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          AccelControl: s.accelProfile,
+          DynamicTRGap: s.distanceProfile,
+          minTR:        s.minTR,
+          globalDfMod:  s.globalDfMod,
+          currentProfile: restoreKey
+        })
+      }).catch(()=>{});
+
+      window.createButtons("dist_buttons",  window.DIST_OPTIONS,  s.distanceProfile);
+      window.setButtonsSelected("dist_buttons", s.distanceProfile);
+      window.createButtons("accel_buttons", window.ACCEL_OPTIONS, s.accelProfile);
+      window.setButtonsSelected("accel_buttons", s.accelProfile);
+      window.createSelect("minTR_select",    window.MIN_TR_OPTIONS,    s.minTR);
+      window.createSelect("globalDF_select", window.GLOBAL_DF_OPTIONS, s.globalDfMod);
+      window.createProfileButtons(restoreKey, window.lastRoadCategory);
+      window.updateProfileDetails(restoreKey, window.getCurrentState(), window.latestGpsData);
+      window.saveCurrentState(restoreKey);
+
+      if (typeof window.renderDecisionBoxContent==='function'){
+        window.renderDecisionBoxContent(window.lastDecision, "↩ 추천값 적용이 해제되어 원래 설정으로 복구되었습니다.");
+      }
+      window.decisionApplied = false;
+      if (typeof window.setApplyButtonActive==='function') window.setApplyButtonActive(false);
+      enableBtnFromUI();
+    }
+  }
+
+  // 항상 우리의 핸들러가 최종적으로 걸리도록 재바인딩 + 관찰
+  function rebindOnce(){
+    const btn=document.getElementById('btn_apply_decision');
+    if (btn) btn.onclick = ultimateApplyDecision;
+    enableBtnFromUI();
+  }
+  function install(){
+    rebindOnce();
+    // 다른 래퍼가 다시 바꿔도 몇 번 더 이김
+    let tries = 0;
+    const iv = setInterval(()=>{ rebindOnce(); if (++tries>5) clearInterval(iv); }, 300);
+    // 근거 텍스트 변하면 즉시 버튼 상태 반영
+    const box=document.getElementById('decision_box');
+    if (box && typeof MutationObserver!=='undefined'){
+      const obs=new MutationObserver(()=> enableBtnFromUI());
+      obs.observe(box,{childList:true, subtree:true, characterData:true});
+    }
+  }
+
+  if (document.readyState==='complete' || document.readyState==='interactive') install();
+  else window.addEventListener('load', install);
+})();
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // ===== 초기 로드 =====
 async function onLoad(){
   loadDriverStyle(); setInterval(loadDriverStyle, 10000);
