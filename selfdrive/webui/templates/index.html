@@ -301,23 +301,33 @@ function formatBasis(decisionObj){
   return `congestion=${congStr}, speed=${spdStr}`;
 }
 
-// ===== 추천 박스 렌더(항상 교체) =====
 function renderDecisionBoxContent(j, statusMsg){
   const box = document.getElementById("decision_box");
   if (!box) return;
 
-  const acc  = canonicalAccel(j.accelProfile);
-  const dist = canonicalDistance(j.distanceProfile);
-  const minTR = String(j.minTR);
-  const gdf   = String(j.globalDfMod);
-  const basisText = formatBasis(j);
+  const acc     = canonicalAccel(j.accelProfile);
+  const dist    = canonicalDistance(j.distanceProfile);
+  const minTR   = String(j.minTR);
+  const gdf     = String(j.globalDfMod);
+
+  // 근거 구성
+  const b = extractBasis(j);
+  let basisLine = "근거: 정보 없음";
+  if (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null){
+    const speedStr    = (b.speed!=null)    ? `${Math.round(b.speed)} km/h` : "-";
+    const distStr     = (b.distance!=null) ? `${Math.round(b.distance)} m` : "-";
+    const roadStr     = b.roadType ?? "-";
+    const congStr     = (b.congestion!=null) ? String(b.congestion) : "-";
+    const timeLabel   = b.updateTime ? `, 업데이트=${b.updateTime}` : "";
+    basisLine = `근거: congestion=${congStr}, speed=${speedStr}, 도로유형=${roadStr}, 구간거리=${distStr}${timeLabel}`;
+  }
 
   let html = `
     <div><b>추천 accelProfile</b>: ${acc}</div>
     <div><b>추천 distanceProfile</b>: ${dist}</div>
     <div><b>추천 minTR</b>: ${minTR}</div>
     <div><b>추천 globalDfMod</b>: ${gdf}</div>
-    <div class="small" style="margin-top:6px;">근거: ${basisText}</div>
+    <div class="small" style="margin-top:6px;">${basisLine}</div>
   `;
   if (statusMsg){
     html += `<div id="decision_status" class="small" style="margin-top:6px; color:#ffeb3b;">${statusMsg}</div>`;
@@ -325,6 +335,32 @@ function renderDecisionBoxContent(j, statusMsg){
   box.innerHTML = html;
   box.style.display = "block";
 }
+
+
+// 헬퍼 추가: basis 추출
+function toNum(v){ const n = parseFloat(v); return Number.isFinite(n) ? n : null; }
+
+// 다양한 응답 스키마를 지원: j.basis.*, j.*  그리고 latestRoadData 폴백까지
+function extractBasis(j){
+  const src = (j && typeof j === "object") ? (j.basis || j) : {};
+  const basis = {
+    congestion: src.congestion ?? src.trafficCongestion ?? src.level ?? null,
+    speed:      toNum(src.speed ?? src.avgSpeed ?? src.averageSpeed),
+    roadType:   src.roadType ?? src.type ?? null,
+    distance:   toNum(src.distance ?? src.segmentLen ?? src.len),
+    updateTime: src.updateTime ?? src.timestamp ?? null
+  };
+
+  // 누락값은 latestRoadData로 폴백
+  if (basis.congestion==null && latestRoadData?.congestion!=null) basis.congestion = latestRoadData.congestion;
+  if (basis.speed==null && latestRoadData?.speed!=null)           basis.speed      = toNum(latestRoadData.speed);
+  if (!basis.roadType && latestRoadData?.roadType)                basis.roadType   = latestRoadData.roadType;
+  if (basis.distance==null && latestRoadData?.distance!=null)     basis.distance   = toNum(latestRoadData.distance);
+  if (!basis.updateTime && latestRoadData?.updateTime)            basis.updateTime = latestRoadData.updateTime;
+
+  return basis;
+}
+
 
 // ===== 도로 타입에 따른 프로파일 목록 갱신 =====
 function refreshProfileButtonsByRoadType(gps){
@@ -610,12 +646,14 @@ async function fetchDecision(){
   try{
     const r = await fetch("/traffic_decision");
     const j = await r.json();
+    // 메인 값은 정규화해서 캐시
     lastDecision = {
       ...j,
-      accelProfile:   canonicalAccel(j.accelProfile),
-      distanceProfile:canonicalDistance(j.distanceProfile),
-      minTR:          String(j.minTR),
-      globalDfMod:    String(j.globalDfMod)
+      accelProfile:    canonicalAccel(j.accelProfile),
+      distanceProfile: canonicalDistance(j.distanceProfile),
+      minTR:           String(j.minTR),
+      globalDfMod:     String(j.globalDfMod)
+      // 근거는 render 함수에서 extractBasis로 처리
     };
     renderDecisionBoxContent(lastDecision);
   }catch(e){
