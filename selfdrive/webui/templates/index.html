@@ -989,6 +989,79 @@ window.addEventListener('load', async function(){
   });
 })();
 
+/* ✅ T맵 근거 없으면 '추천값 적용' 버튼 비활성화 (추가 코드)
+   - 기존 함수/전역은 건드리지 않고 wrap + observe 만 수행
+   - 사용 전역: renderDecisionBoxContent, applyDecision, lastDecision, extractBasis
+*/
+
+(function gateApplyWhenNoTmapBasis(){
+  function hasBasis(decision){
+    try{
+      if (!decision) return false;
+      if (typeof window.extractBasis === 'function'){
+        const b = window.extractBasis(decision);
+        return !!(b && (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null));
+      }
+    }catch(e){}
+    // 폴백: 박스 문구 분석
+    const box = document.getElementById('decision_box');
+    if (!box) return false;
+    const txt = (box.textContent || '').trim();
+    if (/근거:\s*정보 없음/.test(txt)) return false;
+    if (/권고값을 가져오지 못했습니다|불러오는 중/.test(txt)) return false;
+    // 보수적으로: 확실치 않으면 false
+    return false;
+  }
+
+  function updateApplyButtonEnabled(){
+    const btn = document.getElementById('btn_apply_decision');
+    if (!btn) return;
+    const ok = hasBasis(window.lastDecision);
+    btn.disabled = !ok;
+    btn.setAttribute('aria-disabled', String(!ok));
+    btn.title = ok ? '' : '티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.';
+    // 이미 적용 중이면 selected 클래스는 유지, 근거 없으면 강제로 해제
+    if (!ok) btn.classList.remove('selected');
+  }
+
+  // renderDecisionBoxContent: 원본 실행 후 버튼 상태 업데이트
+  if (typeof window.renderDecisionBoxContent === 'function'){
+    const __orig_render = window.renderDecisionBoxContent;
+    window.renderDecisionBoxContent = function(){
+      const r = __orig_render.apply(this, arguments);
+      try { updateApplyButtonEnabled(); } catch(e){}
+      return r;
+    };
+  }
+
+  // applyDecision: 근거 없으면 수행 차단
+  if (typeof window.applyDecision === 'function'){
+    const __orig_apply = window.applyDecision;
+    window.applyDecision = async function(){
+      const btn = document.getElementById('btn_apply_decision');
+      if (btn && btn.disabled){
+        alert('티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.');
+        return;
+      }
+      if (!hasBasis(window.lastDecision)){
+        alert('티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.');
+        return;
+      }
+      return await __orig_apply.apply(this, arguments);
+    };
+  }
+
+  // decision_box 내용 변화를 감지해서 상태 즉시 반영
+  window.addEventListener('load', function(){
+    updateApplyButtonEnabled();
+    const box = document.getElementById('decision_box');
+    if (box && typeof MutationObserver !== 'undefined'){
+      const obs = new MutationObserver(()=>{ try{ updateApplyButtonEnabled(); }catch(e){} });
+      obs.observe(box, { childList: true, subtree: true, characterData: true });
+    }
+  });
+})();
+
 // ===== 초기 로드 =====
 async function onLoad(){
   loadDriverStyle(); setInterval(loadDriverStyle, 10000);
