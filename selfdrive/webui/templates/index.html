@@ -1156,34 +1156,53 @@ window.addEventListener('load', async function(){
    - 사용 전역: renderDecisionBoxContent, applyDecision, lastDecision, extractBasis
 */
 
+/* ✅ T맵 근거 없으면 '추천값 적용' 버튼 비활성화 (수정판)
+   - extractBasis 실패해도, 박스에 근거 텍스트가 있으면 OK
+   - latestRoadData가 존재하고 key 하나라도 있으면 OK
+*/
 (function gateApplyWhenNoTmapBasis(){
   function hasBasis(decision){
     try{
       if (!decision) return false;
+      // 1) 구조적 근거
       if (typeof window.extractBasis === 'function'){
         const b = window.extractBasis(decision);
-        return !!(b && (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null));
+        if (b && (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null)) {
+          return true;
+        }
       }
-    }catch(e){}
-    // 폴백: 박스 문구 분석
+    }catch(e){ /* ignore */ }
+
+    // 2) 표시 텍스트 근거(“근거: …”가 있고 “정보 없음”이 아니면 true)
     const box = document.getElementById('decision_box');
-    if (!box) return false;
-    const txt = (box.textContent || '').trim();
-    if (/근거:\s*정보 없음/.test(txt)) return false;
-    if (/권고값을 가져오지 못했습니다|불러오는 중/.test(txt)) return false;
-    // 보수적으로: 확실치 않으면 false
+    if (box){
+      const txt = (box.textContent || '').trim();
+      if (txt.includes('근거:') && !txt.includes('정보 없음')) return true;
+      if (/권고값을 가져오지 못했습니다|불러오는 중/.test(txt)) return false;
+    }
+
+    // 3) 최신 도로데이터로 근거 대체
+    const lr = (typeof window !== 'undefined' && window.latestRoadData) || null;
+    if (lr) {
+      const p = lr.properties || lr;
+      if (p.congestion!=null || p.speed!=null || p.roadType!=null || p.distance!=null) return true;
+    }
+
     return false;
   }
 
-  function updateApplyButtonEnabled(){
+   function updateApplyButtonEnabled(){
     const btn = document.getElementById('btn_apply_decision');
     if (!btn) return;
     const ok = hasBasis(window.lastDecision);
     btn.disabled = !ok;
     btn.setAttribute('aria-disabled', String(!ok));
     btn.title = ok ? '' : '티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.';
-    // 이미 적용 중이면 selected 클래스는 유지, 근거 없으면 강제로 해제
-    if (!ok) btn.classList.remove('selected');
+    if (!ok) {
+      btn.classList.remove('selected');
+      btn.textContent = '추천값 적용';   // ★ 라벨도 회복
+      if (window.decisionApplied) window.decisionApplied = false;
+    }
   }
 
   // renderDecisionBoxContent: 원본 실행 후 버튼 상태 업데이트
@@ -1196,7 +1215,7 @@ window.addEventListener('load', async function(){
     };
   }
 
-  // applyDecision: 근거 없으면 수행 차단
+  // applyDecision: 버튼이 비활성화면 차단
   if (typeof window.applyDecision === 'function'){
     const __orig_apply = window.applyDecision;
     window.applyDecision = async function(){
@@ -1204,6 +1223,10 @@ window.addEventListener('load', async function(){
       if (btn && btn.disabled){
         alert('티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.');
         return;
+      }
+      // 혹시 오타 변수 사용 방지 (oreDecision → lastDecision)
+      if (typeof window.oreDecision !== 'undefined' && window.oreDecision && !window.lastDecision) {
+        window.lastDecision = window.oreDecision;
       }
       if (!hasBasis(window.lastDecision)){
         alert('티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.');
@@ -1213,7 +1236,6 @@ window.addEventListener('load', async function(){
     };
   }
 
-  // decision_box 내용 변화를 감지해서 상태 즉시 반영
   window.addEventListener('load', function(){
     updateApplyButtonEnabled();
     const box = document.getElementById('decision_box');
