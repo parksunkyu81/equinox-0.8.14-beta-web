@@ -43,7 +43,6 @@ p { color: #ccc; }
   .select-inline { flex-direction: column; align-items: flex-start; }
 }
 .small { font-size: 12px; opacity: 0.75; }
-.inline-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .box { background:#222; border:1px solid #555; border-radius:8px; padding:10px; font-size:14px; }
 </style>
 </head>
@@ -115,10 +114,7 @@ p { color: #ccc; }
 <!-- 교통 권고 섹션 -->
 <div class="section-box">
   <h2>T맵 교통 권고</h2>
-  <div class="inline-2">
-    <button id="btn_fetch_decision">추천값 보기</button>
-    <button id="btn_apply_decision">추천값 적용</button>
-  </div>
+  <button id="btn_apply_decision">추천값 적용</button>
   <div id="decision_box" class="box small" style="margin-top:8px; display:none;"></div>
 </div>
 
@@ -159,19 +155,19 @@ let lastRoadCategory = null;
 // 추천값 캐시 (초기 null)
 let lastDecision = null;
 
-// ── 별칭 정규화 테이블
+/* ───────────────── 별칭 정규화 테이블(확장) ───────────────── */
 const DIST_ALIASES = {
-  "LONG":"LONG","L":"LONG","FREE":"LONG",
-  "MEDIUM":"MEDIUM","MED":"MEDIUM","MID":"MEDIUM",
-  "SHORT":"SHORT","S":"SHORT","NEAR":"SHORT",
-  "AUTO":"AUTO","A":"AUTO"
+  "LONG":"LONG","L":"LONG","FREE":"LONG","FREEFLOW":"LONG","FAR":"LONG","FURTHER":"LONG","FARTHER":"LONG","LONGER":"LONG",
+  "MEDIUM":"MEDIUM","MED":"MEDIUM","MID":"MEDIUM","AVERAGE":"MEDIUM",
+  "SHORT":"SHORT","S":"SHORT","NEAR":"SHORT","CLOSE":"SHORT","CLOSER":"SHORT","SHORTER":"SHORT",
+  "AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"
 };
 const ACCEL_ALIASES = {
-  "ECO":"ECO","ECONOMY":"ECO",
-  "NORMAL":"NORMAL","STD":"NORMAL","STANDARD":"NORMAL",
-  "SPORT":"SPORT","SPORTS":"SPORT",
-  "TRAFFIC":"TRAFFIC","CONGESTION":"TRAFFIC",
-  "AUTO":"AUTO","A":"AUTO"
+  "ECO":"ECO","ECONOMY":"ECO","SOFT":"ECO","SOFTER":"ECO","GENTLE":"ECO","SMOOTH":"ECO","SLOW":"ECO",
+  "NORMAL":"NORMAL","STD":"NORMAL","STANDARD":"NORMAL","BALANCED":"NORMAL","DEFAULT":"NORMAL",
+  "SPORT":"SPORT","SPORTS":"SPORT","FAST":"SPORT","HARD":"SPORT","HARDER":"SPORT","AGGRESSIVE":"SPORT","STRONGER":"SPORT",
+  "TRAFFIC":"TRAFFIC","CONGESTION":"TRAFFIC","JAM":"TRAFFIC",
+  "AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"
 };
 
 function normalize(v){ return String(v ?? "").trim().toUpperCase(); }
@@ -243,7 +239,7 @@ function renderDecisionBoxContent(j, statusMsg){
   const box = document.getElementById("decision_box");
   if (!box) return;
 
-  // 방어적으로도 정규화해서 표기
+  // 방어적으로 정규화하여 표기 (버튼 라벨과 1:1 일치)
   const acc  = canonicalAccel(j.accelProfile);
   const dist = canonicalDistance(j.distanceProfile);
   const minTR = String(j.minTR);
@@ -554,13 +550,13 @@ async function fetchDecision(){
   try{
     const r = await fetch("/traffic_decision");
     const j = await r.json();
-    // 정규화하여 캐시
+    // 정규화하여 캐시 (버튼/정보와 정확히 일치)
     lastDecision = {
       ...j,
-      accelProfile: canonicalAccel(j.accelProfile),
-      distanceProfile: canonicalDistance(j.distanceProfile),
-      minTR: String(j.minTR),
-      globalDfMod: String(j.globalDfMod)
+      accelProfile:   canonicalAccel(j.accelProfile),
+      distanceProfile:canonicalDistance(j.distanceProfile),
+      minTR:          String(j.minTR),
+      globalDfMod:    String(j.globalDfMod)
     };
     renderDecisionBoxContent(lastDecision);
   }catch(e){
@@ -576,15 +572,15 @@ async function applyDecision(){
       const j = await r.json();
       lastDecision = {
         ...j,
-        accelProfile: canonicalAccel(j.accelProfile),
-        distanceProfile: canonicalDistance(j.distanceProfile),
-        minTR: String(j.minTR),
-        globalDfMod: String(j.globalDfMod)
+        accelProfile:   canonicalAccel(j.accelProfile),
+        distanceProfile:canonicalDistance(j.distanceProfile),
+        minTR:          String(j.minTR),
+        globalDfMod:    String(j.globalDfMod)
       };
     }
     const j = lastDecision;
 
-    // 현재 선택된 프로파일 키
+    // 현재 선택된 프로파일 키 유지
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const currentKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
@@ -671,8 +667,8 @@ async function onLoad(){
     const r = await fetch("/get_params");
     const d = await r.json();
     const state = {
-      distanceProfile: d.DynamicTRGap || "AUTO",
-      accelProfile:    d.AccelControl || "AUTO",
+      distanceProfile: canonicalDistance(d.DynamicTRGap || "AUTO"),
+      accelProfile:    canonicalAccel(d.AccelControl || "AUTO"),
       minTR:           String(d.minTR || "1.0"),
       globalDfMod:     String(d.globalDfMod || "1.0"),
       currentProfile:  d.currentProfile || "custom"
@@ -689,10 +685,9 @@ async function onLoad(){
   await loadAccelBoost();
   bindAccelBoost();
 
-  document.getElementById("btn_fetch_decision").onclick = fetchDecision;
   document.getElementById("btn_apply_decision").onclick = applyDecision;
 
-  // 페이지 로드시 추천값 자동 표시
+  // 페이지 로드시 추천값 자동 표시(버튼 없이 즉시 표시)
   fetchDecision();
 
   startGPSAutoUpdate();
