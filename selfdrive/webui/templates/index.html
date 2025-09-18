@@ -388,6 +388,40 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
   detailsDiv.appendChild(gpsSpan);
 
   if (profileName === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
+
+  // ⭐ 필터 뱃지 값 한번 더 보정 (초기 로딩/비동기 셀렉트 세팅 후에도 바로 반영)
+  refreshFilterBadges();
+
+  decisionApplied = !!d.tmapApplied;
+  prevStateBeforeDecision = d.tmapPrevState || null;
+  prevProfileKeyBeforeDecision = d.tmapPrevKey || null;
+
+  // 버튼 상태/프로파일 버튼 표시 보정
+  setApplyButtonActive(decisionApplied);
+
+  // 서버측 currentProfile이 tmap이면 버튼도 맞춰 그려줌
+  if (d.currentProfile === "tmap") {
+    createProfileButtons("tmap", lastRoadCategory);
+  } else {
+    createProfileButtons(state.currentProfile, lastRoadCategory);
+  }
+
+  // 권고 버튼 활성/비활성도 한 번 보정
+  updateApplyButtonEnabled();
+
+
+}
+
+function refreshFilterBadges(){
+  const agilityVal = document.getElementById("agility_select_adv")?.value ?? "-";
+  const glideVal   = document.getElementById("glide_select_adv")?.value ?? "-";
+  const jerkVal    = document.getElementById("jerk_select_adv")?.value ?? "-";
+  const a = document.getElementById("profile_agility");
+  const g = document.getElementById("profile_glide");
+  const j = document.getElementById("profile_jerk");
+  if (a) a.textContent = `Agility ${agilityVal}`;
+  if (g) g.textContent = `Glide ${glideVal}`;
+  if (j) j.textContent = `Jerk ${jerkVal} m/s³`;
 }
 
 // ===== 운전자 스타일 =====
@@ -730,6 +764,8 @@ async function applyDecisionStrict(){
     decisionApplied = true;
     setApplyButtonActive(true);
 
+    await persistTmapApplied(true, j, prevStateBeforeDecision, prevProfileKeyBeforeDecision);
+
   } else {
     // ===== 해제(원복) =====
     const s = prevStateBeforeDecision || getCurrentState();
@@ -775,6 +811,8 @@ async function applyDecisionStrict(){
     renderDecisionBoxContent(lastDecision, "↩ 추천값 적용이 해제되어 원래 설정으로 복구되었습니다.");
     decisionApplied = false;
     setApplyButtonActive(false);
+
+    await persistTmapApplied(false, s, s, restoreKey);
   }
   updateApplyButtonEnabled();
 }
@@ -880,12 +918,49 @@ async function adv_saveParams(){
       body: JSON.stringify({ AgilityBump: agility, GlideAggressiveness: glide, JerkLimit: jerk })
     });
   }catch(e){}
+
+  refreshFilterBadges();
+
   try{
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const label = selectedBtn?.textContent?.trim();
     const key = label ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || "custom") : "custom";
     updateProfileDetails(key, getCurrentState(), latestGpsData);
   }catch(e){}
+
+  refreshFilterBadges();
+}
+
+async function persistTmapApplied(applied, j, prevState, prevKey){
+  const payload = {
+    tmapApplied: applied,
+    tmapAppliedAt: new Date().toISOString()
+  };
+
+  if (applied) {
+    // 적용 상태와 현재 적용 값을 함께 저장
+    payload.tmapPrevState = prevState || null;
+    payload.tmapPrevKey   = prevKey   || null;
+    payload.currentProfile = "tmap";
+    payload.AccelControl   = j.accelProfile;
+    payload.DynamicTRGap   = j.distanceProfile;
+    payload.minTR          = String(j.minTR);
+    payload.globalDfMod    = String(j.globalDfMod);
+  } else {
+    // 해제 시, 원래 상태로 되돌린 값을 저장
+    payload.tmapPrevState = null;
+    payload.tmapPrevKey   = null;
+    payload.currentProfile = prevKey || "custom";
+    if (prevState){
+      payload.AccelControl = prevState.accelProfile;
+      payload.DynamicTRGap = prevState.distanceProfile;
+      payload.minTR        = String(prevState.minTR);
+      payload.globalDfMod  = String(prevState.globalDfMod);
+    }
+  }
+
+  try{ await fetch("/update_params", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload) }); }catch(e){}
+  try{ await fetch("/update_json",   { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload) }); }catch(e){}
 }
 
 function setSelectValue(selectId, value) {
