@@ -787,39 +787,83 @@ async function adv_saveParams(){
   // 3) 도로 데이터/근거 정규화
   function normalizeRoadData(data){
     if (!data) return null;
-    if (Array.isArray(data.features) && data.features.length) return normalizeRoadData(data.features[0]);
-    if (data && data.type === 'Feature' && data.properties)   return normalizeRoadData(data.properties);
+
+    // GeoJSON FeatureCollection
+    if (Array.isArray(data.features) && data.features.length){
+      return normalizeRoadData(data.features[0]);
+    }
+    // GeoJSON Feature
+    if (data && data.type === 'Feature' && data.properties){
+      return normalizeRoadData(data.properties);
+    }
+
+    // properties 또는 평문 객체
     const p = data.properties || data;
-    const speed      = toNum(p.speed ?? p.avg_speed ?? p.average_speed ?? p.spd);
-    const congestion = (p.congestion ?? p.level ?? p.traffic_level ?? p.jam ?? p.grade ?? null);
-    const roadType   = (p.roadType ?? p.road_type ?? p.type ?? p.roadclass ?? p.class ?? null);
-    const distance   = toNum(p.distance ?? p.len ?? p.length ?? p.segment ?? p.section_len);
-    const updateTime = (p.updateTime ?? p.updated ?? p.timestamp ?? p.collected ?? p.time ?? p.ts ?? null);
-    if ([speed,congestion,roadType,distance,updateTime].every(v=>v==null)) return null;
+
+    // --- speed 별칭 (문자/숫자 모두 허용) ---
+    const speedRaw =
+      p.speed ?? p.avg_speed ?? p.average_speed ?? p.spd ??
+      p.speed_kph ?? p.speedKph ?? p.speed_kmh ?? p.speedKmh ??
+      p.avgSpeed ?? p.averageSpeed ?? p.cur_speed ?? p.curSpeed ??
+      p.current_speed ?? p.currentSpeed ?? p.v;
+    const speed = toNum?.(speedRaw) ?? (Number.isFinite(+speedRaw) ? +speedRaw : null);
+
+    // --- congestion 별칭 ---
+    const congestion =
+      p.congestion ?? p.congestion_level ?? p.congestionLevel ??
+      p.level ?? p.traffic_level ?? p.trafficLevel ??
+      p.jam ?? p.jam_level ?? p.jamLevel ?? p.jamFactor ??
+      p.grade ?? p.cong ?? null;
+
+    // --- roadType 별칭 ---
+    const roadType =
+      p.roadType ?? p.road_type ?? p.type ??
+      p.roadclass ?? p.roadClass ?? p.class ??
+      p.road ?? p.routeType ?? null;
+
+    // --- distance 별칭 (m 단위 가정) ---
+    const distRaw =
+      p.distance ?? p.len ?? p.length ?? p.segment ?? p.section_len ??
+      p.segment_length ?? p.sectionLength ?? p.linkLength ??
+      p.length_m ?? p.len_m ?? p.distance_m;
+    const distance = toNum?.(distRaw) ?? (Number.isFinite(+distRaw) ? +distRaw : null);
+
+    // --- timestamp 별칭 ---
+    const updateTime =
+      p.updateTime ?? p.updated ?? p.updated_at ?? p.update_time ??
+      p.timestamp ?? p.collected ?? p.time ?? p.ts ?? null;
+
+    if ([speed, congestion, roadType, distance, updateTime].every(v => v == null)) return null;
     return { speed, congestion, roadType, distance, updateTime };
   }
 
   // 4) 권고값 정규화(서버마다 키가 달라도 흡수)
   function normalizeDecision(raw){
-    if (!raw || typeof raw!=='object') return null;
+    if (!raw || typeof raw !== 'object') return null;
 
-    // 다양한 스키마 흡수
-    const src = raw.recommendation || raw.params || raw;
+    // 응답 컨테이너(서버별로 recommendation/params/data/result 등)
+    const src =
+      raw.recommendation || raw.params || raw.data || raw.result || raw;
+
     const accel = src.accelProfile ?? src.AccelControl ?? src.accel ?? src.accel_mode;
     const dist  = src.distanceProfile ?? src.DynamicTRGap ?? src.distance ?? src.distance_mode;
     const minTR = src.minTR ?? src.min_tr ?? src.minTr;
     const gdf   = src.globalDfMod ?? src.tr_safety_scale ?? src.dfmod ?? src.global_df;
 
-    const decision = {
-      accelProfile:    canonAccel(accel || 'AUTO'),
-      distanceProfile: canonDist(dist || 'AUTO'),
+    // basis 후보를 넓게 수집 (서버/모듈별 스키마 다양성 대응)
+    const basisCandidate =
+      raw.basis || raw.roadStatus || raw.traffic || raw.trafficBasis || raw.traffic_status ||
+      src.basis || src.roadStatus ||
+      raw.features?.[0] || raw.feature || raw.segment ||
+      raw.context?.road || raw.meta?.road || raw.tmap?.basis || null;
+
+    return {
+      accelProfile:    canonicalAccel(accel || 'AUTO'),
+      distanceProfile: canonicalDistance(dist || 'AUTO'),
       minTR:           String(minTR ?? '1.0'),
       globalDfMod:     String(gdf ?? '1.0'),
-      basis:           raw.basis || raw.roadStatus || raw.features?.[0] || raw
+      basis:           basisCandidate
     };
-    // sanity check
-    if (!decision.accelProfile || !decision.distanceProfile) return null;
-    return decision;
   }
 
   // 5) Traffic와 통신(여러 엔드포인트 순차 시도)
