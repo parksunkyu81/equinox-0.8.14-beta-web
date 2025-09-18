@@ -406,6 +406,7 @@ function normalizeRoadData(data){
   if ([speed,congestion,roadType,distance,updateTime].every(v=>v==null)) return null;
   return { speed, congestion, roadType, distance, updateTime };
 }
+
 function renderRoadStatus(){
   const roadSpan = document.getElementById("road_status") || ensureRoadSpan();
   if (!latestRoadNorm){
@@ -420,6 +421,9 @@ function renderRoadStatus(){
   const label = latestRoadNorm.updateTime ? "업데이트" : "수신";
   roadSpan.textContent =
     `[속도] ${speed ?? '-'} km/h, [혼잡도] ${congestion}, [도로유형] ${roadType}, [구간거리] ${distance ?? '-'} m, [${label}] ${stamp}`;
+
+  // ★ 도로상태가 갱신되면 근거 박스도 즉시 동기화
+  if (lastDecision) renderDecisionBoxContent(lastDecision);
 }
 
 // ===== 추천 박스 =====
@@ -543,12 +547,14 @@ function bindAccelBoost(){
 // ===== 권고값 가져오기 =====
 function normalizeDecision(j){
   if (!j || typeof j !== 'object') return null;
+  const src = j.recommendation || j.params || j.data || j.result || j;
   return {
-    accelProfile:    canonicalAccel(j.accelProfile ?? j.AccelControl),
-    distanceProfile: canonicalDistance(j.distanceProfile ?? j.DynamicTRGap),
-    minTR:           String(j.minTR ?? '1.0'),
-    globalDfMod:     String(j.globalDfMod ?? '1.0'),
-    basis:           j.basis
+    accelProfile:    canonicalAccel(src.accelProfile ?? src.AccelControl ?? src.accel ?? src.accel_mode),
+    distanceProfile: canonicalDistance(src.distanceProfile ?? src.DynamicTRGap ?? src.distance ?? src.distance_mode),
+    minTR:           String(src.minTR ?? src.min_tr ?? src.minTr ?? '1.0'),
+    globalDfMod:     String(src.globalDfMod ?? src.tr_safety_scale ?? src.dfmod ?? src.global_df ?? '1.0'),
+    // ★ basis를 여러 키에서 탐색
+    basis:           j.basis || j.roadStatus || j.traffic || j.traffic_status || src.basis || src.roadStatus || j.features?.[0] || null
   };
 }
 async function fetchDecision(){
@@ -1094,7 +1100,7 @@ async function onLoad(){
   bindAccelBoost();
 
   // 단일 바인딩 (중복 핸들러 제거)
-  document.getElementById("btn_apply_decision").onclick = applyDecision;
+  //document.getElementById("btn_apply_decision").onclick = applyDecision;
 
   // 권고값/도로상태 초기화
   fetchDecision();
