@@ -424,13 +424,20 @@ function renderRoadStatus(){
 
 // ===== 추천 박스 =====
 function extractBasis(dec){
-  if (dec && dec.basis){
+  if (!dec) return null;
+
+  // 1) 서버가 명시적으로 보낸 basis만 인정
+  if (dec.basis){
     const b = normalizeRoadData(dec.basis);
     if (b) return b;
   }
-  const flatFromDecision = normalizeRoadData(dec);
-  if (flatFromDecision) return flatFromDecision;
-  return latestRoadNorm || null;
+
+  // 2) 서버가 basis를 최상위에 평평하게 넣어준 경우만 추가 인정
+  const flat = normalizeRoadData(dec);
+  if (flat) return flat;
+
+  // ❌ latestRoadNorm 으로의 폴백 금지 (근거 없음 처리 유지)
+  return null;
 }
 function hasBasis(dec){
   const b = extractBasis(dec);
