@@ -361,7 +361,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
   const gpsSpan = document.getElementById("profile_gps") || (function(){ const s=document.createElement("span"); s.id="profile_gps"; return s; })();
   const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
 
-  // 🔽 필터/보정 값 읽기
+  // 필터/보정 값 읽기
   const agilityVal = document.getElementById("agility_select_adv")?.value ?? "-";
   const glideVal   = document.getElementById("glide_select_adv")?.value ?? "-";
   const jerkVal    = document.getElementById("jerk_select_adv")?.value ?? "-";
@@ -939,6 +939,10 @@ async function onLoad(){
       document.getElementById("jerk_select_adv").value = best.toFixed(2);
     }
   }catch(e){}
+
+  const selectedBtn = document.querySelector("#profile_buttons .selected");
+  const key = selectedBtn ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom") : "custom";
+  updateProfileDetails(key, getCurrentState(), latestGpsData);
 
   // 서버 보관된 기본 상태 반영
   try{
