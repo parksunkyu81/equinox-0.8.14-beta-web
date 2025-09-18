@@ -571,6 +571,8 @@ def gps_status():
         except (TypeError, ValueError):
             return None
 
+    last_gps_status = {"lat": 37.554678, "lon": 126.970606, "speed": 0.0}
+
     lat_v   = as_float(last_gps_status.get("lat"))
     lon_v   = as_float(last_gps_status.get("lon"))
     speed_v = as_float(last_gps_status.get("speed"))
@@ -595,6 +597,7 @@ def gps_status():
         "isHighway": False,
         "mock": True
     }
+
     return jsonify(mock)  # 200
 
 @app.route("/")
@@ -670,7 +673,7 @@ def save_params(data):
 
 # ------------------ 서버 실행 ------------------
 def main():
-    threading.Thread(target=gps_listener, daemon=True).start()
+    #threading.Thread(target=gps_listener, daemon=True).start()
     threading.Thread(target=traffic_updater, daemon=True).start()
     threading.Thread(target=sm_updater, daemon=True).start()
     app.run(host="0.0.0.0", port=8080, threaded=True)
