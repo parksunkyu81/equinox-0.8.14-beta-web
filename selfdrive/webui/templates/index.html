@@ -319,6 +319,16 @@ function applyProfile(name, categoryHint=null){
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, p.globalDfMod);
   updateProfileDetails(name, getCurrentState());
   if (name === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
+
+  // ✅ T맵 레이어 토글
+  toggleTmapUI(name === "tmap");
+
+  // ✅ 티맵이 아닌 것으로 바뀌면 적용 상태를 강제 해제
+  if (name !== "tmap") {
+    decisionApplied = false;
+    setApplyButtonActive(false);
+  }
+
   saveCurrentState(name);
 }
 function detectCustomAndSave(){
@@ -337,6 +347,8 @@ function detectCustomAndSave(){
   createProfileButtons(k, lastRoadCategory);
   updateProfileDetails(k, state);
   saveCurrentState(k);
+  // ✅ 티맵만 레이어 노출
+  toggleTmapUI(k === "tmap");
 }
 
 // ===== 현재 프로파일 표시 =====
@@ -465,6 +477,7 @@ function normalizeRoadData(data){
 }
 
 function renderRoadStatus(){
+  if (!isTmapSelected()) return; // 선택사항: 티맵일 때만 렌더
   const roadSpan = document.getElementById("road_status") || ensureRoadSpan();
   if (!latestRoadNorm){
     roadSpan.textContent = "데이터 없음";
@@ -579,12 +592,12 @@ function renderDecisionBoxContent(dec, statusMsg){
 function updateApplyButtonEnabled(){
   const btn = document.getElementById("btn_apply_decision");
   if (!btn) return;
-  const ok = hasBasis(lastDecision) || (isTmapSelected() && !!latestRoadNorm);
+  // ✅ 티맵이 선택된 경우에만 버튼 고려
+  const ok = isTmapSelected() && (hasBasis(lastDecision) || !!latestRoadNorm);
   btn.disabled = !ok;
   btn.setAttribute("aria-disabled", String(!ok));
-  btn.title = ok ? "" : "티맵 근거 데이터가 없어 추천값을 적용할 수 없습니다.";
+  btn.title = ok ? "" : "티맵 프로파일에서만, 근거 데이터가 있을 때 사용 가능합니다.";
 }
-
 // ===== AccelBoost =====
 async function loadAccelBoost(){
   try{
@@ -674,8 +687,39 @@ async function ensureDecision(){
   return !!lastDecision;
 }
 
+function getTmapSection(){
+  const btn = document.getElementById('btn_apply_decision');
+  return btn ? btn.closest('.section-box') : null;
+}
+function toggleTmapUI(show){
+  const sec = getTmapSection();
+  if (sec) sec.style.display = show ? '' : 'none';
+
+  const box = document.getElementById('decision_box');
+  if (!show && box) box.style.display = 'none';
+
+  const btn = document.getElementById('btn_apply_decision');
+  if (btn){
+    if (!show){
+      // 티맵이 아니면 항상 비활성/토글해제
+      decisionApplied = false;
+      setApplyButtonActive(false);
+      btn.disabled = true;
+      btn.setAttribute('aria-disabled', 'true');
+      btn.title = '티맵 프로파일에서만 사용 가능합니다.';
+    } else {
+      // 티맵이면 상태에 따라 활성화 재계산
+      updateApplyButtonEnabled();
+    }
+  }
+}
+
 // ===== 적용/해제 토글 (단일 핸들러, window.* 의존 제거) =====
 async function applyDecisionStrict(){
+  if (!isTmapSelected()){
+    updateApplyButtonEnabled();
+    return; // 티맵 프로파일이 아니면 동작 금지
+  }
   const ok = await ensureDecision();
   if (!ok && !latestRoadNorm){
     renderDecisionBoxContent(null, "권고값을 가져오지 못했습니다. (네트워크/서버)");
@@ -749,7 +793,7 @@ async function applyDecisionStrict(){
     decisionApplied = true;
     setApplyButtonActive(true);
 
-    await persistTmapApplied(true, j, prevStateBeforeDecision, prevProfileKeyBeforeDecision);
+    //await persistTmapApplied(true, j, prevStateBeforeDecision, prevProfileKeyBeforeDecision);
 
   } else {
     // ===== 해제(원복) =====
@@ -797,7 +841,7 @@ async function applyDecisionStrict(){
     decisionApplied = false;
     setApplyButtonActive(false);
 
-    await persistTmapApplied(false, s, s, restoreKey);
+    //await persistTmapApplied(false, s, s, restoreKey);
   }
   updateApplyButtonEnabled();
 }
@@ -916,38 +960,6 @@ async function adv_saveParams(){
   refreshFilterBadges();
 }
 
-async function persistTmapApplied(applied, j, prevState, prevKey){
-  const payload = {
-    tmapApplied: applied,
-    tmapAppliedAt: new Date().toISOString()
-  };
-
-  if (applied) {
-    // 적용 상태와 현재 적용 값을 함께 저장
-    payload.tmapPrevState = prevState || null;
-    payload.tmapPrevKey   = prevKey   || null;
-    payload.currentProfile = "tmap";
-    payload.AccelControl   = j.accelProfile;
-    payload.DynamicTRGap   = j.distanceProfile;
-    payload.minTR          = String(j.minTR);
-    payload.globalDfMod    = String(j.globalDfMod);
-  } else {
-    // 해제 시, 원래 상태로 되돌린 값을 저장
-    payload.tmapPrevState = null;
-    payload.tmapPrevKey   = null;
-    payload.currentProfile = prevKey || "custom";
-    if (prevState){
-      payload.AccelControl = prevState.accelProfile;
-      payload.DynamicTRGap = prevState.distanceProfile;
-      payload.minTR        = String(prevState.minTR);
-      payload.globalDfMod  = String(prevState.globalDfMod);
-    }
-  }
-
-  try{ await fetch("/update_params", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload) }); }catch(e){}
-  try{ await fetch("/update_json",   { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload) }); }catch(e){}
-}
-
 function setSelectValue(selectId, value) {
   const sel = document.getElementById(selectId);
   if (!sel) return;
@@ -975,6 +987,9 @@ async function onLoad(){
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, "1.0");
   updateProfileDetails("custom", getCurrentState());
   setApplyButtonActive(false);
+
+  // ✅ 처음엔 숨김 (기본은 커스텀)
+  toggleTmapUI(false);
 
   // 고급 파라미터 셋업
   createSelectSimple("agility_select_adv", ADV_AGILITY_OPTIONS, "0.02", adv_saveParams);
@@ -1005,50 +1020,45 @@ async function onLoad(){
   updateProfileDetails(key, getCurrentState(), latestGpsData);
 
   // 서버 보관된 기본 상태 반영
-  try{
-    const r = await fetch("/get_params");
-    const d = await r.json();
-    const state = {
-      distanceProfile: canonicalDistance(d.DynamicTRGap || "AUTO"),
-      accelProfile:    canonicalAccel(d.AccelControl || "AUTO"),
-      minTR:           String(d.minTR || "1.0"),
-      globalDfMod:     String(d.globalDfMod || "1.0"),
-      currentProfile:  d.currentProfile || "custom"
-    };
-    createProfileButtons(state.currentProfile, null);
-    createButtons("dist_buttons", DIST_OPTIONS,  state.distanceProfile);
-    createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
-    createSelect("minTR_select",   MIN_TR_OPTIONS,    state.minTR);
-    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
-    updateProfileDetails(state.currentProfile, state);
+try{
+  const r = await fetch("/get_params");
+  const d = await r.json();
+  const state = {
+    distanceProfile: canonicalDistance(d.DynamicTRGap || "AUTO"),
+    accelProfile:    canonicalAccel(d.AccelControl || "AUTO"),
+    minTR:           String(d.minTR || "1.0"),
+    globalDfMod:     String(d.globalDfMod || "1.0"),
+    currentProfile:  d.currentProfile || "custom"
+  };
+  createProfileButtons(state.currentProfile, null);
+  createButtons("dist_buttons", DIST_OPTIONS,  state.distanceProfile);
+  createButtons("accel_buttons", ACCEL_OPTIONS, state.accelProfile);
+  createSelect("minTR_select",   MIN_TR_OPTIONS,    state.minTR);
+  createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
+  updateProfileDetails(state.currentProfile, state);
 
-    // ---- 티맵 적용 상태 복원 ----
-    decisionApplied = !!d.tmapApplied;
-    prevStateBeforeDecision = d.tmapPrevState || null;
-    prevProfileKeyBeforeDecision = d.tmapPrevKey || null;
+  // ✅ 티맵 UI 토글
+  toggleTmapUI(state.currentProfile === "tmap");
 
-    // 버튼 토글 상태
-    setApplyButtonActive(decisionApplied);
+  // 서버가 currentProfile을 tmap으로 들고 있으면 버튼 그룹도 맞춰서 다시 그림
+  if (d.currentProfile === "tmap") {
+    createProfileButtons("tmap", lastRoadCategory);
+    // 혹시 서버 보관 값이 셀렉트 옵션에 없는 케이스(예: 1.05) 대비 강제 반영
+    setButtonsSelected("dist_buttons", state.distanceProfile);
+    setButtonsSelected("accel_buttons", state.accelProfile);
+    setSelectValue("minTR_select", state.minTR);
+    setSelectValue("globalDF_select", state.globalDfMod);
+    // 현재 프로파일 영역도 tmap 기준으로 다시 출력
+    updateProfileDetails("tmap", state, latestGpsData);
+  }
 
-    // 서버가 currentProfile을 tmap으로 들고 있으면 버튼 그룹도 맞춰서 다시 그림
-    if (d.currentProfile === "tmap") {
-      createProfileButtons("tmap", lastRoadCategory);
-      // 혹시 서버 보관 값이 셀렉트 옵션에 없는 케이스(예: 1.05) 대비 강제 반영
-      setButtonsSelected("dist_buttons", state.distanceProfile);
-      setButtonsSelected("accel_buttons", state.accelProfile);
-      setSelectValue("minTR_select", state.minTR);
-      setSelectValue("globalDF_select", state.globalDfMod);
-      // 현재 프로파일 영역도 tmap 기준으로 다시 출력
-      updateProfileDetails("tmap", state, latestGpsData);
-    }
+  // 적용 버튼 활성/비활성 재평가
+  updateApplyButtonEnabled();
 
-    // 적용 버튼 활성/비활성 재평가
-    updateApplyButtonEnabled();
+  // 필터 뱃지 한 번 더 동기화(초기값 로딩 이후)
+  refreshFilterBadges();
 
-    // 필터 뱃지 한 번 더 동기화(초기값 로딩 이후)
-    refreshFilterBadges();
-
-  }catch(e){}
+}catch(e){}
 
   await loadAccelBoost();
   bindAccelBoost();
@@ -1058,9 +1068,11 @@ async function onLoad(){
   if (btn) btn.onclick = applyDecisionStrict;
 
   // 권고/도로상태 초기화
-  fetchDecision();
   startGPSAutoUpdate();
   startRoadAutoUpdate();
+
+  // ✅ 티맵이 선택된 경우에만 권고값 가져오기
+  if (isTmapSelected()) fetchDecision();
 }
 
 window.onload = onLoad;
