@@ -242,7 +242,10 @@ function createProfileButtons(selectedProfileKey, category=null){
   const container = document.getElementById("profile_buttons");
   if (!container) return;
   container.innerHTML = "";
-  const keys = allowedKeysFor(category);
+  let keys = allowedKeysFor(category);
+  if (selectedProfileKey && !keys.includes(selectedProfileKey)) {
+    keys = [selectedProfileKey, ...keys];
+  }
   keys.forEach(key=>{
     const btn = document.createElement("button");
     btn.textContent = PROFILE_NAMES[key];

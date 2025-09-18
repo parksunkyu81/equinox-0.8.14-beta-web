@@ -40,6 +40,7 @@ DEFAULTS = {
     "AgilityBump":         "0.00",  # 0.00 ~ 0.10
     "GlideAggressiveness": "0.50",  # 0.00 ~ 1.00
     "JerkLimit":           "2.50",  # m/s^3, >= 0
+    "currentProfile":      "custom"
 }
 
 def _clamp_float(val, lo, hi, digits=2):
@@ -252,7 +253,6 @@ def traffic_updater():
         time.sleep(TRAFFIC_UPDATE_INTERVAL)
 
 
-# ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
 # ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
 def decide_params_from_traffic(tr):
     """
@@ -551,6 +551,11 @@ def update_json():
             elif mapped == "JerkLimit":
                 norm = _nonneg_float(value, default=DEFAULTS["JerkLimit"], digits=2, hi=10.0)
                 data[mapped] = norm; params.put(mapped, norm)
+
+
+            elif mapped == "currentProfile":
+                data[mapped] = str(value);
+                params.put("currentProfile", str(value))
 
             else:
                 data[mapped] = str(value)
