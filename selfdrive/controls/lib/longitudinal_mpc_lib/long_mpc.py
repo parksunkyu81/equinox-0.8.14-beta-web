@@ -247,6 +247,37 @@ class LongitudinalMpc:
       self.solver.constraints_set(i, "lbu", lo)
       self.solver.constraints_set(i, "ubu", hi)
 
+  def _apply_jerk_bounds(self, jerk_limit):
+    """
+    Some builds of the generated OCP have no bounds configured on u (jerk),
+    which makes lbu/ubu have dimension 0. In that case, gracefully skip.
+    """
+    # 1) 초기 체크: 한 번이라도 실패하면 이후로는 시도 안 함
+    if hasattr(self, "_u_bounds_checked") and not getattr(self, "_u_bounds_supported", False):
+      return
+
+    lo = np.array([-abs(jerk_limit)], dtype=np.float64)
+    hi = np.array([ abs(jerk_limit)], dtype=np.float64)
+
+    if not hasattr(self, "_u_bounds_checked"):
+      self._u_bounds_checked = True
+      try:
+        # 차원이 0이면 여기서 예외 발생 → 지원 안 함으로 마킹
+        self.solver.constraints_set(0, "lbu", lo)
+        self.solver.constraints_set(0, "ubu", hi)
+        self._u_bounds_supported = True
+      except Exception:
+        self._u_bounds_supported = False
+        cloudlog.warning("long_mpc: u-bounds not present in generated OCP; skipping jerk bounds.")
+        return
+
+    # 2) 지원되는 경우에만 전체 스테이지에 적용
+    if self._u_bounds_supported:
+      for i in range(N):
+        self.solver.constraints_set(i, "lbu", lo)
+        self.solver.constraints_set(i, "ubu", hi)
+
+
   def _maybe_update_jerk_limit(self):
     """Params 변경 시 런타임 반영"""
     new_lim = _read_jerk_limit_from_params()
@@ -277,6 +308,9 @@ class LongitudinalMpc:
     # ★ 리셋 후에도 바운드 재적용
     self._apply_jerk_bounds(self.jerk_limit)
     self.set_weights()
+    # jerk 런타임 경계 적용(지원되는 빌드에서만 실제 적용)
+    if hasattr(self, "jerk_limit"):
+      self._apply_jerk_bounds(self.jerk_limit)
 
   """def set_weights(self, prev_accel_constraint=True):
     if self.e2e:
