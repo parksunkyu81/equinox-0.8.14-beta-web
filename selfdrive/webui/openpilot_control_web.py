@@ -487,7 +487,7 @@ def apply_traffic_decision():
     data["DynamicTRGap"]  = str(dist); params.put("DynamicTRGap", str(dist))
     data["minTR"]         = mintr;     params.put("minTR", mintr)
     data["globalDfMod"]   = gdf;       params.put("globalDfMod", gdf)
-    data["currentProfile"]= "tmap";    params.put("currentProfile", "tmap")
+    data["currentProfile"]= "tmap"     # 파일에만 저장 (Params.put 금지)
     save_params(data)
 
     return jsonify({
@@ -533,6 +533,10 @@ def update_json():
             elif mapped == "globalDfMod":
                 norm = _clamp_float(value, 0.50, 1.50, digits=2)
                 data[mapped] = norm; params.put(mapped, norm)
+
+            elif mapped == "currentProfile":
+                # UI 전용: 파일에만 저장, Params.put 호출 금지
+                data[mapped] = str(value)
 
             elif mapped == "accelBoost":
                 try: iv = int(value)
@@ -637,6 +641,10 @@ def update_params():
             elif key == "globalDfMod":
                 norm = _clamp_float(val, 0.50, 1.50, digits=2)
                 data[key] = norm; params.put(key, norm)
+
+            elif key == "currentProfile":
+                 # UI 전용: 파일에만 저장, Params.put 호출 금지
+                data[key] = str(val)
 
             elif key == "accelBoost":
                 try: iv = int(val)
