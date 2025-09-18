@@ -303,6 +303,9 @@ function createSelect(selectId, options, selectedValue){
     if (opt===sel) o.selected = true;
     select.appendChild(o);
   });
+  // ✅ 브라우저별 반영 보장
+  setSelectValue(selectId, sel);
+
   select.onchange = detectCustomAndSave;
 }
 
@@ -358,12 +361,18 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
   const gpsSpan = document.getElementById("profile_gps") || (function(){ const s=document.createElement("span"); s.id="profile_gps"; return s; })();
   const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
 
+  // 🔽 필터/보정 값 읽기
+  const agilityVal = document.getElementById("agility_select_adv")?.value ?? "-";
+  const glideVal   = document.getElementById("glide_select_adv")?.value ?? "-";
+  const jerkVal    = document.getElementById("jerk_select_adv")?.value ?? "-";
+
   if (!gpsData || gpsData.lat==null || gpsData.lon==null || gpsData.speed==null){
     gpsSpan.textContent = gpsErrorMsg || "NO DATA";
   } else {
     const roadTypeStr = gpsData.isHighway ? "고속도로" : "시내";
     gpsSpan.textContent = `lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}, roadType=${roadTypeStr}`;
   }
+
   detailsDiv.innerHTML = `
     <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
     <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance" style="color:#fff;">${state.distanceProfile}</span><br>
@@ -371,6 +380,10 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost" style="color:#fff;">${accelBoostVal}%</span><br>
     <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span><br>
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
+    <strong style="color:orange;">Filters:</strong>
+      <span id="profile_agility" style="color:#fff;">Agility ${agilityVal}</span>,
+      <span id="profile_glide" style="color:#fff;">Glide ${glideVal}</span>,
+      <span id="profile_jerk" style="color:#fff;">Jerk ${jerkVal} m/s³</span><br>
     <strong style="color:orange;">GPS:</strong> `;
   detailsDiv.appendChild(gpsSpan);
 
@@ -664,16 +677,15 @@ async function applyDecisionStrict(){
     : "custom";
 
   if (!decisionApplied) {
-    // 적용
+    // ===== 적용 =====
     prevStateBeforeDecision = getCurrentState();
     prevProfileKeyBeforeDecision = currentKey;
 
-    // 권고 있으면 권고, 없으면 현 상태 유지(근거만 표시하는 케이스)
     const j = lastDecision || {
-      accelProfile: getCurrentState().accelProfile,
-      distanceProfile: getCurrentState().distanceProfile,
-      minTR: getCurrentState().minTR,
-      globalDfMod: getCurrentState().globalDfMod
+      accelProfile: prevStateBeforeDecision.accelProfile,
+      distanceProfile: prevStateBeforeDecision.distanceProfile,
+      minTR: prevStateBeforeDecision.minTR,
+      globalDfMod: prevStateBeforeDecision.globalDfMod
     };
 
     try{
@@ -689,21 +701,37 @@ async function applyDecisionStrict(){
       });
     }catch(e){}
 
+    // 버튼/셀렉트 동기화
     createButtons("dist_buttons",  DIST_OPTIONS,  j.distanceProfile);
     setButtonsSelected("dist_buttons", j.distanceProfile);
+
     createButtons("accel_buttons", ACCEL_OPTIONS, j.accelProfile);
     setButtonsSelected("accel_buttons", j.accelProfile);
+
     createSelect("minTR_select",    MIN_TR_OPTIONS,    j.minTR);
-    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, j.globalDfMod);
+    setSelectValue("minTR_select",  j.minTR);           // ✅ 강제 반영
+
+    createSelect("globalDF_select", GLOBAL_DF_OPTIONS,  j.globalDfMod);
+    setSelectValue("globalDF_select", j.globalDfMod);   // ✅ 강제 반영
+
     createProfileButtons("tmap", lastRoadCategory);
-    updateProfileDetails("tmap", getCurrentState(), latestGpsData);
+
+    // ✅ 권고값으로 직접 state 구성해 현재 프로파일 표시
+    const appliedState = {
+      distanceProfile: j.distanceProfile,
+      accelProfile:    j.accelProfile,
+      minTR:           String(j.minTR),
+      globalDfMod:     String(j.globalDfMod)
+    };
+    updateProfileDetails("tmap", appliedState, latestGpsData);
     saveCurrentState("tmap");
 
     renderDecisionBoxContent(j, "✓ 추천값이 현재 설정에 적용되었습니다. (다시 누르면 해제)");
     decisionApplied = true;
     setApplyButtonActive(true);
+
   } else {
-    // 해제(원복)
+    // ===== 해제(원복) =====
     const s = prevStateBeforeDecision || getCurrentState();
     const restoreKey = prevProfileKeyBeforeDecision || "custom";
 
@@ -722,12 +750,26 @@ async function applyDecisionStrict(){
 
     createButtons("dist_buttons",  DIST_OPTIONS,  s.distanceProfile);
     setButtonsSelected("dist_buttons", s.distanceProfile);
+
     createButtons("accel_buttons", ACCEL_OPTIONS, s.accelProfile);
     setButtonsSelected("accel_buttons", s.accelProfile);
+
     createSelect("minTR_select",    MIN_TR_OPTIONS,    s.minTR);
-    createSelect("globalDF_select", GLOBAL_DF_OPTIONS, s.globalDfMod);
+    setSelectValue("minTR_select",  s.minTR);            // ✅ 강제 반영
+
+    createSelect("globalDF_select", GLOBAL_DF_OPTIONS,  s.globalDfMod);
+    setSelectValue("globalDF_select", s.globalDfMod);    // ✅ 강제 반영
+
     createProfileButtons(restoreKey, lastRoadCategory);
-    updateProfileDetails(restoreKey, getCurrentState(), latestGpsData);
+
+    // ✅ 원복 상태로 현재 프로파일 표시
+    const restoredState = {
+      distanceProfile: s.distanceProfile,
+      accelProfile:    s.accelProfile,
+      minTR:           String(s.minTR),
+      globalDfMod:     String(s.globalDfMod)
+    };
+    updateProfileDetails(restoreKey, restoredState, latestGpsData);
     saveCurrentState(restoreKey);
 
     renderDecisionBoxContent(lastDecision, "↩ 추천값 적용이 해제되어 원래 설정으로 복구되었습니다.");
@@ -844,6 +886,20 @@ async function adv_saveParams(){
     const key = label ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || "custom") : "custom";
     updateProfileDetails(key, getCurrentState(), latestGpsData);
   }catch(e){}
+}
+
+function setSelectValue(selectId, value) {
+  const sel = document.getElementById(selectId);
+  if (!sel) return;
+  const val = String(value);
+
+  // 옵션이 없으면 동적 추가 (서버가 1.05 같은 값을 줄 때 대비)
+  if (![...sel.options].some(o => o.value === val)) {
+    const o = document.createElement("option");
+    o.value = val; o.textContent = val;
+    sel.appendChild(o);
+  }
+  sel.value = val;
 }
 
 // ===== 초기 로드 =====
