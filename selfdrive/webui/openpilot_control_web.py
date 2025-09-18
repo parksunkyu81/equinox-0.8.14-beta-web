@@ -171,10 +171,11 @@ def fetch_traffic(lat, lon):
 def traffic_updater():
     global latest_traffic
     while True:
+
         lat, lon = get_current_gps()
-        if lat is None or lon is None:
-            time.sleep(TRAFFIC_UPDATE_INTERVAL)
-            continue
+        #if lat is None or lon is None:
+        time.sleep(TRAFFIC_UPDATE_INTERVAL)
+        continue
 
         try:
             data = fetch_traffic(lat, lon)
