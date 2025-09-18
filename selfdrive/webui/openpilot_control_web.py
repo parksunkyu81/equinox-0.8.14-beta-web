@@ -160,6 +160,10 @@ def gps_listener():
 
 # ------------------ TMap Traffic ------------------
 def fetch_traffic(lat, lon):
+    # lat/lon이 없거나 잘못된 값이면 서울역 좌표로 대체
+    if lat is None or lon is None:
+        lat_v, lon_v = 37.554678, 126.970606
+
     url = (f"https://apis.openapi.sk.com/tmap/traffic"
            f"?version=1&centerLat={lat}&centerLon={lon}"
            f"&trafficType=AUTO&radius=4&zoomLevel={ZOOM_LEVEL}")
