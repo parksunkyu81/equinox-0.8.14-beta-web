@@ -323,6 +323,9 @@ function applyProfile(name, categoryHint=null){
   // ✅ T맵 레이어 토글
   toggleTmapUI(name === "tmap");
 
+  // ✅ 티맵이면 추천값 자동 적용 시도 (비동기, 실패해도 무시)
+  if (name === "tmap") { autoApplyTmap(); }
+
   // ✅ 티맵이 아닌 것으로 바뀌면 적용 상태를 강제 해제
   if (name !== "tmap") {
     decisionApplied = false;
@@ -714,6 +717,86 @@ function toggleTmapUI(show){
   }
 }
 
+// ✅ 티맵 선택 시 자동으로 추천값을 1회 '적용' 상태로 만드는 보조 함수 (토글 아님)
+async function autoApplyTmap(){
+  if (!isTmapSelected()) return;               // 티맵 아니면 무시
+  if (decisionApplied) {                       // 이미 적용 상태면 스킵
+    updateApplyButtonEnabled();
+    return;
+  }
+
+  const ok = await ensureDecision();           // 권고값 확보 시도 (없으면 fetch)
+  if (!ok && !latestRoadNorm){
+    renderDecisionBoxContent(null, "권고값을 가져오지 못해 자동 적용에 실패했습니다.");
+    updateApplyButtonEnabled();
+    return;
+  }
+  if (!hasBasis(lastDecision) && !latestRoadNorm){
+    renderDecisionBoxContent(lastDecision, "근거 데이터가 없어 자동 적용을 건너뜁니다.");
+    updateApplyButtonEnabled();
+    return;
+  }
+
+  // 현재(티맵 기본) 상태를 '원복 대상'으로 기록
+  prevStateBeforeDecision = getCurrentState();
+  const selectedBtn = document.querySelector("#profile_buttons .selected");
+  prevProfileKeyBeforeDecision = selectedBtn
+    ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
+    : "custom";
+
+  // 적용할 값 결정 (서버 권고 우선, 없으면 현 상태)
+  const j = lastDecision || {
+    accelProfile:    prevStateBeforeDecision.accelProfile,
+    distanceProfile: prevStateBeforeDecision.distanceProfile,
+    minTR:           prevStateBeforeDecision.minTR,
+    globalDfMod:     prevStateBeforeDecision.globalDfMod
+  };
+
+  // 파라미터 반영
+  try{
+    await fetch("/update_params", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({
+        AccelControl: j.accelProfile,
+        DynamicTRGap: j.distanceProfile,
+        minTR:        j.minTR,
+        globalDfMod:  j.globalDfMod,
+        currentProfile: "tmap"
+      })
+    });
+  }catch(e){}
+
+  // UI 동기화
+  createButtons("dist_buttons",  DIST_OPTIONS,  j.distanceProfile);
+  setButtonsSelected("dist_buttons", j.distanceProfile);
+
+  createButtons("accel_buttons", ACCEL_OPTIONS, j.accelProfile);
+  setButtonsSelected("accel_buttons", j.accelProfile);
+
+  createSelect("minTR_select",    MIN_TR_OPTIONS,    j.minTR);
+  setSelectValue("minTR_select",  j.minTR);
+
+  createSelect("globalDF_select", GLOBAL_DF_OPTIONS,  j.globalDfMod);
+  setSelectValue("globalDF_select", j.globalDfMod);
+
+  createProfileButtons("tmap", lastRoadCategory);
+
+  const appliedState = {
+    distanceProfile: j.distanceProfile,
+    accelProfile:    j.accelProfile,
+    minTR:           String(j.minTR),
+    globalDfMod:     String(j.globalDfMod)
+  };
+  updateProfileDetails("tmap", appliedState, latestGpsData);
+  saveCurrentState("tmap");
+
+  renderDecisionBoxContent(j, "✓ 티맵 선택으로 추천값이 자동 적용되었습니다.");
+  decisionApplied = true;
+  setApplyButtonActive(true);
+  updateApplyButtonEnabled();
+}
+
+
 // ===== 적용/해제 토글 (단일 핸들러, window.* 의존 제거) =====
 async function applyDecisionStrict(){
   if (!isTmapSelected()){
@@ -1072,7 +1155,7 @@ try{
   startRoadAutoUpdate();
 
   // ✅ 티맵이 선택된 경우에만 권고값 가져오기
-  if (isTmapSelected()) fetchDecision();
+  if (isTmapSelected()) { autoApplyTmap(); }
 }
 
 window.onload = onLoad;
