@@ -232,7 +232,8 @@ function getRoadCategoryFromGpsData(gps){ if (!gps) return null; return gps.isHi
 function allowedKeysFor(category){
   if (category === "city")    return [...CITY_KEYS, "tmap", "custom"];
   if (category === "highway") return [...HIGHWAY_KEYS, "tmap", "custom"];
-  return ["tmap","custom"];
+  // 초기 로딩처럼 카테고리를 아직 모르면 전체를 보여준다
+  return [...CITY_KEYS, ...HIGHWAY_KEYS, "tmap", "custom"];
 }
 function profileKeyByLabel(label){
   return Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || null;
