@@ -563,6 +563,7 @@ def gps_status():
         return jsonify(response)
     return jsonify({"error":"No GPS data"}),503 """
 
+@app.route("/gps_status")
 def gps_status():
     def as_float(v):
         try:
