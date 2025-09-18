@@ -54,6 +54,12 @@ p { color: #ccc; }
   <div id="profile_details" style="font-size:16px; color:#fff; margin-top:8px; line-height:1.4;"></div>
 </div>
 
+<!-- T맵 교통 권고: 현재 프로파일 바로 아래로 이동 (버튼 제거) -->
+<div class="section-box" id="tmap_section" style="display:none;">
+  <h2>T맵 교통 권고</h2>
+  <div id="decision_box" class="box small" style="margin-top:8px; display:none;"></div>
+</div>
+
 <div class="section-box">
   <h2>운전자 성향</h2>
   <div>
@@ -139,13 +145,6 @@ p { color: #ccc; }
       가/감속 <i>변화율</i> 제한(저크). 낮을수록 승차감은 좋아지지만 반응성이 떨어질 수 있습니다.
     </div>
   </div>
-</div>
-
-<!-- 교통 권고 섹션 -->
-<div class="section-box">
-  <h2>T맵 교통 권고</h2>
-  <button id="btn_apply_decision">추천값 적용</button>
-  <div id="decision_box" class="box small" style="margin-top:8px; display:none;"></div>
 </div>
 
 <script>
@@ -413,10 +412,10 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
 
   if (profileName === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
 
-  // 적용 버튼 활성/비활성 재평가
+  // 적용 버튼 활성/비활성 재평가 (버튼 없어도 안전)
   updateApplyButtonEnabled();
 
-  // ⭐ 필터 뱃지 값 한번 더 보정 (초기 로딩/비동기 셀렉트 세팅 후에도 바로 반영)
+  // ⭐ 필터 뱃지 값 한번 더 보정
   refreshFilterBadges();
 
 }
@@ -604,7 +603,7 @@ function renderDecisionBoxContent(dec, statusMsg){
 function updateApplyButtonEnabled(){
   const btn = document.getElementById("btn_apply_decision");
   if (!btn) return;
-  // ✅ 티맵이 선택된 경우에만 버튼 고려
+  // ✅ 티맵이 선택된 경우에만 버튼 고려 (현재 버튼 없음 → 자연스럽게 no-op)
   const ok = isTmapSelected() && (hasBasis(lastDecision) || !!latestRoadNorm);
   btn.disabled = !ok;
   btn.setAttribute("aria-disabled", String(!ok));
@@ -711,9 +710,12 @@ async function ensureDecision(){
   return !!lastDecision;
 }
 
+// 섹션 탐지: 버튼이 없어도 섹션을 정확히 찾도록 보완
 function getTmapSection(){
-  const btn = document.getElementById('btn_apply_decision');
-  return btn ? btn.closest('.section-box') : null;
+  const byId = document.getElementById('tmap_section');
+  if (byId) return byId;
+  const box = document.getElementById('decision_box');
+  return box ? box.closest('.section-box') : null;
 }
 function toggleTmapUI(show){
   const sec = getTmapSection();
@@ -722,19 +724,21 @@ function toggleTmapUI(show){
   const box = document.getElementById('decision_box');
   if (!show && box) box.style.display = 'none';
 
+  // 버튼 관련 처리(버튼 없어도 안전)
   const btn = document.getElementById('btn_apply_decision');
   if (btn){
     if (!show){
-      // 티맵이 아니면 항상 비활성/토글해제
       decisionApplied = false;
       setApplyButtonActive(false);
       btn.disabled = true;
       btn.setAttribute('aria-disabled', 'true');
       btn.title = '티맵 프로파일에서만 사용 가능합니다.';
     } else {
-      // 티맵이면 상태에 따라 활성화 재계산
       updateApplyButtonEnabled();
     }
+  } else if (!show){
+    // 버튼이 없어도, 티맵 해제 시 적용 상태는 리셋
+    decisionApplied = false;
   }
 }
 
@@ -861,7 +865,7 @@ async function applyDecisionStrict(){
           AccelControl: j.accelProfile,
           DynamicTRGap: j.distanceProfile,
           minTR:        j.minTR,
-          globalDfMod:  s.globalDfMod
+          globalDfMod:  j.globalDfMod   // ← 오타 수정 (s → j)
         })
       });
     }catch(e){}
@@ -1168,7 +1172,7 @@ try{
   selectionFreezeUntil = Date.now() + 2000;
   HYDRATING = false;   // ✅ 이제부터 GPS/도로 갱신이 UI를 손대도 됨
 
-  // 적용 버튼 활성/비활성 재평가
+  // 적용 버튼 활성/비활성 재평가 (버튼 없어도 안전)
   updateApplyButtonEnabled();
 
   // 필터 뱃지 한 번 더 동기화(초기값 로딩 이후)
@@ -1179,7 +1183,7 @@ try{
   await loadAccelBoost();
   bindAccelBoost();
 
-  // 권고 버튼 단일 바인딩
+  // 권고 버튼 단일 바인딩 (버튼이 없으면 자연스럽게 미동작)
   const btn = document.getElementById("btn_apply_decision");
   if (btn) btn.onclick = applyDecisionStrict;
 
@@ -1187,7 +1191,7 @@ try{
   startGPSAutoUpdate();
   startRoadAutoUpdate();
 
-  // ✅ 티맵이 선택된 경우에만 권고값 가져오기
+  // ✅ 티맵이 선택된 경우에만 권고값 가져오기 + 자동 적용
   if (isTmapSelected()) { fetchDecision().finally(()=>tryAutoApplyIfPossible('onload')); }
 }
 
