@@ -220,8 +220,7 @@ function saveCurrentState(profileName){
       AccelControl: state.accelProfile,
       DynamicTRGap: state.distanceProfile,
       minTR: state.minTR,
-      globalDfMod: state.globalDfMod,
-      currentProfile: profileName
+      globalDfMod: state.globalDfMod
     })
   }).catch(()=>{});
 }
@@ -683,8 +682,7 @@ async function fetchDecision(){
     lastDecision = null;
     renderDecisionBoxContent(null);
   }
-  // 권고 수신 후 자동 적용 시도
-  tryAutoApplyIfPossible('decision');
+  tryAutoApplyIfPossible('decision'); // 선택 사항
 }
 
 async function ensureDecision(){
@@ -773,8 +771,7 @@ async function autoApplyTmap(){
         AccelControl: j.accelProfile,
         DynamicTRGap: j.distanceProfile,
         minTR:        j.minTR,
-        globalDfMod:  j.globalDfMod,
-        currentProfile: "tmap"
+        globalDfMod:  j.globalDfMod
       })
     });
   }catch(e){}
@@ -854,8 +851,7 @@ async function applyDecisionStrict(){
           AccelControl: j.accelProfile,
           DynamicTRGap: j.distanceProfile,
           minTR:        j.minTR,
-          globalDfMod:  j.globalDfMod,
-          currentProfile: "tmap"
+          globalDfMod:  s.globalDfMod
         })
       });
     }catch(e){}
