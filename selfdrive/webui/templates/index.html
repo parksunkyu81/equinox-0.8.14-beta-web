@@ -182,6 +182,9 @@ let lastDecision = null;
 let latestGpsData = null;
 let latestRoadNorm = null;
 
+// 전역 상태에 보호 타이머 추가
+let selectionFreezeUntil = 0;
+
 const DIST_ALIASES = {"LONG":"LONG","L":"LONG","FREE":"LONG","FREEFLOW":"LONG","FAR":"LONG","FURTHER":"LONG","FARTHER":"LONG","LONGER":"LONG","MEDIUM":"MEDIUM","MED":"MEDIUM","MID":"MEDIUM","AVERAGE":"MEDIUM","SHORT":"SHORT","S":"SHORT","NEAR":"SHORT","CLOSE":"SHORT","CLOSER":"SHORT","SHORTER":"SHORT","AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"};
 const ACCEL_ALIASES = {"ECO":"ECO","ECONOMY":"ECO","SOFT":"ECO","SOFTER":"ECO","GENTLE":"ECO","SMOOTH":"ECO","SLOW":"ECO","NORMAL":"NORMAL","STD":"NORMAL","STANDARD":"NORMAL","BALANCED":"NORMAL","DEFAULT":"NORMAL","SPORT":"SPORT","SPORTS":"SPORT","FAST":"SPORT","HARD":"SPORT","HARDER":"SPORT","AGGRESSIVE":"SPORT","STRONGER":"SPORT","TRAFFIC":"TRAFFIC","CONGESTION":"TRAFFIC","JAM":"TRAFFIC","AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"};
 
@@ -255,17 +258,14 @@ function createProfileButtons(selectedProfileKey, category=null){
   });
 }
 function refreshProfileButtonsByRoadType(gps){
-  const category = getRoadCategoryFromGpsData(gps);
-  if (category === lastRoadCategory) return;
-  const selectedBtn = document.querySelector("#profile_buttons .selected");
-  const currentKey = selectedBtn ? profileKeyByLabel(selectedBtn.textContent.trim()) : "custom";
-  const allowed = allowedKeysFor(category);
-  let nextKey = currentKey;
-  if (!allowed.includes(currentKey)) {
-    nextKey = category === "highway" ? "auto_highway" : (category === "city" ? "auto_city" : "custom");
-  }
-  createProfileButtons(nextKey, category);
-  lastRoadCategory = category;
+   if (Date.now() < selectionFreezeUntil) return; // 보호 시간엔 건드리지 않음
+   const category = getRoadCategoryFromGpsData(gps);
+   if (category === lastRoadCategory) return;
+   const selectedBtn = document.querySelector("#profile_buttons .selected");
+   const currentKey = selectedBtn ? profileKeyByLabel(selectedBtn.textContent.trim()) : "custom";
+   // 사용자 선택은 절대 바꾸지 않고, 목록만 새 카테고리에 맞춰 재생성
+   createProfileButtons(currentKey, category);
+   lastRoadCategory = category;
 }
 
 // ===== 버튼/셀렉트 생성 =====
@@ -291,6 +291,7 @@ function createButtons(containerId, options = [], selectedValue){
       Array.from(container.children).forEach(b=>b.classList.remove("selected"));
       btn.classList.add("selected");
       detectCustomAndSave();
+      selectionFreezeUntil = Date.now() + 2000; // 2초 보호
     };
     container.appendChild(btn);
   });
@@ -310,6 +311,7 @@ function createSelect(selectId, options, selectedValue){
   setSelectValue(selectId, sel);
 
   select.onchange = detectCustomAndSave;
+  selectionFreezeUntil = Date.now() + 2000; // 2초 보호
 }
 
 // ===== 프로파일 적용/감지 =====
@@ -336,6 +338,7 @@ function applyProfile(name, categoryHint=null){
   }
 
   saveCurrentState(name);
+  selectionFreezeUntil = Date.now() + 2000; // 2초 보호
 }
 function detectCustomAndSave(){
   const state = getCurrentState();
