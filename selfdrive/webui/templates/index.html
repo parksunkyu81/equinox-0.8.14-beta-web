@@ -185,6 +185,11 @@ let latestRoadNorm = null;
 // 전역 상태에 보호 타이머 추가
 let selectionFreezeUntil = 0;
 
+// 전역 상태에 보호 타이머/하이드레이션 플래그 추가
+let selectionFreezeUntil = 0;   // 최근 사용자 조작 보호 시간
+let HYDRATING = true;           // /get_params 완료 전까지 true
+const USER_CLICK_GRACE_MS = 3000;
+
 const DIST_ALIASES = {"LONG":"LONG","L":"LONG","FREE":"LONG","FREEFLOW":"LONG","FAR":"LONG","FURTHER":"LONG","FARTHER":"LONG","LONGER":"LONG","MEDIUM":"MEDIUM","MED":"MEDIUM","MID":"MEDIUM","AVERAGE":"MEDIUM","SHORT":"SHORT","S":"SHORT","NEAR":"SHORT","CLOSE":"SHORT","CLOSER":"SHORT","SHORTER":"SHORT","AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"};
 const ACCEL_ALIASES = {"ECO":"ECO","ECONOMY":"ECO","SOFT":"ECO","SOFTER":"ECO","GENTLE":"ECO","SMOOTH":"ECO","SLOW":"ECO","NORMAL":"NORMAL","STD":"NORMAL","STANDARD":"NORMAL","BALANCED":"NORMAL","DEFAULT":"NORMAL","SPORT":"SPORT","SPORTS":"SPORT","FAST":"SPORT","HARD":"SPORT","HARDER":"SPORT","AGGRESSIVE":"SPORT","STRONGER":"SPORT","TRAFFIC":"TRAFFIC","CONGESTION":"TRAFFIC","JAM":"TRAFFIC","AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"};
 
@@ -211,22 +216,23 @@ function getCurrentState(){
     globalDfMod:     String(document.getElementById("globalDF_select").value)
   };
 }
-function saveCurrentState(profileName){
+
+let saveTimer = null;
+async function saveCurrentState(profileName){
   const state = getCurrentState();
-  fetch("/update_json", {
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({ currentProfile: profileName, ...state })
-  }).catch(()=>{});
-  fetch("/update_params", {
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({
-      AccelControl: state.accelProfile,
-      DynamicTRGap: state.distanceProfile,
-      minTR: state.minTR,
-      globalDfMod: state.globalDfMod
-    })
-  }).catch(()=>{});
+  const jsonBody = { currentProfile: profileName, ...state };
+  const paramsBody = {
+    AccelControl: state.accelProfile,    DynamicTRGap: state.distanceProfile,
+    minTR: state.minTR,
+    globalDfMod: state.globalDfMod
+  };
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async ()=>{
+    try { await fetch("/update_json",  { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(jsonBody)  }); } catch(_) {}
+    try { await fetch("/update_params",{ method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(paramsBody) }); } catch(_) {}
+  }, 80); // 가벼운 디바운스
 }
+
 
 // ===== 프로파일 버튼 =====
 const CITY_KEYS = ["city_heavy","city_free","auto_city"];
@@ -258,7 +264,7 @@ function createProfileButtons(selectedProfileKey, category=null){
   });
 }
 function refreshProfileButtonsByRoadType(gps){
-   if (Date.now() < selectionFreezeUntil) return; // 보호 시간엔 건드리지 않음
+   if (HYDRATING || Date.now() < selectionFreezeUntil) return; // 하이드레이션/보호시간엔 무시
    const category = getRoadCategoryFromGpsData(gps);
    if (category === lastRoadCategory) return;
    const selectedBtn = document.querySelector("#profile_buttons .selected");
@@ -291,7 +297,7 @@ function createButtons(containerId, options = [], selectedValue){
       Array.from(container.children).forEach(b=>b.classList.remove("selected"));
       btn.classList.add("selected");
       detectCustomAndSave();
-      selectionFreezeUntil = Date.now() + 2000; // 2초 보호
+      selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
     };
     container.appendChild(btn);
   });
@@ -311,7 +317,7 @@ function createSelect(selectId, options, selectedValue){
   setSelectValue(selectId, sel);
 
   select.onchange = detectCustomAndSave;
-  selectionFreezeUntil = Date.now() + 2000; // 2초 보호
+  selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
 }
 
 // ===== 프로파일 적용/감지 =====
@@ -338,7 +344,7 @@ function applyProfile(name, categoryHint=null){
   }
 
   saveCurrentState(name);
-  selectionFreezeUntil = Date.now() + 2000; // 2초 보호
+  selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
 }
 function detectCustomAndSave(){
   const state = getCurrentState();
@@ -978,7 +984,7 @@ function startGPSAutoUpdate(intervalMs=1000){
     // 백오프: 연속 실패 많으면 다음 루프들 스킵
     if (gpsFailCount >= 5) return;
 
-    refreshProfileButtonsByRoadType(latestGpsData);
+    if (!HYDRATING) refreshProfileButtonsByRoadType(latestGpsData);
 
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const profileKey = (selectedBtn && selectedBtn.textContent)
@@ -1160,6 +1166,10 @@ try{
     // 현재 프로파일 영역도 tmap 기준으로 다시 출력
     updateProfileDetails("tmap", state, latestGpsData);
   }
+
+  // 초기 하이드레이션 종료 전 보호
+  selectionFreezeUntil = Date.now() + 2000;
+  HYDRATING = false;   // ✅ 이제부터 GPS/도로 갱신이 UI를 손대도 됨
 
   // 적용 버튼 활성/비활성 재평가
   updateApplyButtonEnabled();
