@@ -9,6 +9,7 @@ from selfdrive.modeld.constants import index_function
 from selfdrive.controls.lib.radar_helpers import _LEAD_ACCEL_TAU
 from selfdrive.controls.lib.dynamic_follow import DynamicFollow
 from common.travis_checker import gh_actions
+from common.params import Params  # ★ JerkLimit 읽기
 
 if __name__ == '__main__':  # generating code
   from pyextra.acados_template import AcadosModel, AcadosOcp, AcadosOcpSolver
@@ -40,6 +41,10 @@ DANGER_ZONE_COST = 100.
 CRASH_DISTANCE = .5
 LIMIT_COST = 1e6
 
+# ★ 저크 한계 기본/허용 범위
+DEFAULT_JERK_LIMIT = 3.00  # m/s^3, UI 권장 2.0~4.0
+JERK_LIMIT_MIN = 1.00
+JERK_LIMIT_MAX = 5.00
 
 # Fewer timestamps don't hurt performance and lead to
 # much better convergence of the MPC with low iterations
@@ -85,7 +90,7 @@ def gen_long_model():
   a_ego = SX.sym('a_ego')
   model.x = vertcat(x_ego, v_ego, a_ego)
 
-  # controls
+  # controls (저크)
   j_ego = SX.sym('j_ego')
   model.u = vertcat(j_ego)
 
@@ -183,6 +188,11 @@ def gen_long_ocp():
   ocp.constraints.uh_e = 1e4*np.ones(CONSTR_DIM)  # add ..
   ocp.constraints.idxsh = np.arange(CONSTR_DIM)
 
+  # ★ 저크 하드바운드: -J ≤ j_ego ≤ +J
+  ocp.constraints.idxbu = np.array([0], dtype=np.int32)  # u[0] = j_ego
+  ocp.constraints.lbu = np.array([-DEFAULT_JERK_LIMIT])
+  ocp.constraints.ubu = np.array([ DEFAULT_JERK_LIMIT ])
+
   # The HPIPM solver can give decent solutions even when it is stopped early
   # Which is critical for our purpose where compute time is strictly bounded
   # We use HPIPM in the SPEED_ABS mode, which ensures fastest runtime. This
@@ -207,6 +217,17 @@ def gen_long_ocp():
   return ocp
 
 
+def _read_jerk_limit_from_params() -> float:
+  """Params("JerkLimit") ∈ [1.0, 5.0] → float, fallback DEFAULT_JERK_LIMIT"""
+  try:
+    v = float(Params().get("JerkLimit", encoding="utf8"))
+    if not np.isfinite(v):
+      v = DEFAULT_JERK_LIMIT
+  except Exception:
+    v = DEFAULT_JERK_LIMIT
+  return float(clip(v, JERK_LIMIT_MIN, JERK_LIMIT_MAX))
+
+
 class LongitudinalMpc:
   def __init__(self, e2e=False, desired_TR=T_FOLLOW):
     self.dynamic_follow = DynamicFollow()
@@ -214,8 +235,24 @@ class LongitudinalMpc:
     self.solver = AcadosOcpSolverCython('long', 'SQP_RTI', N)
     self.desired_TR = desired_TR
     self.v_ego = 0.
+    self.jerk_limit = _read_jerk_limit_from_params()  # ★ 현재 저크 한계
     self.reset()
     self.source = SOURCES[2]
+
+  def _apply_jerk_bounds(self, jlim: float):
+    """모든 단계에 저크 바운드 적용"""
+    lo = np.array([-jlim])
+    hi = np.array([ jlim])
+    for i in range(N):
+      self.solver.constraints_set(i, "lbu", lo)
+      self.solver.constraints_set(i, "ubu", hi)
+
+  def _maybe_update_jerk_limit(self):
+    """Params 변경 시 런타임 반영"""
+    new_lim = _read_jerk_limit_from_params()
+    if abs(new_lim - self.jerk_limit) > 1e-3:
+      self.jerk_limit = new_lim
+      self._apply_jerk_bounds(self.jerk_limit)
 
   def reset(self):
     self.solver.reset()
@@ -237,6 +274,8 @@ class LongitudinalMpc:
     self.crash_cnt = 0.0
     self.solution_status = 0
     self.x0 = np.zeros(X_DIM)
+    # ★ 리셋 후에도 바운드 재적용
+    self._apply_jerk_bounds(self.jerk_limit)
     self.set_weights()
 
   """def set_weights(self, prev_accel_constraint=True):
@@ -361,6 +400,9 @@ class LongitudinalMpc:
     a_ego = self.x0[2]
     self.status = radarstate.leadOne.status or radarstate.leadTwo.status
 
+    # ★ 저크 한계 최신화
+    self._maybe_update_jerk_limit()
+
     lead_xv_0 = self.process_lead(radarstate.leadOne, 0)
     lead_xv_1 = self.process_lead(radarstate.leadTwo, 1)
 
@@ -395,7 +437,6 @@ class LongitudinalMpc:
     self.params[:,3] = np.copy(self.prev_a)
     self.params[:,4] = self.desired_TR  # shane
 
-
     self.run()
     if (np.any(lead_xv_0[:,0] - self.x_sol[:,0] < CRASH_DISTANCE) and
             radarstate.leadOne.modelProb > 0.9):
@@ -416,6 +457,8 @@ class LongitudinalMpc:
       self.solver.cost_set(i, "yref", self.yref[i])
     self.solver.cost_set(N, "yref", self.yref[N][:COST_E_DIM])
     self.params[:,3] = np.copy(self.prev_a)
+    # ★ 저크 한계 최신화 (xVA 경로 사용 시도 포함)
+    self._maybe_update_jerk_limit()
     self.run()
 
   def run(self):

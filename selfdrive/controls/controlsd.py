@@ -154,6 +154,11 @@ class Controls:
         self.LoC = LongControl(self.CP)
         self.VM = VehicleModel(self.CP)
 
+        # === [ADD] 사용자 튜닝 파라미터 주입 준비 ===
+        self._params_user = Params()
+        self._last_user_tune_t = 0.0
+        self._apply_user_tuning()  # 최초 1회 바로 적용
+
         if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
             self.LaC = LatControlAngle(self.CP, self.CI)
         elif self.CP.lateralTuning.which() == 'pid':
@@ -271,6 +276,8 @@ class Controls:
         self.rk = Ratekeeper(100, print_delay_threshold=None)
         self.prof = Profiler(False)  # off by default
 
+
+
     def reset(self):
         self.max_speed_clu = 0.
         self.curve_speed_ms = 0.
@@ -283,6 +290,28 @@ class Controls:
         if radar.leadOne.status:
             return radar.leadOne
         return None
+
+    # === [ADD] 유저 튜닝 파라미터 읽기/적용 ===
+    def _get_float_param(self, name: str, default: float) -> float:
+        try:
+            v = self._params_user.get(name, encoding='utf8')
+            return float(v) if v not in (None, "") else float(default)
+        except Exception:
+            return float(default)
+
+    def _apply_user_tuning(self):
+        # 범위: AgilityBump 0.00~0.10, GlideAggressiveness 0.00~1.00, JerkLimit 1.0~5.0
+        agility = clip(self._get_float_param("AgilityBump", 0.02), 0.0, 0.10)
+        glide   = clip(self._get_float_param("GlideAggressiveness", 0.50), 0.0, 1.0)
+        jlim    = clip(self._get_float_param("JerkLimit", 3.00), 1.0, 5.0)
+
+        # LongControl로 전달 (longcontrol.py에 set_user_tuning 패치되어 있어야 함)
+        if hasattr(self.LoC, "set_user_tuning"):
+            self.LoC.set_user_tuning(
+                agility_bump=agility,
+                glide_aggressiveness=glide,
+                jerk_limit=jlim
+            )
 
     def get_long_lead_safe_speed(self, sm, CS, vEgo):
         if CS.adaptiveCruise:
@@ -1278,6 +1307,12 @@ class Controls:
         self.prof.checkpoint("Sample")
 
         self.update_events(CS)
+
+        # === [ADD] 1초 주기 유저 튜닝 갱신 ===
+        now = sec_since_boot()
+        if now - self._last_user_tune_t > 1.0:
+            self._last_user_tune_t = now
+            self._apply_user_tuning()
 
         if not self.read_only and self.initialized:
             # Update control state

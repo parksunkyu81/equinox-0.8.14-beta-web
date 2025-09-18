@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import math
 import numpy as np
+import time  # [ADD]
 from common.numpy_fast import interp
 
 import cereal.messaging as messaging
@@ -141,6 +142,78 @@ class Planner:
     self.j_desired_trajectory = np.zeros(CONTROL_N)
     self.solverExecutionTime = 0.0
 
+    # ----- [ADD] 유저 튜닝 파라미터 캐시 -----
+    self._params = Params()
+    self._last_tune_t = 0.0
+    self.agility_bump = 0.02           # 0.00 ~ 0.10
+    self.glide_aggr = 0.50             # 0.00 ~ 1.00
+    self.jerk_limit = 3.00             # 1.00 ~ 5.00
+
+  # ===== [ADD] 파라미터 로딩 유틸 =====
+  def _read_param_float(self, name: str, default: float) -> float:
+    try:
+      v = self._params.get(name, encoding='utf8')
+      return float(v) if v not in (None, "") else float(default)
+    except Exception:
+      return float(default)
+
+  def _refresh_user_tuning(self):
+    """1초 주기로 Params 읽어 캐시 갱신"""
+    now = time.monotonic()
+    if now - self._last_tune_t < 1.0:
+      return
+    self._last_tune_t = now
+
+    # clip to expected ranges
+    a = self._read_param_float("AgilityBump", 0.02)
+    g = self._read_param_float("GlideAggressiveness", 0.50)
+    j = self._read_param_float("JerkLimit", 3.00)
+
+    self.agility_bump = max(0.0, min(0.10, a))
+    self.glide_aggr   = max(0.0, min(1.00, g))
+    self.jerk_limit   = max(1.0, min(5.0,  j))
+
+    # MPC에 저크 한계 전달 (메서드가 있는 경우에만)
+    if hasattr(self.mpc, "set_jerk_limit"):
+      try:
+        self.mpc.set_jerk_limit(self.jerk_limit)
+      except Exception:
+        pass
+    elif hasattr(self.mpc, "jerk_limit"):
+      # 속성 방식으로 사용하는 구현을 대비
+      try:
+        self.mpc.jerk_limit = self.jerk_limit
+      except Exception:
+        pass
+
+  def _apply_glide_agility_to_limits(self, v_ego: float, v_cruise: float, has_lead: bool, a_limits: list) -> list:
+    """
+    AgilityBump, GlideAggressiveness로 a_max(가속 상한)를 보정.
+    - AgilityBump: 저속/재가속에서 a_max에 소폭 가산 (즉각성 +)
+    - GlideAggressiveness: 앞차 없고 목표속도와 근접/초과 시 a_max를 축소 (코스팅 유지)
+    """
+    a_min, a_max = a_limits[0], a_limits[1]
+    v_kph = v_ego * CV.MS_TO_KPH
+
+    # --- Agility: 저속일수록 가산치 조금 더 ---
+    if v_kph < 20.0:
+      a_max += self.agility_bump * 0.6
+    elif v_kph < 50.0:
+      a_max += self.agility_bump * 0.4
+    else:
+      a_max += self.agility_bump * 0.2
+
+    # --- Glide: 앞차 없고 목표속도에 근접/초과면 상한 축소 ---
+    if not has_lead:
+      speed_err = v_cruise - v_ego  # m/s
+      # 목표에 매우 근접(±0.3m/s)이거나 이미 약간 초과(음수)면 재가속 억제
+      if speed_err <= 0.3:
+        # 축소 비율: 최대 50%까지 (glide=1.0일 때), 너무 작아지지 않게 하한 0.3 유지
+        scale = max(0.30, 1.0 - 0.5 * self.glide_aggr)
+        a_max *= scale
+
+    return [a_min, a_max]
+
   def update(self, sm):
     v_ego = sm['carState'].vEgo
     v_cruise_kph = min(sm['controlsState'].vCruise, V_CRUISE_MAX)
@@ -163,9 +236,15 @@ class Planner:
     except Exception:
       has_lead = False
 
+    # ----- [ADD] 유저 튜닝 갱신 (1초 주기) -----
+    self._refresh_user_tuning()
+
     # ----- 가/감속 한계 -----
     accel_limits = calc_cruise_accel_limits(v_ego, has_lead)
     accel_limits_turns = limit_accel_in_turns(v_ego, sm['carState'].steeringAngleDeg, accel_limits, self.CP)
+
+    # ----- [ADD] Agility/Glide 보정 -----
+    accel_limits_turns = self._apply_glide_agility_to_limits(v_ego, v_cruise, has_lead, accel_limits_turns)
 
     if force_slow_decel:
       accel_limits_turns[1] = min(accel_limits_turns[1], AWARENESS_DECEL)
