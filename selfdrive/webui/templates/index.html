@@ -389,26 +389,11 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
 
   if (profileName === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
 
-  // ⭐ 필터 뱃지 값 한번 더 보정 (초기 로딩/비동기 셀렉트 세팅 후에도 바로 반영)
-  refreshFilterBadges();
-
-  decisionApplied = !!d.tmapApplied;
-  prevStateBeforeDecision = d.tmapPrevState || null;
-  prevProfileKeyBeforeDecision = d.tmapPrevKey || null;
-
-  // 버튼 상태/프로파일 버튼 표시 보정
-  setApplyButtonActive(decisionApplied);
-
-  // 서버측 currentProfile이 tmap이면 버튼도 맞춰 그려줌
-  if (d.currentProfile === "tmap") {
-    createProfileButtons("tmap", lastRoadCategory);
-  } else {
-    createProfileButtons(state.currentProfile, lastRoadCategory);
-  }
-
-  // 권고 버튼 활성/비활성도 한 번 보정
+  // 적용 버튼 활성/비활성 재평가
   updateApplyButtonEnabled();
 
+  // ⭐ 필터 뱃지 값 한번 더 보정 (초기 로딩/비동기 셀렉트 세팅 후에도 바로 반영)
+  refreshFilterBadges();
 
 }
 
@@ -1036,6 +1021,33 @@ async function onLoad(){
     createSelect("minTR_select",   MIN_TR_OPTIONS,    state.minTR);
     createSelect("globalDF_select", GLOBAL_DF_OPTIONS, state.globalDfMod);
     updateProfileDetails(state.currentProfile, state);
+
+    // ---- 티맵 적용 상태 복원 ----
+    decisionApplied = !!d.tmapApplied;
+    prevStateBeforeDecision = d.tmapPrevState || null;
+    prevProfileKeyBeforeDecision = d.tmapPrevKey || null;
+
+    // 버튼 토글 상태
+    setApplyButtonActive(decisionApplied);
+
+    // 서버가 currentProfile을 tmap으로 들고 있으면 버튼 그룹도 맞춰서 다시 그림
+    if (d.currentProfile === "tmap") {
+      createProfileButtons("tmap", lastRoadCategory);
+      // 혹시 서버 보관 값이 셀렉트 옵션에 없는 케이스(예: 1.05) 대비 강제 반영
+      setButtonsSelected("dist_buttons", state.distanceProfile);
+      setButtonsSelected("accel_buttons", state.accelProfile);
+      setSelectValue("minTR_select", state.minTR);
+      setSelectValue("globalDF_select", state.globalDfMod);
+      // 현재 프로파일 영역도 tmap 기준으로 다시 출력
+      updateProfileDetails("tmap", state, latestGpsData);
+    }
+
+    // 적용 버튼 활성/비활성 재평가
+    updateApplyButtonEnabled();
+
+    // 필터 뱃지 한 번 더 동기화(초기값 로딩 이후)
+    refreshFilterBadges();
+
   }catch(e){}
 
   await loadAccelBoost();
