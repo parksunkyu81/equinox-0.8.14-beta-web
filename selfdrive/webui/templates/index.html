@@ -683,8 +683,20 @@ async function fetchDecision(){
     lastDecision = null;
     renderDecisionBoxContent(null);
   }
-  async function fetchDecision(){
+  // 권고 수신 후 자동 적용 시도
+  tryAutoApplyIfPossible('decision');
 }
+
+async function ensureDecision(){
+  if (lastDecision) return true;
+  await fetchDecision();
+  return !!lastDecision;
+}
+
+
+
+
+
 async function ensureDecision(){
   if (lastDecision) return true;
   await fetchDecision();
