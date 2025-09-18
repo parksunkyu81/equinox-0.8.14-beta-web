@@ -674,7 +674,7 @@ def save_params(data):
 
 # ------------------ 서버 실행 ------------------
 def main():
-    #threading.Thread(target=gps_listener, daemon=True).start()
+    threading.Thread(target=gps_listener, daemon=True).start()
     threading.Thread(target=traffic_updater, daemon=True).start()
     threading.Thread(target=sm_updater, daemon=True).start()
     app.run(host="0.0.0.0", port=8080, threaded=True)
