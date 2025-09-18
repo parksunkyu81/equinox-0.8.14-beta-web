@@ -172,7 +172,9 @@ def traffic_updater():
     global latest_traffic
     while True:
 
-        lat, lon = get_current_gps()
+        #lat, lon = get_current_gps()
+        lat = 37.554678
+        lon = 126.970606
         print("lat : ", lat)
         print("lon : ", lon)
         if lat is None or lon is None:
