@@ -6,13 +6,14 @@ from selfdrive.controls.lib.pid import PIDController
 from selfdrive.modeld.constants import T_IDXS
 from selfdrive.controls.lib.dynamic_follow import DynamicFollow
 from common.realtime import sec_since_boot
+from common.params import Params
 import numpy as np
 
 LongCtrlState = car.CarControl.Actuators.LongControlState
 
 # As per ISO 15622:2018 for all speeds
 ACCEL_MIN_ISO = -3.5  # m/s^2
-ACCEL_MAX_ISO = 2.0  # m/s^2
+ACCEL_MAX_ISO = 2.0   # m/s^2
 
 # 출발 부스트 로직 (최대 3초 + 30km/h까지 유지)
 BOOST_SPEED_LIMIT = 30.0 / 3.6  # 30 km/h
@@ -59,10 +60,30 @@ class LongControl:
     self.last_output_accel = 0.0
     self.df = DynamicFollow()
 
+    # ---- Agility / Glide / Jerk 파라미터 및 내부 상태 ----
+    self._params = Params()
+
+    def _fget(key, default):
+      try:
+        v = self._params.get(key, encoding="utf8")
+        return float(v) if v not in (None, "") else default
+      except Exception:
+        return default
+
+    self.agility_bump = _fget("AgilityBump", 0.02)            # 0.00 ~ 0.10
+    self.glide_aggr   = _fget("GlideAggressiveness", 0.50)    # 0.00 ~ 1.00
+    self.jerk_limit   = _fget("JerkLimit", 3.00)               # m/s^3
+
+    self._accel_cmd_prev = 0.0
+    self._last_params_read_t = 0.0
+    self.sng_boost_active = False
+
   def reset(self, v_pid):
     """Reset PID controller and change setpoint"""
     self.pid.reset()
     self.v_pid = v_pid
+    # 내부 누적 상태도 초기화
+    self._accel_cmd_prev = 0.0
 
   """
   포인트
@@ -171,48 +192,7 @@ class LongControl:
     # =====================================
     # 3) SNG 가속 곡선 부스트
     # =====================================
-    """now = sec_since_boot()
-    if not CS.standstill and CS.vEgo < (10.0 / 3.6):
-      if not hasattr(self, "sng_boost_active") or not self.sng_boost_active:
-        # 부스트 초기화
-        self.sng_boost_active = True
-        self.sng_boost_start = now
-        self.sng_boost_duration = 2.0  # 최대 2초
-
-      if self.sng_boost_active:
-        t = now - self.sng_boost_start
-        if t < self.sng_boost_duration:
-          boost_gain = 0.6 * np.sin((t / self.sng_boost_duration) * (np.pi / 2))
-          output_accel = min(output_accel + boost_gain, accel_max)
-        else:
-          self.sng_boost_active = False
-    else:
-      self.sng_boost_active = False"""
-
     now = sec_since_boot()
-
-    """
-    # 정지 상태에서 출발 후, 20km/h 까지 부스트 적용
-    if not CS.standstill and CS.vEgo < (20.0 / 3.6):  # 20 km/h 미만
-      if not hasattr(self, "sng_boost_active") or not self.sng_boost_active:
-        # 부스트 초기화
-        self.sng_boost_active = True
-        self.sng_boost_start = now
-        self.sng_boost_duration = 2.0  # 최대 2초 (초기 강한 부스트용)
-
-      if self.sng_boost_active:
-        t = now - self.sng_boost_start
-        if t < self.sng_boost_duration:
-          # 초기에는 점진적으로 강하게, 이후에는 속도 유지 보정
-          boost_gain = 0.6 * np.sin((t / self.sng_boost_duration) * (np.pi / 2))
-        else:
-          # 타이머가 끝난 후에도 20km/h 미만이면 유지 보정 (완만)
-          boost_gain = 0.2
-
-        output_accel = min(output_accel + boost_gain, accel_max)
-    else:
-      self.sng_boost_active = False"""
-
     if not CS.standstill and CS.vEgo < BOOST_SPEED_LIMIT:  # 출발 후 30km/h 미만
       if not hasattr(self, "sng_boost_active") or not self.sng_boost_active:
         # 부스트 초기화
@@ -232,6 +212,47 @@ class LongControl:
     else:
       # 30km/h 이상 도달 or 다시 정지 → 부스트 해제
       self.sng_boost_active = False
+
+    # =====================================
+    # 3.5) Agility/Glide/Jerk 보정 (실제 차량 반응층)
+    # =====================================
+
+    # (A) 주기적 파라미터 리프레시 (1초 주기)
+    if now - self._last_params_read_t > 1.0:
+      try:
+        v = self._params.get("AgilityBump", encoding="utf8")
+        if v not in (None, ""):
+          self.agility_bump = float(v)
+        v = self._params.get("GlideAggressiveness", encoding="utf8")
+        if v not in (None, ""):
+          self.glide_aggr = float(v)
+        v = self._params.get("JerkLimit", encoding="utf8")
+        if v not in (None, ""):
+          self.jerk_limit = float(v)
+      except Exception:
+        pass
+      self._last_params_read_t = now
+
+    # (B) AgilityBump: 가속 응답 민첩/부드러움 보정 (지연 보정 필터)
+    # alpha가 클수록 즉각 반응(민첩), 작을수록 더 부드럽게.
+    # 0.05~0.20 범위에서 AgilityBump(0.00~0.10)를 가감.
+    _alpha = max(0.05, min(0.20, 0.08 + self.agility_bump))
+    _raw_accel = output_accel
+    output_accel = self._accel_cmd_prev + _alpha * (_raw_accel - self._accel_cmd_prev)
+
+    # (C) GlideAggressiveness: 코스팅(엑셀 오프) 성향 적용 (양의 가속만)
+    # 값이 클수록 재가속을 더 억제(오래 굴림). 최대 40% 억제.
+    if output_accel > 0.0 and not CS.brakePressed and not CS.gasPressed and not CS.standstill:
+      _glide_scale = 1.0 - 0.40 * max(0.0, min(1.0, self.glide_aggr))
+      # 필터 전 원가속(_raw_accel)을 기준으로 억제상한을 계산하고, 필터 결과와 비교해 더 보수적으로 적용
+      output_accel = min(output_accel, _raw_accel * _glide_scale)
+
+    # (D) 로컬 jerk rate limiter (MPC 외부 보강): 한 주기 당 |Δa| 제한
+    _max_da = max(0.5, self.jerk_limit) * DT_CTRL  # m/s^2 per step
+    output_accel = self._accel_cmd_prev + clip(output_accel - self._accel_cmd_prev, -_max_da, _max_da)
+
+    # 내부 상태 갱신
+    self._accel_cmd_prev = output_accel
 
     # =====================================
     # 4) 최종 가속 안전 보정 및 반환
