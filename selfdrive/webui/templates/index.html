@@ -324,7 +324,7 @@ function applyProfile(name, categoryHint=null){
   toggleTmapUI(name === "tmap");
 
   // ✅ 티맵이면 추천값 자동 적용 시도 (비동기, 실패해도 무시)
-  if (name === "tmap") { autoApplyTmap(); }
+  if (name === "tmap") { fetchDecision().finally(()=>tryAutoApplyIfPossible('select')); }
 
   // ✅ 티맵이 아닌 것으로 바뀌면 적용 상태를 강제 해제
   if (name !== "tmap") {
@@ -683,6 +683,7 @@ async function fetchDecision(){
     lastDecision = null;
     renderDecisionBoxContent(null);
   }
+  async function fetchDecision(){
 }
 async function ensureDecision(){
   if (lastDecision) return true;
@@ -996,6 +997,7 @@ function startRoadAutoUpdate(intervalMs=120000){
 
     // 권고 박스도 근거 반영해 재렌더
     if (lastDecision || latestRoadNorm) renderDecisionBoxContent(lastDecision || {basis: latestRoadNorm, accelProfile:"AUTO", distanceProfile:"AUTO", minTR:"1.0", globalDfMod:"1.0"});
+    tryAutoApplyIfPossible('road');
   };
 
   tick(); // 즉시 1회 실행
@@ -1055,6 +1057,15 @@ function setSelectValue(selectId, value) {
     sel.appendChild(o);
   }
   sel.value = val;
+}
+
+// ★ 추가: 티맵 선택 & 근거 데이터가 있으면 자동 적용
+function tryAutoApplyIfPossible(reason){
+  if (!isTmapSelected()) return;    // 티맵 아니면 패스
+  if (decisionApplied) return;      // 이미 적용되어 있으면 패스
+  if (hasBasis(lastDecision) || latestRoadNorm) {
+    autoApplyTmap();                // 권고 또는 도로 근거가 있으면 즉시 적용
+  }
 }
 
 // ===== 초기 로드 =====
@@ -1155,7 +1166,7 @@ try{
   startRoadAutoUpdate();
 
   // ✅ 티맵이 선택된 경우에만 권고값 가져오기
-  if (isTmapSelected()) { autoApplyTmap(); }
+  if (isTmapSelected()) { fetchDecision().finally(()=>tryAutoApplyIfPossible('onload')); }
 }
 
 window.onload = onLoad;
