@@ -95,20 +95,9 @@ p { color: #ccc; }
   <div id="accel_buttons"></div>
 </div>
 
-<!--<div class="section-box">
-  <h2 style="font-size:16px; color:#4caf50; margin-bottom:8px;">Min TR (0.6 ~ 2.0)</h2>
-  <select id="minTR_select"></select>
-</div>
-
-<div class="section-box">
-  <h2 style="font-size:16px; color:#4caf50; margin-bottom:8px;">TR SAFETY SCALE (1.0 ~ 2.5)</h2>
-  <select id="globalDF_select"></select>
-</div> -->
-
 <div class="section-box">
   <h2 style="font-size:16px; color:#4caf50; margin-bottom:8px;">차간거리 / 안전 그룹</h2>
 
-  <!-- Row 1: Min TR -->
   <div class="box" style="margin-bottom:10px;">
     <div style="font-weight:bold; margin-bottom:6px;">Min TR (0.6 ~ 2.0)</div>
     <select id="minTR_select"></select>
@@ -117,7 +106,6 @@ p { color: #ccc; }
     </div>
   </div>
 
-  <!-- Row 2: TR SAFETY SCALE -->
   <div class="box">
     <div style="font-weight:bold; margin-bottom:6px;">TR SAFETY SCALE (1.0 ~ 2.5)</div>
     <select id="globalDF_select"></select>
@@ -126,7 +114,6 @@ p { color: #ccc; }
     </div>
   </div>
 </div>
-
 
 <div class="section-box">
   <h2>가속 부스트 (accelBoost)</h2>
@@ -171,10 +158,16 @@ p { color: #ccc; }
 
 <script>
 // ===== 공통 상수 =====
-const REQ_TIMEOUT_MS     = 5000;
+const REQ_TIMEOUT_MS     = 5000;   // 범용
 const GPS_POLL_MS        = 1000;
-const ROAD_POLL_MS       = 120000;
-const DECISION_POLL_MS   = 120000;
+const ROAD_POLL_MS       = 120000; // 백그라운드 기본 주기
+const DECISION_POLL_MS   = 120000; // 백그라운드 기본 주기
+
+// === [개선] 가시 상태 튜닝용 상수 ===
+const LOCAL_TIMEOUT_MS = 1200;
+const REMOTE_TIMEOUT_MS = 3000;
+const DECISION_POLL_MS_VISIBLE = 15000; // 포그라운드 15s
+const ROAD_POLL_MS_VISIBLE     = 10000; // 포그라운드 10s
 
 // ===== 옵션/프로파일 정의 =====
 const DIST_OPTIONS = ["LONG","MEDIUM","SHORT","AUTO"];
@@ -223,6 +216,9 @@ const USER_CLICK_GRACE_MS = 1000;
 let bgWorker = null;
 let bgWorkerUrl = null;
 
+// === [개선] 의사결정 폴링 핸들러
+let decisionInterval = null;
+
 // ===== 유틸 =====
 const DIST_ALIASES = {"LONG":"LONG","L":"LONG","FREE":"LONG","FREEFLOW":"LONG","FAR":"LONG","FURTHER":"LONG","FARTHER":"LONG","LONGER":"LONG","MEDIUM":"MEDIUM","MED":"MEDIUM","MID":"MEDIUM","AVERAGE":"MEDIUM","SHORT":"SHORT","S":"SHORT","NEAR":"SHORT","CLOSE":"SHORT","CLOSER":"SHORT","SHORTER":"SHORT","AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"};
 const ACCEL_ALIASES = {"ECO":"ECO","ECONOMY":"ECO","SOFT":"ECO","SOFTER":"ECO","GENTLE":"ECO","SMOOTH":"ECO","SLOW":"ECO","NORMAL":"NORMAL","STD":"NORMAL","STANDARD":"NORMAL","BALANCED":"NORMAL","DEFAULT":"NORMAL","SPORT":"SPORT","SPORTS":"SPORT","FAST":"SPORT","HARD":"SPORT","HARDER":"SPORT","AGGRESSIVE":"SPORT","STRONGER":"SPORT","TRAFFIC":"TRAFFIC","CONGESTION":"TRAFFIC","JAM":"TRAFFIC","AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"};
@@ -258,7 +254,6 @@ function computeTuningForProfile(accelProfile, gps = latestGpsData){
   }
   return ACCEL_TUNING_MAP[p] || null;
 }
-
 function applyAccelTuningForProfile(accelProfile, { persist = true } = {}){
   const t = computeTuningForProfile(accelProfile);
   if (!t) return;
@@ -390,7 +385,6 @@ function applyProfile(name, categoryHint=null){
   createSelect("minTR_select",   MIN_TR_OPTIONS,    p.minTR);
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, p.globalDfMod);
 
-  // 프로파일의 accelProfile 기준 튜닝 매핑
   applyAccelTuningForProfile(p.accelProfile);
 
   updateProfileDetails(name, getCurrentState());
@@ -485,8 +479,8 @@ function refreshFilterBadges(){
   const g = document.getElementById("profile_glide");
   const j = document.getElementById("profile_jerk");
   if (a) a.textContent = `Agility ${agilityVal}`;
-  if (g) g.textContent = `Glide ${glideVal}`;
-  if (j) j.textContent = `Jerk ${jerkVal} m/s³`;
+  if (g) a.textContent = `Glide ${glideVal}`;
+  if (j) a.textContent = `Jerk ${jerkVal} m/s³`;
 }
 
 // ===== 운전자 스타일 =====
@@ -687,13 +681,28 @@ function bindAccelBoost(){
   });
 }
 
-// ===== 트래픽 권고 멀티 엔드포인트 =====
-const TRAFFIC_ENDPOINTS = [
-  { url: '/traffic_decision' },
-  { url: '/traffic/recommendation' },
-  { url: 'http://127.0.0.1:7766/decision' },
-  { url: 'http://localhost:7766/decision' },
+// ===== [개선] 트래픽 권고 엔드포인트: 로컬 우선 + 병렬 레이스 =====
+let TRAFFIC_ENDPOINTS = [
+  { url: 'http://127.0.0.1:7766/decision', local: true },
+  { url: 'http://localhost:7766/decision', local: true },
+  { url: '/traffic_decision', local: false },
+  { url: '/traffic/recommendation', local: false },
 ];
+// 최근 성공 엔드포인트를 맨 앞으로
+(function hydrateFastEp(){
+  try{
+    const fast = localStorage.getItem('fastDecisionEp');
+    if (fast) {
+      TRAFFIC_ENDPOINTS.sort((a,b)=> (a.url===fast? -1 : b.url===fast? 1 : 0));
+    }
+  }catch(_){}
+})();
+function abortableFetch(url, timeoutMs){
+  const ctrl = new AbortController();
+  const id = setTimeout(()=>ctrl.abort(), timeoutMs);
+  const p = fetch(url, { signal: ctrl.signal, cache: 'no-store' }).finally(()=>clearTimeout(id));
+  return { promise: p, abort: ()=>{ try{ ctrl.abort(); }catch(_){ } } };
+}
 function normalizeDecisionFromServer(j){
   if (!j || typeof j !== 'object') return null;
   const src = j.recommendation || j.params || j.data || j.result || j;
@@ -705,39 +714,79 @@ function normalizeDecisionFromServer(j){
     basis:           j.basis || j.roadStatus || j.traffic || j.traffic_status || src.basis || src.roadStatus || j.features?.[0] || null
   };
 }
-async function fetchTrafficDecisionMulti(){
-  for (const ep of TRAFFIC_ENDPOINTS){
-    try{
-      const res = await timeoutFetch(ep.url);
-      if (!res.ok) continue;
-      const j = await res.json();
-      const d = normalizeDecisionFromServer(j);
-      if (d) return d;
-    }catch(e){}
+async function fetchTrafficDecisionFast(){
+  // 최근 성공 엔드포인트 단독 프리패스(아주 짧은 타임아웃)
+  try{
+    const fast = localStorage.getItem('fastDecisionEp');
+    if (fast){
+      const { promise } = abortableFetch(fast, 800);
+      const r = await promise;
+      if (r && r.ok){
+        const j = await r.json();
+        const d = normalizeDecisionFromServer(j);
+        if (d){ return { d, fastUrl: fast }; }
+      }
+    }
+  }catch(_){}
+
+  // 병렬 레이스
+  const tasks = TRAFFIC_ENDPOINTS.map(ep=>{
+    const { promise, abort } = abortableFetch(ep.url, ep.local ? LOCAL_TIMEOUT_MS : REMOTE_TIMEOUT_MS);
+    return { ep, promise, abort };
+  });
+  let winner = null;
+  try{
+    const first = await Promise.any(tasks.map(t =>
+      t.promise.then(async res=>{
+        if (!res.ok) throw new Error('bad status '+res.status);
+        const j = await res.json();
+        const d = normalizeDecisionFromServer(j);
+        if (!d) throw new Error('normalize fail');
+        winner = t.ep.url;
+        return { d, fastUrl: t.ep.url };
+      })
+    ));
+    return first;
+  } finally {
+    // 나머지 중단
+    tasks.forEach(t=>{ if (!winner || t.ep.url !== winner) t.abort(); });
   }
-  return null;
 }
 
-// ===== 권고값 가져오기 (동시 실행 가드) =====
+// ===== 권고값 가져오기 (동시 실행 가드 + 캐시) =====
 let fetchingDecision = false;
+function cacheDecision(dec){
+  try{ localStorage.setItem('lastDecision', JSON.stringify({ ts: Date.now(), dec })); }catch(_){}
+}
+function restoreCachedDecision(maxAgeMs = 60000){
+  try{
+    const o = JSON.parse(localStorage.getItem('lastDecision') || 'null');
+    if (o && (Date.now() - o.ts) < maxAgeMs){
+      lastDecision = o.dec;
+      renderDecisionBoxContent(lastDecision, "(캐시 표시)");
+    }
+  }catch(_){}
+}
 async function fetchDecision(){
   const box = document.getElementById("decision_box");
   if (box){ box.style.display = "block"; box.textContent = "불러오는 중..."; }
   if (fetchingDecision) return;
   fetchingDecision = true;
   try{
-    const d = await fetchTrafficDecisionMulti();
-    lastDecision = d;
+    const res = await fetchTrafficDecisionFast();
+    lastDecision = res?.d || null;
+    if (res?.fastUrl){
+      try{ localStorage.setItem('fastDecisionEp', res.fastUrl); }catch(_){}
+    }
+    if (lastDecision) cacheDecision(lastDecision);
     renderDecisionBoxContent(lastDecision);
   }catch(e){
-    lastDecision = null;
-    renderDecisionBoxContent(null);
+    renderDecisionBoxContent(lastDecision || null, "권고값 갱신 실패(네트워크/서버)");
   } finally {
     fetchingDecision = false;
   }
   tryAutoApplyIfPossible('decision');
 }
-
 async function ensureDecision(){
   if (lastDecision) return true;
   await fetchDecision();
@@ -757,6 +806,9 @@ function toggleTmapUI(show){
 
   const box = document.getElementById('decision_box');
   if (!show && box) box.style.display = 'none';
+
+  // [개선] T맵 진입 시 캐시 즉시 표시
+  if (show && !lastDecision) restoreCachedDecision();
 
   const btn = document.getElementById('btn_apply_decision');
   if (btn){
@@ -816,10 +868,8 @@ async function autoApplyTmap(){
     });
   }catch(e){}
 
-  // 권고 accelProfile에 맞춰 고급 파라미터 매핑
   applyAccelTuningForProfile(j.accelProfile);
 
-  // UI 동기화
   createButtons("dist_buttons",  DIST_OPTIONS,  j.distanceProfile);
   setButtonsSelected("dist_buttons", j.distanceProfile);
   createButtons("accel_buttons", ACCEL_OPTIONS, j.accelProfile);
@@ -914,7 +964,6 @@ async function applyDecisionStrict(){
     decisionApplied = true;
     setApplyButtonActive(true);
 
-    // 권고 적용 시 튜닝 매핑
     applyAccelTuningForProfile(j.accelProfile);
 
   } else {
@@ -957,7 +1006,6 @@ async function applyDecisionStrict(){
     decisionApplied = false;
     setApplyButtonActive(false);
 
-    // 원복 시 현재 accelProfile 기준 매핑
     applyAccelTuningForProfile(s.accelProfile);
   }
   updateApplyButtonEnabled();
@@ -1092,29 +1140,26 @@ function tryAutoApplyIfPossible(reason){
   }
 }
 
-// ===== 백그라운드 폴링(Web Worker) =====
+// ===== [개선] 백그라운드 폴링(Web Worker): 로컬 우선 + 짧은 타임아웃 =====
 function startBackgroundWorker(){
   if (bgWorker) return;
   const workerSrc = `
-    const TRAFFIC_ENDPOINTS = [
-      { url: '/traffic_decision' },
-      { url: '/traffic/recommendation' },
-      { url: 'http://127.0.0.1:7766/decision' },
-      { url: 'http://localhost:7766/decision' },
-    ];
-    const REQ_TIMEOUT_MS = ${REQ_TIMEOUT_MS};
-
-    function timeoutFetch(url, opts = {}){
-      const ctrl = new AbortController();
-      const id = setTimeout(()=>ctrl.abort(), REQ_TIMEOUT_MS);
-      return fetch(url, { ...opts, signal: ctrl.signal, cache:'no-store' })
-        .finally(()=>clearTimeout(id));
-    }
+    const LOCAL_TIMEOUT_MS = ${LOCAL_TIMEOUT_MS};
+    const REMOTE_TIMEOUT_MS = ${REMOTE_TIMEOUT_MS};
 
     async function fetchDecision(){
-      for (const ep of TRAFFIC_ENDPOINTS){
+      const endpoints = [
+        { url: 'http://127.0.0.1:7766/decision', to: LOCAL_TIMEOUT_MS },
+        { url: 'http://localhost:7766/decision', to: LOCAL_TIMEOUT_MS },
+        { url: '/traffic_decision', to: REMOTE_TIMEOUT_MS },
+        { url: '/traffic/recommendation', to: REMOTE_TIMEOUT_MS },
+      ];
+      for (const ep of endpoints){
         try{
-          const res = await timeoutFetch(ep.url);
+          const ctrl = new AbortController();
+          const id = setTimeout(()=>ctrl.abort(), ep.to);
+          const res = await fetch(ep.url, { signal: ctrl.signal, cache:'no-store' });
+          clearTimeout(id);
           if (!res.ok) continue;
           const j = await res.json();
           postMessage({ type:'decision_raw', payload: j });
@@ -1125,7 +1170,7 @@ function startBackgroundWorker(){
 
     async function tickGPS(){
       try{
-        const res = await timeoutFetch('/gps_status');
+        const res = await fetch('/gps_status', { cache:'no-store' });
         if (res.ok){
           const j = await res.json();
           postMessage({ type:'gps', payload: j });
@@ -1135,7 +1180,7 @@ function startBackgroundWorker(){
 
     async function tickRoad(){
       try{
-        const res = await timeoutFetch('/current_road_status');
+        const res = await fetch('/current_road_status', { cache:'no-store' });
         if (res.ok){
           const j = await res.json();
           postMessage({ type:'road_raw', payload: j });
@@ -1175,6 +1220,9 @@ function startBackgroundWorker(){
     } else if (type === 'decision_raw'){
       lastDecision = normalizeDecisionFromServer(payload);
       renderDecisionBoxContent(lastDecision);
+      try{
+        localStorage.setItem('lastDecision', JSON.stringify({ ts: Date.now(), dec: lastDecision }));
+      }catch(_){}
       tryAutoApplyIfPossible('bg-decision');
     }
   };
@@ -1186,23 +1234,33 @@ function stopBackgroundWorker(){
   if (bgWorkerUrl) { URL.revokeObjectURL(bgWorkerUrl); bgWorkerUrl = null; }
   bgWorker = null;
 }
+
+// ===== [개선] 가시성 전환에 따른 폴링 주기 조절 =====
+function startDecisionAutoUpdate(intervalMs = DECISION_POLL_MS_VISIBLE){
+  if (decisionInterval) clearInterval(decisionInterval);
+  const tick = ()=>{ if (isTmapSelected()) fetchDecision().catch(()=>{}); };
+  tick();
+  decisionInterval = setInterval(tick, intervalMs);
+}
 function switchPollingForVisibility(){
   const visible = document.visibilityState === 'visible';
   if (visible){
     stopBackgroundWorker();
     startGPSAutoUpdate(GPS_POLL_MS);
-    startRoadAutoUpdate(ROAD_POLL_MS);
-    fetchDecision().catch(()=>{});
+    startRoadAutoUpdate(ROAD_POLL_MS_VISIBLE);          // 포그라운드 빨리
+    startDecisionAutoUpdate(DECISION_POLL_MS_VISIBLE);  // 포그라운드 빨리
   } else {
     if (gpsInterval){ clearInterval(gpsInterval); gpsInterval = null; }
     if (roadInterval){ clearInterval(roadInterval); roadInterval = null; }
-    startBackgroundWorker();
+    if (decisionInterval){ clearInterval(decisionInterval); decisionInterval = null; }
+    startBackgroundWorker(); // 백그라운드 느리게
   }
 }
 document.addEventListener('visibilitychange', switchPollingForVisibility);
 window.addEventListener('beforeunload', ()=>{
   if (gpsInterval)  clearInterval(gpsInterval);
   if (roadInterval) clearInterval(roadInterval);
+  if (decisionInterval) clearInterval(decisionInterval);
   stopBackgroundWorker();
 });
 
@@ -1275,6 +1333,9 @@ async function onLoad(){
       setSelectValue("minTR_select", state.minTR);
       setSelectValue("globalDF_select", state.globalDfMod);
       updateProfileDetails("tmap", state, latestGpsData);
+
+      // [개선] 진입 즉시 캐시 표시
+      restoreCachedDecision();
     }
 
     selectionFreezeUntil = Date.now() + 2000;
@@ -1290,11 +1351,9 @@ async function onLoad(){
   const btn = document.getElementById("btn_apply_decision");
   if (btn) btn.onclick = applyDecisionStrict;
 
-  // 기본 포그라운드 폴링 시작
+  // 기본 폴링 시작 (가시성 상태에 맞춰 자동 조절)
   startGPSAutoUpdate();
   startRoadAutoUpdate();
-
-  // 현재 가시성 상태에 따라 워커/메인 전환
   switchPollingForVisibility();
 
   if (isTmapSelected()) { fetchDecision().finally(()=>tryAutoApplyIfPossible('onload')); }
