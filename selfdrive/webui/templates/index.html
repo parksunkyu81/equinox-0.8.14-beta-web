@@ -107,20 +107,22 @@ p { color: #ccc; }
 
 <div class="section-box">
   <h2 style="font-size:16px; color:#4caf50; margin-bottom:8px;">차간거리 / 안전 그룹</h2>
-  <div class="inline-2">
-    <div class="box">
-      <div style="font-weight:bold; margin-bottom:6px;">Min TR (0.6 ~ 2.0)</div>
-      <select id="minTR_select"></select>
-      <div class="small" style="margin-top:6px;">
-        * 최소 차간시간(Time Ratio) 하한값입니다. 낮을수록 촘촘, 높을수록 여유.
-      </div>
+
+  <!-- Row 1: Min TR -->
+  <div class="box" style="margin-bottom:10px;">
+    <div style="font-weight:bold; margin-bottom:6px;">Min TR (0.6 ~ 2.0)</div>
+    <select id="minTR_select"></select>
+    <div class="small" style="margin-top:6px;">
+      * 최소 차간시간(Time Ratio) 하한값입니다. 낮을수록 촘촘, 높을수록 여유.
     </div>
-    <div class="box">
-      <div style="font-weight:bold; margin-bottom:6px;">TR SAFETY SCALE (1.0 ~ 2.5)</div>
-      <select id="globalDF_select"></select>
-      <div class="small" style="margin-top:6px;">
-        * 전체적인 안전 스케일(보수성) 계수입니다. 클수록 더 보수적으로 유지.
-      </div>
+  </div>
+
+  <!-- Row 2: TR SAFETY SCALE -->
+  <div class="box">
+    <div style="font-weight:bold; margin-bottom:6px;">TR SAFETY SCALE (1.0 ~ 2.5)</div>
+    <select id="globalDF_select"></select>
+    <div class="small" style="margin-top:6px;">
+      * 전체적인 안전 스케일(보수성) 계수입니다. 값이 클수록 더 보수적으로 유지합니다.
     </div>
   </div>
 </div>
