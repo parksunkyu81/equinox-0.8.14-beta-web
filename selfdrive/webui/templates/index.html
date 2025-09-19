@@ -227,6 +227,9 @@ let roadFetchAbortCtrl = null;
 let decisionAbortFns = [];
 let trafficSessionId = 0;
 
+// [UI-REFRESH] 결정 박스 부분 갱신을 위한 마지막 렌더 키
+let lastRenderKeys = { road: '', values: '', status: '' };
+
 // ===== 유틸 =====
 const DIST_ALIASES = {"LONG":"LONG","L":"LONG","FREE":"LONG","FREEFLOW":"LONG","FAR":"LONG","FURTHER":"LONG","FARTHER":"LONG","LONGER":"LONG","MEDIUM":"MEDIUM","MED":"MEDIUM","MID":"MEDIUM","AVERAGE":"MEDIUM","SHORT":"SHORT","S":"SHORT","NEAR":"SHORT","CLOSE":"SHORT","CLOSER":"SHORT","SHORTER":"SHORT","AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"};
 const ACCEL_ALIASES = {"ECO":"ECO","ECONOMY":"ECO","SOFT":"ECO","SOFTER":"ECO","GENTLE":"ECO","SMOOTH":"ECO","SLOW":"ECO","NORMAL":"NORMAL","STD":"NORMAL","STANDARD":"NORMAL","BALANCED":"NORMAL","DEFAULT":"NORMAL","SPORT":"SPORT","SPORTS":"SPORT","FAST":"SPORT","HARD":"SPORT","HARDER":"SPORT","AGGRESSIVE":"SPORT","STRONGER":"SPORT","TRAFFIC":"TRAFFIC","CONGESTION":"TRAFFIC","JAM":"TRAFFIC","AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"};
@@ -335,6 +338,17 @@ function cancelTrafficFetches(){
   decisionAbortFns = [];
 }
 
+function removeProfileRoadStatus(){
+  const span = document.getElementById('road_status');
+  if (!span) return;
+  // 생성 순서: <br> → <strong>도로 상태: </strong> → <span id="road_status">
+  const label = span.previousSibling && span.previousSibling.nodeName === 'STRONG' ? span.previousSibling : null;
+  const br = label && label.previousSibling && label.previousSibling.nodeName === 'BR' ? label.previousSibling : null;
+  try { span.remove(); } catch(_) {}
+  try { if (label) label.remove(); } catch(_) {}
+  try { if (br) br.remove(); } catch(_) {}
+}
+
 function refreshProfileButtonsByRoadType(gps){
    if (HYDRATING || Date.now() < selectionFreezeUntil) return;
    const category = getRoadCategoryFromGpsData(gps);
@@ -435,6 +449,74 @@ function applyProfile(name, categoryHint=null){
   selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
 }
 
+function ensureDecisionBoxSkeleton(){
+  const box = document.getElementById("decision_box");
+  if (!box) return null;
+  box.style.display = "block";
+  if (!box.dataset.built){
+    box.innerHTML = `
+      <div id="tmap_roadline" class="small" style="margin-bottom:6px;"></div>
+      <div id="tmap_values"></div>
+      <div id="tmap_status" class="small" style="margin-top:6px;color:#ffeb3b;"></div>
+    `;
+    box.dataset.built = "1";
+    lastRenderKeys = { road:'', values:'', status:'' }; // 초기화
+  }
+  return box;
+}
+
+function formatRoadSummary(b){
+  if (!b) return "데이터 없음";
+  const speed = b.speed!=null ? `${Math.round(b.speed)} km/h` : "-";
+  const congestion = b.congestion!=null ? `${b.congestion}` : "-";
+  const roadType = b.roadType ?? "-";
+  const distance = b.distance!=null ? `${Math.round(b.distance)} m` : "-";
+  const stamp = b.updateTime ? b.updateTime : new Date().toLocaleString();
+  const label = b.updateTime ? "업데이트" : "수신";
+  return `[속도] ${speed}, [혼잡도] ${congestion}, [도로유형] ${roadType}, [구간] ${distance}, [${label}] ${stamp}`;
+}
+
+function setDecisionRoadLine(basis){
+  const box = ensureDecisionBoxSkeleton(); if (!box) return;
+  const el = document.getElementById("tmap_roadline"); if (!el) return;
+  const text = formatRoadSummary(basis);
+  if (lastRenderKeys.road !== text){
+    el.textContent = text;
+    lastRenderKeys.road = text;
+  }
+}
+
+function setDecisionValues(dec){
+  const box = ensureDecisionBoxSkeleton(); if (!box) return;
+  const el = document.getElementById("tmap_values"); if (!el) return;
+
+  const acc  = canonicalAccel(dec?.accelProfile ?? "AUTO");
+  const dist = canonicalDistance(dec?.distanceProfile ?? "AUTO");
+  const minTR = String(dec?.minTR ?? "1.0");
+  const gdf   = String(dec?.globalDfMod ?? "1.0");
+
+  const key = `${acc}|${dist}|${minTR}|${gdf}`;
+  if (lastRenderKeys.values !== key){
+    el.innerHTML = `
+      <div><strong style="color:orange;">추천 accelProfile:</strong> ${acc}</div>
+      <div><strong style="color:orange;">추천 distanceProfile:</strong> ${dist}</div>
+      <div><strong style="color:orange;">추천 minTR:</strong> ${minTR}</div>
+      <div><strong style="color:orange;">추천 globalDfMod:</strong> ${gdf}</div>
+    `;
+    lastRenderKeys.values = key;
+  }
+}
+
+function setDecisionStatus(msg){
+  const box = ensureDecisionBoxSkeleton(); if (!box) return;
+  const el = document.getElementById("tmap_status"); if (!el) return;
+  const text = msg ? String(msg) : "";
+  if (lastRenderKeys.status !== text){
+    el.textContent = text;
+    lastRenderKeys.status = text;
+  }
+}
+
 function detectCustomAndSave(){
   const state = getCurrentState();
   let matchedKey = null;
@@ -469,6 +551,8 @@ function ensureRoadSpan() {
     detailsDiv.appendChild(label);
     detailsDiv.appendChild(roadSpan);
   }
+  // 과거에 만들어진 것이 있으면 제거만 수행
+  removeProfileRoadStatus();
   return roadSpan;
 }
 function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
@@ -501,7 +585,12 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">GPS:</strong> `;
   detailsDiv.appendChild(gpsSpan);
 
-  if (profileName === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
+  // 🚫 프로파일 박스에서 도로상태(road_status)는 더이상 표시하지 않음
+  removeProfileRoadStatus();
+
+  // 티맵일 때는 권고 박스의 상단 도로 상태만 갱신
+  if (profileName === "tmap") renderRoadStatus();
+
   updateApplyButtonEnabled();
   refreshFilterBadges();
 }
@@ -573,31 +662,8 @@ function normalizeRoadData(data){
 }
 function renderRoadStatus(){
   if (!isTmapSelected()) return;
-  const roadSpan = document.getElementById("road_status") || ensureRoadSpan();
-  if (!latestRoadNorm){
-    roadSpan.textContent = "데이터 없음";
-    return;
-  }
-  const speed = (latestRoadNorm.speed ?? "-");
-  const congestion = (latestRoadNorm.congestion ?? "-");
-  const roadType = (latestRoadNorm.roadType ?? "-");
-  const distance = (latestRoadNorm.distance ?? "-");
-  const stamp = latestRoadNorm.updateTime ? latestRoadNorm.updateTime : new Date().toLocaleString();
-  const label = latestRoadNorm.updateTime ? "업데이트" : "수신";
-  roadSpan.textContent =
-    `[속도] ${speed ?? '-'} km/h, [혼잡도] ${congestion}, [도로유형] ${roadType}, [구간거리] ${distance ?? '-'} m, [${label}] ${stamp}`;
-
-  if (lastDecision) {
-    renderDecisionBoxContent(lastDecision);
-  } else {
-    renderDecisionBoxContent({
-      accelProfile: "AUTO",
-      distanceProfile: "AUTO",
-      minTR: "1.0",
-      globalDfMod: "1.0",
-      basis: latestRoadNorm
-    }, "교통 근거만 수신됨 (권고 미수신)");
-  }
+  // latestRoadNorm 를 사용해 상단 도로 상태만 갱신
+  setDecisionRoadLine(latestRoadNorm || null);
 }
 
 // ===== 추천 박스 =====
@@ -623,58 +689,32 @@ function hasBasis(dec){
   const b = extractBasis(dec);
   return !!(b && (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null));
 }
+
 function renderDecisionBoxContent(dec, statusMsg){
-  const box = document.getElementById("decision_box");
+  const box = ensureDecisionBoxSkeleton();
   if (!box) return;
 
+  // 1) 상단 도로상태 (프로파일 박스가 아니라 여기서만 표시)
+  //    dec.basis 혹은 최신 수신 도로데이터 사용
+  const basis = extractBasis(dec) || latestRoadNorm || null;
+  setDecisionRoadLine(basis);
+
+  // 2) 권고값(추천 파라미터) — 변경시에만 갱신
   if (!dec){
-    box.style.display = "block";
-    box.textContent = "권고값을 가져오지 못했습니다.";
+    // 권고 없음: 기존 값 유지, 상태만 표기
+    setDecisionStatus(statusMsg || "권고값을 가져오지 못했습니다.");
     updateApplyButtonEnabled();
     return;
   }
+  setDecisionValues(dec);
 
-  const acc  = canonicalAccel(dec.accelProfile);
-  const dist = canonicalDistance(dec.distanceProfile);
-  const minTR = String(dec.minTR);
-  const gdf   = String(dec.globalDfMod);
-
-  const b  = extractBasis(dec);
-  const ok = hasBasis(dec);
-
-  if (!ok){
-    box.style.display = "block";
-    box.innerHTML = `<div class="small">근거: 정보 없음 — 권고를 표시하지 않습니다.</div>`;
-    if (statusMsg){
-      box.insertAdjacentHTML("beforeend",
-        `<div class="small" style="margin-top:6px; color:#ffeb3b;">${statusMsg}</div>`);
-    }
-    updateApplyButtonEnabled();
-    return;
-  }
-
-  const speedStr  = (b.speed!=null)    ? `${Math.round(b.speed)} km/h` : "-";
-  const distStr   = (b.distance!=null) ? `${Math.round(b.distance)} m` : "-";
-  const roadStr   = b.roadType ?? "-";
-  const congStr   = (b.congestion!=null) ? String(b.congestion) : "-";
-  const timeLabel = b.updateTime ? `, 업데이트=${b.updateTime}` : "";
-  const basisLine = `근거: congestion=${congStr}, speed=${speedStr}, 도로유형=${roadStr}, 구간거리=${distStr}${timeLabel}`;
-
-  let html = `
-    <div><strong style="color:orange;">추천 accelProfile:</strong> ${acc}</div>
-    <div><strong style="color:orange;">추천 distanceProfile:</strong> ${dist}</div>
-    <div><strong style="color:orange;">추천 minTR:</strong> ${minTR}</div>
-    <div><strong style="color:orange;">추천 globalDfMod:</strong> ${gdf}</div>
-    <div class="small" style="margin-top:6px;">${basisLine}</div>
-  `;
-  if (statusMsg){
-    html += `<div class="small" style="margin-top:6px; color:#ffeb3b;">${statusMsg}</div>`;
-  }
-  box.innerHTML = html;
-  box.style.display = "block";
+  // 3) 상태 메시지(있을 때만)
+  setDecisionStatus(statusMsg || "");
 
   updateApplyButtonEnabled();
 }
+
+
 function updateApplyButtonEnabled(){
   const btn = document.getElementById("btn_apply_decision");
   if (!btn) return;
@@ -806,12 +846,10 @@ function restoreCachedDecision(maxAgeMs = 60000){
     }
   }catch(_){}
 }
+
 async function fetchDecision(){
-  // 게이트: 티맵이 아니면 호출 금지
   if (!trafficEnabled || !isTmapSelected()) return;
 
-  const box = document.getElementById("decision_box");
-  if (box){ box.style.display = "block"; box.textContent = "불러오는 중..."; }
   if (fetchingDecision) return;
   fetchingDecision = true;
   try{
@@ -821,6 +859,7 @@ async function fetchDecision(){
       try{ localStorage.setItem('fastDecisionEp', res.fastUrl); }catch(_){}
     }
     if (lastDecision) cacheDecision(lastDecision);
+    // 부분 갱신 렌더
     renderDecisionBoxContent(lastDecision);
   }catch(e){
     renderDecisionBoxContent(lastDecision || null, "권고값 갱신 실패(네트워크/서버)");
@@ -829,6 +868,7 @@ async function fetchDecision(){
   }
   tryAutoApplyIfPossible('decision');
 }
+
 async function ensureDecision(){
   if (lastDecision) return true;
   await fetchDecision();
