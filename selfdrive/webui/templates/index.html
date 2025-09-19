@@ -266,8 +266,10 @@ function computeTuningForProfile(accelProfile, gps = latestGpsData){
   return ACCEL_TUNING_MAP[p] || null;
 }
 function applyAccelTuningForProfile(accelProfile, { persist = true } = {}){
-  const t = computeTuningForProfile(accelProfile);
+  let t = computeTuningForProfile(accelProfile);
   if (!t) return;
+  t = withBoostOverlay(t); // ★ 부스트 오버레이 적용
+
   setSelectValue("agility_select_adv", t.AgilityBump);
   setSelectValue("glide_select_adv",   t.GlideAggressiveness);
   setSelectValue("jerk_select_adv",    t.JerkLimit);
@@ -336,6 +338,31 @@ function cancelTrafficFetches(){
   roadFetchAbortCtrl = null;
   try { decisionAbortFns.forEach(abort => { try{ abort(); }catch(_){} }); } catch(_) {}
   decisionAbortFns = [];
+}
+
+// --- Boost 오버레이 유틸 ---
+function clamp(n, min, max){ return Math.min(max, Math.max(min, n)); }
+function getAccelBoostPercent(){
+  const el = document.getElementById("accelBoost_select");
+  return el ? parseInt(el.value||"0",10) : 0;
+}
+
+/**
+ * 부스트(5/10/15%)를 Agility/Glide/Jerk에 가산/감산 적용
+ * 5%당: Agility +0.01, Glide -0.10, Jerk +0.30 (안전 캡 적용)
+ */
+function withBoostOverlay(t){
+  const boost = getAccelBoostPercent();
+  if (!boost || !t) return t;
+  const steps = Math.round(boost / 5); // 0,1,2,3
+  const out = { ...t };
+  const a = clamp((parseFloat(out.AgilityBump)||0)         + 0.01 * steps, 0.00, 0.10);
+  const g = clamp((parseFloat(out.GlideAggressiveness)||0) - 0.10 * steps, 0.00, 1.00);
+  const j = clamp((parseFloat(out.JerkLimit)||0)           + 0.30 * steps, 1.00, 5.00);
+  out.AgilityBump = a.toFixed(2);
+  out.GlideAggressiveness = g.toFixed(2);
+  out.JerkLimit = j.toFixed(2);
+  return out;
 }
 
 function removeProfileRoadStatus(){
@@ -779,6 +806,10 @@ function bindAccelBoost(){
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({ accelBoost: val })
     }).catch(()=>{});
+
+    // ★ 부스트 수치 반영해 필터(Agility/Glide/Jerk) 즉시 재적용
+    applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: true });
+
     const selectedBtn = document.querySelector("#profile_buttons .selected");
     const currentKey = (selectedBtn && selectedBtn.textContent)
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
