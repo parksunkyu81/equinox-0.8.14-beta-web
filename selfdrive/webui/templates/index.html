@@ -633,8 +633,10 @@ function renderDecisionBoxContent(dec, statusMsg){
   const basisLine = `근거: congestion=${congStr}, speed=${speedStr}, 도로유형=${roadStr}, 구간거리=${distStr}${timeLabel}`;
 
   let html = `
-    <div><b>추천 accelProfile</b>: ${acc}, <b>추천 distanceProfile</b>: ${dist}</div>
-    <div><b>추천 minTR</b>: ${minTR}, <b>추천 globalDfMod</b>: ${gdf}</div>
+    <div><strong style="color:orange;">추천 accelProfile:</strong> ${acc}</div>
+    <div><strong style="color:orange;">추천 distanceProfile:</strong> ${dist}</div>
+    <div><strong style="color:orange;">추천 minTR:</strong> ${minTR}</div>
+    <div><strong style="color:orange;">추천 globalDfMod:</strong> ${gdf}</div>
     <div class="small" style="margin-top:6px;">${basisLine}</div>
   `;
   if (statusMsg){
