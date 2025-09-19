@@ -222,6 +222,11 @@ let decisionInterval = null;
 // === [NEW] Tmap 통신 온/오프 플래그
 let trafficEnabled = false;
 
+// [FIX] in-flight 취소 핸들 + 세션 토큰
+let roadFetchAbortCtrl = null;
+let decisionAbortFns = [];
+let trafficSessionId = 0;
+
 // ===== 유틸 =====
 const DIST_ALIASES = {"LONG":"LONG","L":"LONG","FREE":"LONG","FREEFLOW":"LONG","FAR":"LONG","FURTHER":"LONG","FARTHER":"LONG","LONGER":"LONG","MEDIUM":"MEDIUM","MED":"MEDIUM","MID":"MEDIUM","AVERAGE":"MEDIUM","SHORT":"SHORT","S":"SHORT","NEAR":"SHORT","CLOSE":"SHORT","CLOSER":"SHORT","SHORTER":"SHORT","AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"};
 const ACCEL_ALIASES = {"ECO":"ECO","ECONOMY":"ECO","SOFT":"ECO","SOFTER":"ECO","GENTLE":"ECO","SMOOTH":"ECO","SLOW":"ECO","NORMAL":"NORMAL","STD":"NORMAL","STANDARD":"NORMAL","BALANCED":"NORMAL","DEFAULT":"NORMAL","SPORT":"SPORT","SPORTS":"SPORT","FAST":"SPORT","HARD":"SPORT","HARDER":"SPORT","AGGRESSIVE":"SPORT","STRONGER":"SPORT","TRAFFIC":"TRAFFIC","CONGESTION":"TRAFFIC","JAM":"TRAFFIC","AUTO":"AUTO","A":"AUTO","AUTOMATIC":"AUTO"};
@@ -322,6 +327,14 @@ function createProfileButtons(selectedProfileKey, category=null){
     container.appendChild(btn);
   });
 }
+
+function cancelTrafficFetches(){
+  try { if (roadFetchAbortCtrl) { roadFetchAbortCtrl.abort(); } } catch(_) {}
+  roadFetchAbortCtrl = null;
+  try { decisionAbortFns.forEach(abort => { try{ abort(); }catch(_){} }); } catch(_) {}
+  decisionAbortFns = [];
+}
+
 function refreshProfileButtonsByRoadType(gps){
    if (HYDRATING || Date.now() < selectionFreezeUntil) return;
    const category = getRoadCategoryFromGpsData(gps);
@@ -381,24 +394,39 @@ function createSelect(selectId, options, selectedValue){
 
 // ===== 프로파일 적용/감지 =====
 function applyProfile(name, categoryHint=null){
-  const p = PROFILES[name]; if (!p) return;
+  const p = PROFILES[name];
+
+  // 프로파일 버튼/표시 갱신은 항상 수행
   createProfileButtons(name, categoryHint ?? lastRoadCategory);
+
+  // --- custom 처럼 프리셋이 없는 경우: 즉시 T맵 게이트 OFF 후 종료
+  if (!p) {
+    toggleTmapUI(false);            // ★ T맵 통신 완전 종료
+    decisionApplied = false;
+    setApplyButtonActive(false);
+    saveCurrentState(name);
+    selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
+    // 현재 화면 정보 업데이트만 수행
+    updateProfileDetails(name, getCurrentState(), latestGpsData);
+    return;
+  }
+
+  // 프리셋 적용
   createButtons("dist_buttons", DIST_OPTIONS,  p.distanceProfile);
   createButtons("accel_buttons", ACCEL_OPTIONS, p.accelProfile);
   createSelect("minTR_select",   MIN_TR_OPTIONS,    p.minTR);
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, p.globalDfMod);
-
   applyAccelTuningForProfile(p.accelProfile);
 
   updateProfileDetails(name, getCurrentState());
   if (name === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
 
-  // === 게이트: 티맵일 때만 트래픽 폴링/워커 켜기
+  // === 게이트 전환 (이 순간에 in-flight 통신도 모두 정리됨)
   toggleTmapUI(name === "tmap");
 
-  if (name === "tmap") { fetchDecision().finally(()=>tryAutoApplyIfPossible('select')); }
-
-  if (name !== "tmap") {
+  if (name === "tmap") {
+    fetchDecision().finally(()=>tryAutoApplyIfPossible('select'));
+  } else {
     decisionApplied = false;
     setApplyButtonActive(false);
   }
@@ -406,6 +434,7 @@ function applyProfile(name, categoryHint=null){
   saveCurrentState(name);
   selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
 }
+
 function detectCustomAndSave(){
   const state = getCurrentState();
   let matchedKey = null;
@@ -719,25 +748,30 @@ function normalizeDecisionFromServer(j){
   };
 }
 async function fetchTrafficDecisionFast(){
-  // 최근 성공 엔드포인트 프리패스
+  // 최근 성공 EP 빠른 프리패스 (게이트 확인)
   try{
+    if (!trafficEnabled || !isTmapSelected()) throw new Error('gate off');
     const fast = localStorage.getItem('fastDecisionEp');
     if (fast){
-      const { promise } = abortableFetch(fast, 800);
+      const { promise, abort } = abortableFetch(fast, 800);
+      decisionAbortFns.push(abort);                   // ★ abort 등록
       const r = await promise;
       if (r && r.ok){
         const j = await r.json();
         const d = normalizeDecisionFromServer(j);
-        if (d){ return { d, fastUrl: fast }; }
+        if (d){ decisionAbortFns = []; return { d, fastUrl: fast }; }
       }
     }
   }catch(_){}
 
-  // 병렬 레이스
+  // 병렬 레이스 (게이트 확인)
+  if (!trafficEnabled || !isTmapSelected()) throw new Error('gate off');
   const tasks = TRAFFIC_ENDPOINTS.map(ep=>{
     const { promise, abort } = abortableFetch(ep.url, ep.local ? LOCAL_TIMEOUT_MS : REMOTE_TIMEOUT_MS);
+    decisionAbortFns.push(abort);                     // ★ abort 등록
     return { ep, promise, abort };
   });
+
   let winner = null;
   try{
     const first = await Promise.any(tasks.map(t =>
@@ -752,7 +786,9 @@ async function fetchTrafficDecisionFast(){
     ));
     return first;
   } finally {
+    // 패자/잔여 전부 abort
     tasks.forEach(t=>{ if (!winner || t.ep.url !== winner) t.abort(); });
+    decisionAbortFns = [];                            // ★ 정리
   }
 }
 
@@ -834,9 +870,6 @@ function toggleTmapUI(show){
   const box = document.getElementById("decision_box");
   if (!show && box) box.style.display = 'none';
 
-  // T맵 진입 시 캐시 즉시 표시
-  if (show && !lastDecision) restoreCachedDecision();
-
   const btn = document.getElementById('btn_apply_decision');
   if (btn){
     if (!show){
@@ -852,10 +885,18 @@ function toggleTmapUI(show){
     decisionApplied = false;
   }
 
-  // === 티맵 전용 통신 온오프
-  if (show) enableTrafficPolling();
-  else      disableTrafficPolling();
+  if (show) {
+    // ON
+    if (!lastDecision) restoreCachedDecision();
+    enableTrafficPolling();
+  } else {
+    // OFF: 즉시 모든 통신/워커/interval 중단 + 진행중 fetch 취소 + 세션 무효화
+    cancelTrafficFetches();         // ★ 진행 중 호출 전부 abort
+    trafficSessionId++;             // ★ 과거 응답 무시용 토큰
+    disableTrafficPolling();
+  }
 }
+
 
 // ===== 자동 적용 =====
 async function autoApplyTmap(){
@@ -1083,35 +1124,39 @@ function startGPSAutoUpdate(intervalMs=GPS_POLL_MS){
     updateProfileDetails(profileKey, state, gpsToPass, gpsErrorMsg);
   }, intervalMs);
 }
+
 function startRoadAutoUpdate(intervalMs=ROAD_POLL_MS){
   if (roadInterval) clearInterval(roadInterval);
+
   const tick = async () => {
-    // === 게이트: 티맵 활성/선택일 때만 요청
     if (!trafficEnabled || !isTmapSelected()) return;
 
+    // ★ 이전 호출이 남아있으면 즉시 중단
+    try { if (roadFetchAbortCtrl) roadFetchAbortCtrl.abort(); } catch(_) {}
+    roadFetchAbortCtrl = new AbortController();
+
     try{
-      const ctrl = new AbortController();
-      const t = setTimeout(()=>ctrl.abort(), REQ_TIMEOUT_MS);
-      const res = await fetch("/current_road_status", { signal: ctrl.signal, cache: "no-store" });
+      const t = setTimeout(()=>roadFetchAbortCtrl.abort(), REQ_TIMEOUT_MS);
+      const res = await fetch("/current_road_status", { signal: roadFetchAbortCtrl.signal, cache: "no-store" });
       clearTimeout(t);
       if (!res.ok) throw new Error("Road fetch failed: "+res.status);
       const data = await res.json();
       latestRoadNorm = normalizeRoadData(data);
     }catch(e){
       latestRoadNorm = null;
+    } finally {
+      roadFetchAbortCtrl = null; // ★ 호출 종료
     }
 
-    const selectedBtn = document.querySelector("#profile_buttons .selected");
-    const currentKey = (selectedBtn && selectedBtn.textContent)
-      ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
-      : "custom";
-    if (currentKey === "tmap") renderRoadStatus();
-
-    if (lastDecision || latestRoadNorm)
-      renderDecisionBoxContent(lastDecision || {basis: latestRoadNorm, accelProfile:"AUTO", distanceProfile:"AUTO", minTR:"1.0", globalDfMod:"1.0"});
-
+    if (isTmapSelected()) renderRoadStatus();
+    if (lastDecision || latestRoadNorm){
+      renderDecisionBoxContent(lastDecision || {
+        basis: latestRoadNorm, accelProfile:"AUTO", distanceProfile:"AUTO", minTR:"1.0", globalDfMod:"1.0"
+      });
+    }
     tryAutoApplyIfPossible('road');
   };
+
   tick();
   roadInterval = setInterval(tick, intervalMs);
 }
@@ -1239,6 +1284,7 @@ function startBackgroundWorker(){
   bgWorker = new Worker(bgWorkerUrl);
 
   bgWorker.onmessage = (e)=>{
+    if (!trafficEnabled || !isTmapSelected()) return; // ★ 게이트 OFF면 무시
     const { type, payload } = e.data || {};
     if (type === 'gps'){
       const lat = typeof payload.lat==="number" ? payload.lat : (parseFloat(payload.lat) || null);
@@ -1298,6 +1344,8 @@ function switchPollingForVisibility(){
     // 티맵 활성 시에만 워커
     if (trafficEnabled) startBackgroundWorker();
     else               stopBackgroundWorker();
+
+    cancelTrafficFetches();  // ★ 숨김 전환 시에도 즉시 취소
   }
 }
 document.addEventListener('visibilitychange', switchPollingForVisibility);
