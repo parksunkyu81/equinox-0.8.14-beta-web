@@ -334,9 +334,9 @@ function createProfileButtons(selectedProfileKey, category=null){
 }
 
 function cancelTrafficFetches(){
-  try { if (roadFetchAbortCtrl) { roadFetchAbortCtrl.abort(); } } catch(_) {}
+  try { roadFetchAbortCtrl?.abort(); } catch(_) {}
   roadFetchAbortCtrl = null;
-  try { decisionAbortFns.forEach(abort => { try{ abort(); }catch(_){} }); } catch(_) {}
+  try { decisionAbortFns.forEach(fn => { try{ fn && fn(); }catch(_){ } }); } catch(_){}
   decisionAbortFns = [];
 }
 
@@ -1236,21 +1236,30 @@ function startRoadAutoUpdate(intervalMs=ROAD_POLL_MS){
   const tick = async () => {
     if (!trafficEnabled || !isTmapSelected()) return;
 
-    // ★ 이전 호출이 남아있으면 즉시 중단
-    try { if (roadFetchAbortCtrl) roadFetchAbortCtrl.abort(); } catch(_) {}
-    roadFetchAbortCtrl = new AbortController();
+    // 이전 호출 즉시 중단 (안전 가드)
+    try { roadFetchAbortCtrl?.abort(); } catch(_) {}
+    let timer;
+    const ctrl = new AbortController();   // ← 로컬 캡처
+    roadFetchAbortCtrl = ctrl;            // 글로벌은 현재 ctrl을 가리키게
 
     try{
-      const t = setTimeout(()=>roadFetchAbortCtrl.abort(), REQ_TIMEOUT_MS);
-      const res = await fetch("/current_road_status", { signal: roadFetchAbortCtrl.signal, cache: "no-store" });
-      clearTimeout(t);
+      // 타임아웃은 로컬 ctrl을 사용
+      timer = setTimeout(() => { try{ ctrl.abort(); }catch(_){ } }, REQ_TIMEOUT_MS);
+
+      const res = await fetch("/current_road_status", {
+        signal: ctrl.signal,
+        cache: "no-store"
+      });
+
       if (!res.ok) throw new Error("Road fetch failed: "+res.status);
       const data = await res.json();
       latestRoadNorm = normalizeRoadData(data);
-    }catch(e){
+    } catch(e){
       latestRoadNorm = null;
     } finally {
-      roadFetchAbortCtrl = null; // ★ 호출 종료
+      if (timer) clearTimeout(timer);
+      // 아직도 동일 ctrl을 가리키고 있을 때만 null로 정리
+      if (roadFetchAbortCtrl === ctrl) roadFetchAbortCtrl = null;
     }
 
     if (isTmapSelected()) renderRoadStatus();
