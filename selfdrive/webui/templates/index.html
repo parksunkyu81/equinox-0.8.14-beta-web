@@ -466,23 +466,35 @@ function ensureDecisionBoxSkeleton(){
 }
 
 function formatRoadSummary(b){
-  if (!b) return "데이터 없음";
-  const speed = b.speed!=null ? `${Math.round(b.speed)} km/h` : "-";
-  const congestion = b.congestion!=null ? `${b.congestion}` : "-";
-  const roadType = b.roadType ?? "-";
-  const distance = b.distance!=null ? `${Math.round(b.distance)} m` : "-";
-  const stamp = b.updateTime ? b.updateTime : new Date().toLocaleString();
-  const label = b.updateTime ? "업데이트" : "수신";
-  return `[속도] ${speed}, [혼잡도] ${congestion}, [도로유형] ${roadType}, [구간] ${distance}, [${label}] ${stamp}`;
+  const text = (() => {
+    if (!b) return "데이터 없음";
+    const speed      = b.speed!=null ? `${Math.round(b.speed)} km/h` : "-";
+    const congestion = b.congestion!=null ? `${b.congestion}` : "-";
+    const roadType   = b.roadType ?? "-";
+    const distance   = b.distance!=null ? `${Math.round(b.distance)} m` : "-";
+    const stamp      = b.updateTime ? b.updateTime : new Date().toLocaleString();
+    const label      = b.updateTime ? "업데이트" : "수신";
+    return `[속도] ${speed}, [혼잡도] ${congestion}, [도로유형] ${roadType}, [구간] ${distance}, [${label}] ${stamp}`;
+  })();
+
+  // 값 표시(120%, 흰색) + 하단 구분선 추가
+  return `
+    <div style="font-size:120%; color:#fff;">
+      ${text}
+      <div style="margin-top:6px; border-bottom:1px solid rgba(255,255,255,0.25);"></div>
+    </div>
+  `;
 }
 
 function setDecisionRoadLine(basis){
   const box = ensureDecisionBoxSkeleton(); if (!box) return;
-  const el = document.getElementById("tmap_roadline"); if (!el) return;
-  const text = formatRoadSummary(basis);
-  if (lastRenderKeys.road !== text){
-    el.textContent = text;
-    lastRenderKeys.road = text;
+  const el  = document.getElementById("tmap_roadline"); if (!el) return;
+
+  // HTML 반환 버전 사용
+  const html = formatRoadSummary(basis);
+  if (lastRenderKeys.road !== html){
+    el.innerHTML = html;     // ← textContent → innerHTML
+    lastRenderKeys.road = html;
   }
 }
 
