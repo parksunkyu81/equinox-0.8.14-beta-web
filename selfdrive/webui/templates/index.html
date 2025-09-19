@@ -491,7 +491,7 @@ function setDecisionRoadLine(basis){
   const el  = document.getElementById("tmap_roadline"); if (!el) return;
 
   // HTML 반환 버전 사용
-  const html = formatRoadSummary(basis);
+  const html = formatRoadSummary(basis); // plain text라면
   if (lastRenderKeys.road !== html){
     el.innerHTML = html;     // ← textContent → innerHTML
     lastRenderKeys.road = html;
