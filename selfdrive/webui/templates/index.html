@@ -787,19 +787,29 @@ function updateApplyButtonEnabled(){
 
 // ===== AccelBoost =====
 async function loadAccelBoost(){
+  let val = 0;
   try{
-    const r = await fetch("/get_params");
+    const r = await fetch("/get_params", { cache:"no-store" });
     const d = await r.json();
-    document.getElementById("accelBoost_select").value = String(d.accelBoost ?? 0);
-  }catch(e){
-    document.getElementById("accelBoost_select").value = "0";
-  }
+    val = parseInt(d.accelBoost ?? 0, 10);
+  }catch(_){ /* no-op */ }
+
+  const sel = document.getElementById("accelBoost_select");
+  if (sel) sel.value = String(val);
+
+  // ★ 새로고침 직후에도 accelProfile + accelBoost 오버레이를 즉시 재적용
+  //    (레이스 대비를 위해 여기서 바로 반영해 줍니다)
+  const profile = getCurrentState().accelProfile;
+  applyAccelTuningForProfile(profile, { persist: true });
+
+  // 표시값도 즉시 갱신
   const selectedBtn = document.querySelector("#profile_buttons .selected");
-  const currentKey = (selectedBtn && selectedBtn.textContent)
+  const currentKey = selectedBtn
     ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
     : "custom";
   updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
 }
+
 function bindAccelBoost(){
   const sel = document.getElementById("accelBoost_select");
   sel.addEventListener("change", async ()=>{
@@ -1557,6 +1567,9 @@ async function onLoad(){
 
   await loadAccelBoost();
   bindAccelBoost();
+
+  // (선택) 안전망 1줄 추가 — 대부분 필요 없지만, 환경에 따라 한 번 더 보강
+  applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: true });
 
   const btn = document.getElementById("btn_apply_decision");
   if (btn) btn.onclick = applyDecisionStrict;
