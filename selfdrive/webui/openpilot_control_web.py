@@ -570,51 +570,13 @@ def update_json():
     save_params(data)
     return jsonify({"status":"ok"})
 
-"""@app.route("/gps_status")
+@app.route("/gps_status")
 def gps_status():
     if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
         response = last_gps_status.copy()
         response["isHighway"] = get_is_highway()
         return jsonify(response)
-    return jsonify({"error":"No GPS data"}),503 """
-
-@app.route("/gps_status")
-def gps_status():
-    def as_float(v):
-        try:
-            x = float(v)
-            return x if math.isfinite(x) else None
-        except (TypeError, ValueError):
-            return None
-
-    last_gps_status = {"lat": 37.554678, "lon": 126.970606, "speed": 0.0}
-
-    lat_v   = as_float(last_gps_status.get("lat"))
-    lon_v   = as_float(last_gps_status.get("lon"))
-    speed_v = as_float(last_gps_status.get("speed"))
-
-    # 실제 값이 있으면 그대로 사용 (speed 없으면 0으로 보정)
-    if lat_v is not None and lon_v is not None:
-        response = last_gps_status.copy()
-        if speed_v is None:
-            response["speed"] = 0.0
-        try:
-            response["isHighway"] = bool(get_is_highway())
-        except Exception:
-            response["isHighway"] = False
-        return jsonify(response)  # 200
-
-    # ❗GPS가 없으면: 서울역 기준으로 mock 응답 반환 (speed=0 포함)
-    # 37.554678, 126.970606
-    mock = {
-        "lat": 37.554678,
-        "lon": 126.970606,
-        "speed": 0.0,
-        "isHighway": False,
-        "mock": True
-    }
-
-    return jsonify(mock)  # 200
+    return jsonify({"error":"No GPS data"}),503
 
 @app.route("/")
 def index(): return render_template("index.html")
