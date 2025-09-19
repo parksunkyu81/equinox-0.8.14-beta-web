@@ -657,12 +657,14 @@ function refreshFilterBadges(){
   const agilityVal = document.getElementById("agility_select_adv")?.value ?? "-";
   const glideVal   = document.getElementById("glide_select_adv")?.value ?? "-";
   const jerkVal    = document.getElementById("jerk_select_adv")?.value ?? "-";
+
   const a = document.getElementById("profile_agility");
   const g = document.getElementById("profile_glide");
   const j = document.getElementById("profile_jerk");
+
   if (a) a.textContent = `Agility ${agilityVal}`;
-  if (g) a.textContent = `Glide ${glideVal}`;
-  if (j) a.textContent = `Jerk ${jerkVal} m/s³`;
+  if (g) g.textContent = `Glide ${glideVal}`;
+  if (j) j.textContent = `Jerk ${jerkVal} m/s³`;
 }
 
 // ===== 운전자 스타일 =====
