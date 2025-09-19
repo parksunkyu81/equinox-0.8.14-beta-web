@@ -258,6 +258,7 @@ function computeTuningForProfile(accelProfile, gps = latestGpsData){
   }
   return ACCEL_TUNING_MAP[p] || null;
 }
+
 function applyAccelTuningForProfile(accelProfile, { persist = true } = {}){
   const t = computeTuningForProfile(accelProfile);
   if (!t) return;
@@ -632,10 +633,8 @@ function renderDecisionBoxContent(dec, statusMsg){
   const basisLine = `근거: congestion=${congStr}, speed=${speedStr}, 도로유형=${roadStr}, 구간거리=${distStr}${timeLabel}`;
 
   let html = `
-    <div><b>추천 accelProfile</b>: ${acc}</div>
-    <div><b>추천 distanceProfile</b>: ${dist}</div>
-    <div><b>추천 minTR</b>: ${minTR}</div>
-    <div><b>추천 globalDfMod</b>: ${gdf}</div>
+    <div><b>추천 accelProfile</b>: ${acc}, <b>추천 distanceProfile</b>: ${dist}</div>
+    <div><b>추천 minTR</b>: ${minTR}, <b>추천 globalDfMod</b>: ${gdf}</div>
     <div class="small" style="margin-top:6px;">${basisLine}</div>
   `;
   if (statusMsg){
