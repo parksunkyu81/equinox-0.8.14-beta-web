@@ -79,6 +79,28 @@ input[type="range"]::-moz-range-thumb {
   background: var(--thumb-color, #fff); border: 0;
 }
 
+/* 기본 변수값 (초기 그라디언트용) */
+input[type="range"] {
+  --thumb-color: #fff;
+  --range-progress: #888;
+  --pct: 0%;
+}
+
+/* Firefox: disabled에서도 보이도록 track에 직접 그라디언트 */
+input[type="range"]::-moz-range-track {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--range-progress, #888) 0%,
+    var(--range-progress, #888) var(--pct, 0%),
+    #444 var(--pct, 0%),
+    #444 100%
+  );
+}
+/* Firefox: progress는 안 써도 되게 투명화(겹침 방지) */
+input[type="range"]::-moz-range-progress { background: transparent; }
+
 </style>
 </head>
 <body>
@@ -276,25 +298,35 @@ function toNum(v){ const n = Number(v); return Number.isFinite(n) ? n : null; }
 // 값에 따라 슬라이더 트랙/썸을 컬러링 (빨강→초록, 좌저/우고)
 function colorizeSlider(el) {
   if (!el) return;
+
   const min = parseFloat(el.min);
   const max = parseFloat(el.max);
-  const val = parseFloat(el.value);
-  if (!Number.isFinite(min) || !Number.isFinite(max) || !Number.isFinite(val)) return;
+  let val = parseFloat(el.value);
+
+  // 값이 없으면 안전한 중간값으로 보정 (색칠 강제)
+  if (!Number.isFinite(val)) {
+    val = (Number.isFinite(min) && Number.isFinite(max)) ? (min + max) / 2 : 0;
+    el.value = String(val.toFixed(2));
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return;
 
   const ratio = Math.max(0, Math.min(1, (val - min) / (max - min)));
-  const pct = (ratio * 100).toFixed(1);
+  const pctNum = ratio * 100;
+  const pct = pctNum.toFixed(1) + '%';
 
-  // 0 → 빨강(0deg), 1 → 초록(120deg)
+  // 0 → 빨강, 1 → 초록
   const hue = Math.round(120 * ratio);
   const color = `hsl(${hue}, 85%, 50%)`;
 
-  // WebKit: 요소 배경을 그라디언트로 채워 진행도 표현
-  el.style.background = `linear-gradient(90deg, ${color} 0%, ${color} ${pct}%, #444 ${pct}%, #444 100%)`;
-  // 썸/파폭 진행도 색상 변수
+  // WebKit: input 배경에 진행도 그라디언트
+  el.style.background = `linear-gradient(90deg, ${color} 0%, ${color} ${pct}, #444 ${pct}, #444 100%)`;
+
+  // 파폭/썸 색 변수
   el.style.setProperty('--thumb-color', color);
   el.style.setProperty('--range-progress', color);
+  el.style.setProperty('--pct', pct); // ★ 파폭 track용
 
-  // 값 텍스트 색도 살짝 맞춰줌
+  // 표시값 텍스트 색도 맞춤
   const spanId =
     el.id === 'brake_slider' ? 'brake_val' :
     el.id === 'accel_slider' ? 'accel_val' : null;
@@ -791,8 +823,15 @@ async function loadDriverStyle(){
     // ▼ 추가: 값 반영 직후 색상 업데이트
     refreshDriverSlidersColor();
     driverFailCount = 0;
-  }catch(e){
+  } catch(e){
     driverFailCount++;
+
+    // 값이 비어 있으면 기본값 넣고 색칠이라도 해 주기
+    const b = document.getElementById('brake_slider');
+    const a = document.getElementById('accel_slider');
+    if (b && !b.value) b.value = '1.00';
+    if (a && !a.value) a.value = '1.00';
+    refreshDriverSlidersColor();
   }
 }
 
@@ -1625,6 +1664,14 @@ async function onLoad(){
   createSelectSimple("agility_select_adv", ADV_AGILITY_OPTIONS, "0.02", adv_saveParams);
   createSelectSimple("glide_select_adv",   ADV_GLIDE_OPTIONS,   "0.50", adv_saveParams);
   createSelectSimple("jerk_select_adv",    ADV_JERK_OPTIONS,    "3.00", adv_saveParams);
+
+  // 값이 아직 없으면 기본값 채우고 바로 색칠 (서버 실패 대비)
+  const b0 = document.getElementById('brake_slider');
+  const a0 = document.getElementById('accel_slider');
+  if (b0 && !b0.value) b0.value = '1.00';
+  if (a0 && !a0.value) a0.value = '1.00';
+  refreshDriverSlidersColor();
+
   try{
     const r = await fetch("/get_params", { cache:"no-store" });
     const d = await r.json();
