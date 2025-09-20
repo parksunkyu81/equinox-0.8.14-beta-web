@@ -360,18 +360,16 @@ class TorqueEstimator:
 
   # -------- dynamic bands --------
   def _dynamic_bands(self):
-    # 데이터 충분 시 밴드 좁힘
-    if len(self.corner_points) > 1.5 * self.min_points_total:
-      factor_band = FACTOR_SANITY * 0.5
-      friction_band = FRICTION_SANITY * 0.5
-    else:
-      factor_band = FACTOR_SANITY
-      friction_band = FRiCTION_SANITY if 'FRiCTION_SANITY' in globals() else FRiCTION_SANITY  # guard
-      friction_band = FRICTION_SANITY
+    # 데이터가 충분하면 허용 밴드를 절반으로 좁힘
+    enough = (len(self.corner_points) > 1.5 * self.min_points_total)
+
+    factor_band = FACTOR_SANITY * (0.5 if enough else 1.0)
+    friction_band = FRICTION_SANITY * (0.5 if enough else 1.0)
+
     min_factor = (1.0 - factor_band) * self.offline_latAccelFactor
     max_factor = (1.0 + factor_band) * self.offline_latAccelFactor
-    min_fric   = (1.0 - friction_band) * self.offline_friction
-    max_fric   = (1.0 + friction_band) * self.offline_friction
+    min_fric = (1.0 - friction_band) * self.offline_friction
+    max_fric = (1.0 + friction_band) * self.offline_friction
     return min_factor, max_factor, min_fric, max_fric
 
   def _coerce_params(self, latFactor, latOffset, friction):
