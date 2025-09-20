@@ -466,27 +466,11 @@ let saveTimer = null;
 async function saveCurrentState(profileName){
   const state = getCurrentState();
   const accelBoost = getAccelBoostPercent();
-  const jsonBody = { currentProfile: profileName, ...state, accelBoost };
-
-  const paramsBody = {
-    AccelControl: state.accelProfile,
-    DynamicTRGap: state.distanceProfile,
-    minTR:        state.minTR,
-    globalDfMod:  state.globalDfMod,
-    // ⬇⬇⬇ 소문자 금지! 대문자만 보냄
-    AccelBoost:   accelBoost
-  };
-
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(async ()=>{
-    try { await fetch("/update_json",  { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(jsonBody)  }); } catch(_) {}
-    try { await postParamsMerge(paramsBody); } catch(_) {}
-    // 로컬 백업
-    try {
-      localStorage.setItem('currentProfile', profileName);
-      localStorage.setItem('accelBoost', String(accelBoost));
-    } catch(_) {}
-  }, 80);
+  try {
+    localStorage.setItem('currentProfile', profileName);
+    localStorage.setItem('accelBoost', String(accelBoost));
+  } catch(_) {}
+  // 실제 서버 반영은 schedulePersist()가 처리
 }
 
 
@@ -628,6 +612,7 @@ function createSelect(selectId, options, selectedValue){
 
 // ===== 프로파일 적용/감지 =====
 function applyProfile(name, categoryHint=null){
+  persistBegin(); // ← 중간 저장 정지
   const p = PROFILES[name];
 
   // 프로파일 버튼/표시 갱신은 항상 수행
@@ -638,7 +623,9 @@ function applyProfile(name, categoryHint=null){
     toggleTmapUI(false);            // ★ T맵 통신 완전 종료
     decisionApplied = false;
     setApplyButtonActive(false);
-    saveCurrentState(name);
+    saveCurrentState(name);            // 로컬 상태만
+    schedulePersist();                 // 마지막에 1회 저장
+    persistEnd();
     selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
     // 현재 화면 정보 업데이트만 수행
     updateProfileDetails(name, getCurrentState(), latestGpsData);
@@ -650,7 +637,7 @@ function applyProfile(name, categoryHint=null){
   createButtons("accel_buttons", ACCEL_OPTIONS, p.accelProfile);
   createSelect("minTR_select",   MIN_TR_OPTIONS,    p.minTR);
   createSelect("globalDF_select",GLOBAL_DF_OPTIONS, p.globalDfMod);
-  applyAccelTuningForProfile(p.accelProfile);
+  applyAccelTuningForProfile(p.accelProfile, { persist:false }); // ← 즉시 POST 금지
 
   updateProfileDetails(name, getCurrentState());
   if (name === "tmap") { ensureRoadSpan(); renderRoadStatus(); }
@@ -659,13 +646,15 @@ function applyProfile(name, categoryHint=null){
   toggleTmapUI(name === "tmap");
 
   if (name === "tmap") {
-    fetchDecision().finally(()=>tryAutoApplyIfPossible('select'));
+    fetchDecision().finally(()=>tryAutoApplyIfPossible('select')); // (이 루트는 자동 적용시에만 1회 추가 저장)
   } else {
     decisionApplied = false;
     setApplyButtonActive(false);
   }
 
-  saveCurrentState(name);
+  saveCurrentState(name);  // 로컬만
+  schedulePersist();       // ← 여기서 1회 저장 예약
+  persistEnd();
   selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
 }
 
@@ -918,6 +907,60 @@ function ensureRoadSpan() {
   return roadSpan;
 }
 
+// === Persist Coalescer ===
+let PERSIST_SUSPEND = 0;
+let persistTimer = null;
+let persistPending = null;
+const PERSIST_DELAY = 120; // ms
+
+function persistBegin(){ PERSIST_SUSPEND++; }
+function persistEnd(){ PERSIST_SUSPEND = Math.max(0, PERSIST_SUSPEND-1); if(!PERSIST_SUSPEND) flushPersist(); }
+
+function collectParamsFromUI(){
+  const s = getCurrentState();
+  return sanitizeParamsPayload({
+    AccelControl:  s.accelProfile,
+    DynamicTRGap:  s.distanceProfile,
+    minTR:         s.minTR,
+    globalDfMod:   s.globalDfMod,
+    AgilityBump:         document.getElementById("agility_select_adv")?.value,
+    GlideAggressiveness: document.getElementById("glide_select_adv")?.value,
+    JerkLimit:           document.getElementById("jerk_select_adv")?.value,
+    AccelBoost:          getAccelBoostPercent()
+  });
+}
+
+function schedulePersist(partial){
+  persistPending = { ...(persistPending||{}), ...sanitizeParamsPayload(partial||{}) };
+  if (PERSIST_SUSPEND) return;           // 일시정지 중이면 모아두기만
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(flushPersist, PERSIST_DELAY);
+}
+
+async function flushPersist(){
+  if (PERSIST_SUSPEND) return;
+  const body = persistPending || collectParamsFromUI();
+  if (!body) return;
+  persistPending = null;
+
+  // 1) /update_params (병합 POST)
+  try { await postParamsMerge(body); } catch(_){}
+
+  // 2) /update_json (표시/복구용 스냅샷)
+  try {
+    const snap = {
+      currentProfile: getSelectedProfileKey(),
+      distanceProfile: body.DynamicTRGap,
+      accelProfile: body.AccelControl,
+      minTR: String(body.minTR),
+      globalDfMod: String(body.globalDfMod),
+      accelBoost: body.AccelBoost
+    };
+    await fetch("/update_json", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify(snap) });
+  } catch(_){}
+}
+
+
 function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
   const detailsDiv = document.getElementById("profile_details");
 
@@ -1164,17 +1207,9 @@ function bindAccelBoost(){
       AccelBoost:    val
     };
 
-    const ok = await postParamsMerge(body);
-    if (!ok) console.warn("Failed to persist AccelBoost");
 
     // JSON 파일에도 즉시 저장(머지 저장이어야 함)
-    try {
-      await fetch("/update_json", {
-             method: "POST",
-             headers: { "Content-Type":"application/json" },
-             body: JSON.stringify({ accelBoost: val, currentProfile: profileKey })
-             });
-    } catch(_) {}
+    schedulePersist(body); // ← 코얼레서
 
     try {
       localStorage.setItem('accelBoost', String(val));
@@ -1671,20 +1706,13 @@ async function adv_saveParams(){
   const profileKey = getSelectedProfileKey();
   const boost = getAccelBoostPercent();
 
-  // ⬇⬇⬇ 소문자 accelBoost 제거
   const body = {
-    AgilityBump:         agility,
-    GlideAggressiveness: glide,
-    JerkLimit:           jerk,
-
-    AccelControl:  state.accelProfile,
-    DynamicTRGap:  state.distanceProfile,
-    minTR:         state.minTR,
-    globalDfMod:   state.globalDfMod,
-    AccelBoost:    boost
+    AgilityBump: agility, GlideAggressiveness: glide, JerkLimit: jerk,
+    AccelControl: state.accelProfile, DynamicTRGap: state.distanceProfile,
+    minTR: state.minTR, globalDfMod: state.globalDfMod, AccelBoost: boost
   };
+  schedulePersist(body); // ← 코얼레서에 맡김
 
-  try { await postParamsMerge(body); } catch(e) {}
   refreshFilterBadges();
   try { updateProfileDetails(profileKey, state, latestGpsData); } catch(e) {}
   refreshFilterBadges();
