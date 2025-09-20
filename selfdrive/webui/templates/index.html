@@ -100,7 +100,7 @@ input[type="range"]::-moz-range-track {
 }
 /* Firefox: progress는 안 써도 되게 투명화(겹침 방지) */
 input[type="range"]::-moz-range-progress { background: transparent; }
-
+#tmap_section > h2 { color:#ff9800; font-weight:800; }
 </style>
 </head>
 <body>
@@ -587,15 +587,29 @@ function ensureDecisionBoxSkeleton(){
   box.style.display = "block";
   if (!box.dataset.built){
     box.innerHTML = `
-      <div id="tmap_roadline" style="margin-bottom:6px;"></div>
+      <div id="tmap_roadline" style="margin-bottom:8px; line-height:1.6;">
+        <div id="tmap_line1">
+          <strong style="color:#ff9800;">속도</strong>: - km/h,
+          <strong style="color:#ff9800;">혼잡도</strong> : -
+        </div>
+        <div id="tmap_line2">
+          <strong style="color:#ff9800;">도로유형</strong> : -,
+          <strong style="color:#ff9800;">구간</strong> : -
+        </div>
+        <div id="tmap_line3">
+          <strong style="color:#ff9800;">업데이트</strong> : -
+        </div>
+        <div style="margin-top:6px; border-bottom:1px solid rgba(255,255,255,0.25);"></div>
+      </div>
       <div id="tmap_values"></div>
       <div id="tmap_status" class="small" style="margin-top:6px;color:#ffeb3b;"></div>
     `;
     box.dataset.built = "1";
-    lastRenderKeys = { road:'', values:'', status:'' }; // 초기화
+    lastRenderKeys = { road:'', values:'', status:'' };
   }
   return box;
 }
+
 
 function formatRoadSummary(b){
   const text = (() => {
@@ -629,13 +643,41 @@ function setDecisionRoadLine(basis){
   const cong  = congestionToKo(basis?.congestion);
   const rtype = roadTypeToKo(basis?.roadType);
   const dist  = (basis && basis.distance!=null) ? `${Math.round(basis.distance)} m` : `-`;
+  const stamp = formatUpdateTime(basis?.updateTime); // API값만 사용
 
-  // ✅ API에서 받은 updateTime만 사용, 없으면 "-"
-  const stamp = formatUpdateTime(basis?.updateTime);
+  l1.innerHTML = `<strong style="color:#ff9800;">속도</strong>: ${speed}, <strong style="color:#ff9800;">혼잡도</strong> : ${cong}`;
+  l2.innerHTML = `<strong style="color:#ff9800;">도로유형</strong> : ${rtype}, <strong style="color:#ff9800;">구간</strong> : ${dist}`;
+  l3.innerHTML = `<strong style="color:#ff9800;">업데이트</strong> : ${stamp}`;
+}
 
-  l1.textContent = `속도: ${speed}, 혼잡도 : ${cong}`;
-  l2.textContent = `도로유형 : ${rtype}, 구간 : ${dist}`;
-  l3.textContent = `업데이트 : ${stamp}`;
+
+function congestionToKo(v){
+  if (v == null) return "-";
+  const n = Number(v);
+  if (Number.isFinite(n)) {
+    if (n <= 1) return "원활";
+    if (n <= 2) return "서행";
+    if (n <= 3) return "지체";
+    return "정체";
+  }
+  const s = String(v).toLowerCase();
+  if (/(free|smooth|green|원활)/.test(s)) return "원활";
+  if (/(slow|yellow|서행)/.test(s))       return "서행";
+  if (/(delay|moderate|지체)/.test(s))    return "지체";
+  if (/(congest|jam|red|정체)/.test(s))   return "정체";
+  return v;
+}
+
+function roadTypeToKo(rt){
+  if (rt == null) return "-";
+  const s = String(rt).toLowerCase();
+  if (/exp|motor|highway/.test(s))             return "고속도로";
+  if (/(arterial|trunk|primary|main)/.test(s)) return "주요도로";
+  if (/(secondary|collector)/.test(s))         return "보조간선";
+  if (/(local|residential|service)/.test(s))   return "일반도로";
+  if (/ramp|link/.test(s))                     return "램프";
+  if (/(고속도로|주요도로|보조간선|일반도로|램프)/.test(s)) return rt;
+  return rt;
 }
 
 
