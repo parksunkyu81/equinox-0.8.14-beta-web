@@ -638,10 +638,11 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span><br>
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
     <strong style="color:orange;">Filters:</strong>
+    <p style="margin:4px 0 10px;">
       <span id="profile_agility" style="color:#fff;">Agility ${agilityVal}</span>,
       <span id="profile_glide" style="color:#fff;">Glide ${glideVal}</span>,
-      <span id="profile_jerk" style="color:#fff;">Jerk ${jerkVal} m/s³</span><br>
-    <strong style="color:orange;">GPS:</strong> `;
+      <span id="profile_jerk" style="color:#fff;">Jerk ${jerkVal} m/s³</span>
+    </p>
   detailsDiv.appendChild(gpsSpan);
 
   // 🚫 프로파일 박스에서 도로상태(road_status)는 더이상 표시하지 않음

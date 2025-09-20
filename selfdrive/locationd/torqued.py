@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Equinox 2020 Diesel — Real-time Torque Estimator (Corner-Response & Centering)
-- Faster corner detection & response, conservative straight blending during warm-up
-- Corner boost: temporary latAccelFactor up-bias within safe bands
-- Friction bump on turn to break static friction (small, bounded)
-- Straight-line recentering: gently pull latAccelOffset -> 0 to avoid left-hug
+Equinox 2020 Diesel — Real-time Torque Estimator (Corner-Response & Centering, Cleaned)
+- Corner 즉응성 강화: 낮은 yaw-rate에서도 빠르게 감지/상승, 복원은 느리게
+- Straight blending 억제(워밍업/코너 중), 안전 밴드 내 임시 corner boost
+- Turn시 마찰 소폭 bump(정지마찰 돌파), 직선 주행 리센터링(왼쪽/오른쪽 붙음 완화)
 - Deterministic RNG, ring-buffer NPQueue, stratified sampling
-- Robust validity checks (L/R coverage), asymmetric adaptation wired
-- Bands tighten with data, EMA persistence across sessions
+- L/R 커버리지·총량 기반 유효성 체크 + 데이터 충분 시 밴드 자동 축소
+- 세션 간 EMA 누적 저장
 """
 
 import os
@@ -26,89 +25,87 @@ from selfdrive.swaglog import cloudlog
 from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 
 # =========================
-# Equinox 2020 Diesel Anchors (baseline torque tuning)
+# Core tunables (no duplicates)
 # =========================
-LAT_ACCEL_FACTOR_ANCHOR = 3.05   # ↑ 코너 즉응성 전진
-FRICTION_ANCHOR         = 0.180  # 약간 상향(스틱-슬립 대응)
-
-# =========================
-# Tunables
-# =========================
-HISTORY = 5.0
+HISTORY = 5.0                 # seconds kept for interpolation guards
 POINTS_PER_BUCKET = 1500
 
-MIN_POINTS_TOTAL        = 2200
-MIN_POINTS_TOTAL_QLOG   = 700
-FIT_POINTS_TOTAL        = 2200
-FIT_POINTS_TOTAL_QLOG   = 700
+MIN_POINTS_TOTAL = 2200       # corner dataset size target
+MIN_POINTS_TOTAL_QLOG = 700
+FIT_POINTS_TOTAL = 2200
+FIT_POINTS_TOTAL_QLOG = 700
 
-# Velocity thresholds (m/s). 10 km/h ≈ 2.78 m/s
-MIN_VEL_MS          = 6.94   # 직선 학습 25 km/h~
-MIN_VEL_CURVE_MS    = 3.33   # ↓ 코너 학습 12 km/h~
-FREEZE_UPDATE_MS    = 4.50   # ↓ 16.2 km/h 미만 필터 동결
+# === Equinox 2020 Diesel anchors ===
+LAT_ACCEL_FACTOR_ANCHOR = 3.15
+FRICTION_ANCHOR         = 0.185
+
+# === velocity thresholds (m/s) ===
+MIN_VEL_CURVE_MS    = 3.60    # ≥ 12.96 km/h: start collecting corners earlier
+MIN_VEL_MS          = 6.94    # ≥ 25 km/h: straight learning
+FREEZE_UPDATE_MS    = 4.50    # < 16.2 km/h: freeze filter updates
 PARK_VEL_MS         = 0.30
 FREEZE_AFTER_STOP_S = 2.0
 
-# Sample decimation
-CORNER_KEEP_PROB   = 0.28    # ↑ 코너 채택률
-STRAIGHT_KEEP_PROB = 0.06
+# === sampling probs ===
+CORNER_KEEP_PROB    = 0.24
+STRAIGHT_KEEP_PROB  = 0.06
 
-FRICTION_FACTOR = 1.5
-FACTOR_SANITY   = 0.30
-FRICTION_SANITY = 0.50
-OFFSET_SANITY_ABS = 0.5
+# === safety bands / conversion ===
+FRICTION_FACTOR   = 1.5
+FACTOR_SANITY     = 0.25      # ±25%
+FRICTION_SANITY   = 0.45      # ±45%
+OFFSET_SANITY_ABS = 0.45
+LAT_ACC_THRESHOLD = 3.5       # max |latacc| used for collection
 
-STEER_MIN_THRESHOLD = 0.02
-MIN_FILTER_DECAY = 12
-MAX_FILTER_DECAY = 250
-LAT_ACC_THRESHOLD = 3.5
-
-# steer bucket ranges — L/R 대칭
+# === buckets (L/R symmetric) ===
 STEER_BUCKET_BOUNDS = [
   (-0.6, -0.35), (-0.35, -0.2), (-0.2, -0.1), (-0.1, 0.0),
   (0.0, 0.1), (0.1, 0.2), (0.2, 0.35), (0.35, 0.6)
 ]
 MIN_BUCKET_POINTS = np.array([120, 320, 520, 520, 520, 520, 320, 120])
 
-# 직선 전용 버킷
+# straight-only bucket
 STRAIGHT_BUCKET_BOUNDS = [(0.0, 0.1)]
 MIN_BUCKET_POINTS_STRAIGHT = np.array([220])
 
-# 직선 판별
-STRAIGHT_YAW_RATE_MAX = 0.045
-STRAIGHT_LATACC_MAX   = 0.30
+# straight gating
+STRAIGHT_YAW_RATE_MAX = 0.040
+STRAIGHT_LATACC_MAX   = 0.27
 
-# Warm-up & EMA
+# warm-up & EMA
 WARMUP_SECS = 30.0
 EMA_ALPHA   = 0.10
 
-# Asymmetric adaptation
-CURVE_YAWRATE_MIN       = 0.03   # ↓ 코너 감지 더 민감
-CURVE_UP_FAST_MULT      = 0.35   # ↓ 상승 더 빠르게
-CURVE_DOWN_SLOW_MULT    = 1.7    # ↑ 복원 더 느리게
-STRAIGHT_WARMUP_MAX_W   = 0.35   # 워밍업 직선 상한 더 보수
+# asymmetric adaptation (fast up in curves, slow down on straight)
+MIN_FILTER_DECAY      = 10
+MAX_FILTER_DECAY      = 250
+CURVE_YAWRATE_MIN     = 0.028
+CURVE_UP_FAST_MULT    = 0.32
+CURVE_DOWN_SLOW_MULT  = 1.80
+STRAIGHT_WARMUP_MAX_W = 0.32
+STEER_MIN_THRESHOLD   = 0.0045
 
-# Corner boost (within bands)
-CURVE_BOOST_MAX         = 0.14   # 최대 +14% latAccelFactor 임시 상향
-CURVE_BOOST_YAW_REF     = 0.12   # ~6.9°/s 기준 스케일
+# corner boost (within dynamic bands)
+CURVE_BOOST_MAX       = 0.15   # up to +15% temporary factor bump
+CURVE_BOOST_YAW_REF   = 0.11   # scaling ref (~6.3°/s)
 
-# Friction bump on turn
-FRICTION_CURVE_BUMP_MAX = 0.025  # 마찰 임시가산 상한
+# friction bump on turn (within bands)
+FRICTION_CURVE_BUMP_MAX = 0.028
 
-# Straight recentering (reduce left/right hug)
-RECENTER_YAW_MAX        = 0.02   # 직선 판단 yaw_rate
-RECENTER_LATACC_MAX     = 0.10
-RECENTER_SPEED_MIN_MS   = 8.33   # ≥30 km/h에서만
-RECENTER_GAIN           = 0.18   # 오프셋을 (1-GAIN)로 수축
+# straight recentering (reduce left/right hug)
+RECENTER_SPEED_MIN_MS = 8.33   # ≥ 30 km/h
+RECENTER_YAW_MAX      = 0.020
+RECENTER_LATACC_MAX   = 0.10   # informational (gate if needed)
+RECENTER_GAIN         = 0.20   # offset *= (1 - 0.20) per update
 
 MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # secs
 
-VERSION = 8  # bump: corner boost + recentering
+VERSION = 8  # corner boost + recentering
 
 # =========================
-# Utilities
+# Utils
 # =========================
 def slope2rot(slope: float):
   sin = np.sqrt(slope**2 / (slope**2 + 1.0))
@@ -124,7 +121,7 @@ def _finite(val): return val is not None and np.isfinite(val)
 def _sanitize_num(val, fallback): return float(val) if _finite(val) else float(fallback)
 
 # =========================
-# Ring Buffer
+# Ring buffer queue
 # =========================
 class NPQueue:
   def __init__(self, maxlen: int, rowsize: int):
@@ -133,20 +130,17 @@ class NPQueue:
     self.arr = np.zeros((maxlen, rowsize), dtype=float)
     self.size = 0
     self.idx = 0
-
   def __len__(self): return self.size
-
   def append(self, pt):
     self.arr[self.idx] = pt
     self.idx = (self.idx + 1) % self.maxlen
     self.size = min(self.size + 1, self.maxlen)
-
   @property
   def view(self):
     return self.arr[:self.size] if self.size < self.maxlen else self.arr
 
 # =========================
-# Stratified Buckets
+# Stratified buckets
 # =========================
 class PointBuckets:
   def __init__(self, x_bounds, min_points, min_points_total):
@@ -164,7 +158,7 @@ class PointBuckets:
   def is_valid(self):
     total_ok = self.__len__() >= self.min_points_total
     bucket_ok = all(cur >= tgt for cur, tgt in zip(self.bucket_lengths(), self.min_pts))
-    # L/R coverage: each side ≥ 20% of total requirement
+    # L/R coverage guard
     left = right = 0
     for (low, high), q in zip(self.bounds, self.buckets):
       c = len(q)
@@ -210,10 +204,9 @@ class TorqueEstimator:
     self.hist_len = int(HISTORY / DT_MDL)
     self.lag = CP.steerActuatorDelay + 0.2
 
-    # deterministic RNG
     self.rng = np.random.default_rng(12345)
 
-    # decimation
+    # decimation / quotas
     if decimated:
       self.min_bucket_points = np.maximum((MIN_BUCKET_POINTS // 10), 1).astype(int)
       self.min_points_total = MIN_POINTS_TOTAL_QLOG
@@ -227,17 +220,17 @@ class TorqueEstimator:
       self.min_bucket_points_straight = MIN_BUCKET_POINTS_STRAIGHT
       self.min_points_total_straight = max(int(MIN_POINTS_TOTAL * 0.3), 220)
 
-    # Anchors
+    # anchors
     self.offline_latAccelFactor = LAT_ACCEL_FACTOR_ANCHOR
-    self.offline_friction       = FRICTION_ANCHOR
+    self.offline_friction = FRICTION_ANCHOR
     self.resets = 0
 
-    # clamp bounds
+    # clamps
     self.max_offset_abs = OFFSET_SANITY_ABS
     self.max_latAccelFactor = self.offline_latAccelFactor * (1.0 + FACTOR_SANITY)
     self.min_latAccelFactor = self.offline_latAccelFactor * (1.0 - FACTOR_SANITY)
 
-    # override from CP if sane
+    # CP override if sane
     if CP.lateralTuning.which() == 'torque':
       try:
         fric_cp = float(CP.lateralTuning.torque.friction)
@@ -260,13 +253,13 @@ class TorqueEstimator:
 
     self.reset()
 
-    # initial filters
+    # initial filters (fast start)
     initial_params = {
       'latAccelFactor': self.offline_latAccelFactor,
       'latAccelOffset': 0.0,
       'frictionCoefficient': self.offline_friction,
     }
-    self.decay = 10  # 아주 초기 즉응성
+    self.decay = 10
     self.filtered_params = {
       'latAccelFactor': FirstOrderFilter(initial_params['latAccelFactor'], self.decay, DT_MDL),
       'latAccelOffset': FirstOrderFilter(initial_params['latAccelOffset'], self.decay, DT_MDL),
@@ -275,7 +268,7 @@ class TorqueEstimator:
 
   def straight_weight(self, vego: float, yaw_rate: float, t: float) -> float:
     yaw = abs(yaw_rate) if yaw_rate is not None else 0.0
-    if yaw > CURVE_YAWRATE_MIN:   # 코너 감지 시 0
+    if yaw > CURVE_YAWRATE_MIN:
       return 0.0
     if vego is None:
       return 0.0
@@ -296,18 +289,10 @@ class TorqueEstimator:
     self.invalid_values_tracker = 0.0
     self.decay = MIN_FILTER_DECAY
     self.raw_points = defaultdict(lambda: deque(maxlen=self.hist_len))
-    self.corner_points = PointBuckets(
-      x_bounds=STEER_BUCKET_BOUNDS,
-      min_points=self.min_bucket_points,
-      min_points_total=self.min_points_total,
-    )
-    self.straight_points = PointBuckets(
-      x_bounds=STRAIGHT_BUCKET_BOUNDS,
-      min_points=self.min_bucket_points_straight,
-      min_points_total=self.min_points_total_straight,
-    )
+    self.corner_points = PointBuckets(STEER_BUCKET_BOUNDS, self.min_bucket_points, self.min_points_total)
+    self.straight_points = PointBuckets(STRAIGHT_BUCKET_BOUNDS, self.min_bucket_points_straight, self.min_points_total_straight)
 
-  # -------- estimation (SVD with guards) --------
+  # ---------- estimation ----------
   def _estimate_params_from_points(self, points):
     if points is None or len(points) < 8:
       return np.nan, np.nan, np.nan
@@ -334,7 +319,7 @@ class TorqueEstimator:
     slope, offset, _ = self._estimate_params_from_points(points)
     return float(slope), float(offset)
 
-  # -------- decay schedule --------
+  # ---------- decay schedule ----------
   def _update_decay(self):
     if self.decay < 100:
       self.decay = min(self.decay + 3 * DT_MDL, 100)
@@ -356,8 +341,7 @@ class TorqueEstimator:
       if param == 'latAccelFactor':
         if curve_active:
           if value > cur:
-            decay_use = max(MIN_FILTER_DECAY * CURVE_UP_FAST_MULT,
-                            base_decay * CURVE_UP_FAST_MULT)
+            decay_use = max(MIN_FILTER_DECAY * CURVE_UP_FAST_MULT, base_decay * CURVE_UP_FAST_MULT)
           else:
             decay_use = min(MAX_FILTER_DECAY, base_decay * CURVE_DOWN_SLOW_MULT)
         else:
@@ -366,7 +350,7 @@ class TorqueEstimator:
       self.filtered_params[param].update_alpha(decay_use)
       self.filtered_params[param].update(value)
 
-  # -------- dynamic bands --------
+  # ---------- dynamic bands ----------
   def _dynamic_bands(self):
     enough = (len(self.corner_points) > 1.5 * self.min_points_total)
     factor_band = FACTOR_SANITY * (0.5 if enough else 1.0)
@@ -401,7 +385,7 @@ class TorqueEstimator:
       (minR <= fric <= maxR)
     )
 
-  # -------- log consumption --------
+  # ---------- log consumption ----------
   def handle_log(self, t, which, msg):
     if self.start_time is None:
       self.start_time = t
@@ -450,7 +434,7 @@ class TorqueEstimator:
         min_steer = 0.005
         max_latacc = LAT_ACC_THRESHOLD
 
-        # === Corner collection ===
+        # Corner collection
         if (not any(steer_override)) and (vego > MIN_VEL_CURVE_MS) and (abs(steer) > min_steer) \
            and (abs(lateral_acc) <= max_latacc) and (not is_frozen):
           if self.rng.random() < CORNER_KEEP_PROB:
@@ -461,22 +445,22 @@ class TorqueEstimator:
             else:             times = 2
             self.corner_points.add_point(float(steer), float(lateral_acc), times=times)
 
-        # === Straight collection ===
+        # Straight collection
         if (abs(steer) <= min_steer) and (vego > MIN_VEL_MS) and (abs(lateral_acc) < STRAIGHT_LATACC_MAX) \
            and (abs(yaw_rate) < STRAIGHT_YAW_RATE_MAX) and (not any(steer_override)) and (not is_frozen):
-            if self.rng.random() < STRAIGHT_KEEP_PROB:
-              w = self.straight_weight(vego, yaw_rate, t)
-              times = 2 if w >= 0.25 else 1
-              self.straight_points.add_point(0.0, float(lateral_acc), times=times)
+          if self.rng.random() < STRAIGHT_KEEP_PROB:
+            w = self.straight_weight(vego, yaw_rate, t)
+            times = 2 if w >= 0.25 else 1
+            self.straight_points.add_point(0.0, float(lateral_acc), times=times)
 
-  # -------- message building --------
+  # ---------- message ----------
   def get_msg(self, valid=True, with_points=False):
     msg = messaging.new_message('liveTorqueParameters')
     msg.valid = valid
     ltp = msg.liveTorqueParameters
     ltp.version = VERSION
 
-    # safe defaults for Raw
+    # defaults (Raw)
     curF = _sanitize_num(self.filtered_params['latAccelFactor'].x, self.offline_latAccelFactor)
     curO = _sanitize_num(self.filtered_params['latAccelOffset'].x, 0.0)
     curR = _sanitize_num(self.filtered_params['frictionCoefficient'].x, self.offline_friction)
@@ -490,67 +474,55 @@ class TorqueEstimator:
       # 1) corner estimate
       latF_c, latO_c, fric_c = self.estimate_params_corner()
 
-      # 2) (optional) straight supplement
+      # 2) optional straight supplement
       use_straight = len(self.straight_points) >= self.min_points_total_straight
       latF_s, latO_s = (np.nan, np.nan)
       if use_straight:
         latF_s, latO_s = self.estimate_params_straight()
 
-      # blending
+      # blend
       w = self.straight_weight(self.last_vego, self.last_yaw_rate, self.last_time) if use_straight else 0.0
       if not np.isfinite(latF_s): w = 0.0
-
       latF_blend = (1.0 - w) * latF_c + w * latF_s if np.isfinite(latF_c) else latF_c
       latO_blend = (1.0 - w) * latO_c + w * latO_s if np.isfinite(latO_c) and np.isfinite(latO_s) else latO_c
       fric_use   = fric_c
 
-      # ---- Straight recentering: 직선일 때 offset을 서서히 0으로 수축 ----
+      # Straight recentering (gently pull offset -> 0)
       yaw = abs(self.last_yaw_rate) if self.last_yaw_rate is not None else 0.0
       v   = self.last_vego if self.last_vego is not None else 0.0
       if (v >= RECENTER_SPEED_MIN_MS) and (yaw < RECENTER_YAW_MAX) and (abs(latO_blend) < self.max_offset_abs):
         latO_blend *= (1.0 - RECENTER_GAIN)
 
-      # ---- Corner boost: 코너 상황에서 latFactor를 임시 상향, friction 소폭 bump ----
-      curve_intensity = 0.0
+      # Corner boost (within bands) + friction bump
       if (v > MIN_VEL_CURVE_MS) and (yaw > CURVE_YAWRATE_MIN):
-        curve_intensity = min(1.0, max(0.0, (yaw - CURVE_YAWRATE_MIN) / max(1e-3, CURVE_BOOST_YAW_REF)))
-        # latF boost는 밴드 내에서만
+        intensity = min(1.0, max(0.0, (yaw - CURVE_YAWRATE_MIN) / max(1e-3, CURVE_BOOST_YAW_REF)))
         if _finite(latF_blend):
-          minF, maxF, minR, maxR = self._dynamic_bands()
-          latF_blend = min(maxF, latF_blend * (1.0 + CURVE_BOOST_MAX * curve_intensity))
-        # friction bump (정지 마찰 돌파에 도움)
+          minF, maxF, _, _ = self._dynamic_bands()
+          latF_blend = min(maxF, latF_blend * (1.0 + CURVE_BOOST_MAX * intensity))
         if _finite(fric_use):
           _, _, minR, maxR = self._dynamic_bands()
-          fric_use = min(maxR, fric_use + FRICTION_CURVE_BUMP_MAX * curve_intensity)
+          fric_use = min(maxR, fric_use + FRICTION_CURVE_BUMP_MAX * intensity)
 
-      # fill Raw when possible
+      # fill Raw
       if _finite(latF_blend): ltp.latAccelFactorRaw = float(latF_blend)
       if _finite(latO_blend): ltp.latAccelOffsetRaw = float(latO_blend)
       if _finite(fric_use):   ltp.frictionCoefficientRaw = float(fric_use)
 
       sane = self.is_sane(latF_blend, latO_blend, fric_use)
       enough = len(self.corner_points) >= self.min_points_total
-
       latF_use, latO_use, fric_coerced = self._coerce_params(latF_blend, latO_blend, fric_use)
 
       if sane or enough:
         if not sane and enough:
           cloudlog.warning("live torque: forcing liveValid=True (enough points) with clamped params")
         ltp.liveValid = True
-
         if not freeze_update:
-          self.update_params({
-            'latAccelFactor': latF_use,
-            'latAccelOffset': latO_use,
-            'frictionCoefficient': fric_coerced,
-          })
+          self.update_params({'latAccelFactor': latF_use, 'latAccelOffset': latO_use, 'frictionCoefficient': fric_coerced})
         else:
           cloudlog.info("live torque: params frozen due to low speed/parking")
         self.invalid_values_tracker = max(0.0, self.invalid_values_tracker - 0.5)
       else:
-        cloudlog.warning(
-          f"live torque invalid range; latF={latF_blend}, latO={latO_blend}, fric={fric_use}"
-        )
+        cloudlog.warning(f"live torque invalid range; latF={latF_blend}, latO={latO_blend}, fric={fric_use}")
         ltp.liveValid = False
         self.invalid_values_tracker += 1.0
         if self.invalid_values_tracker > MAX_INVALID_THRESHOLD and len(self.corner_points) < self.min_points_total:
@@ -561,6 +533,7 @@ class TorqueEstimator:
     else:
       ltp.liveValid = False
 
+    # points (optional)
     if with_points:
       pts_corner = self.corner_points.get_points()
       pts_straight = self.straight_points.get_points()
@@ -577,23 +550,19 @@ class TorqueEstimator:
     ltp.latAccelOffsetFiltered = fO
     ltp.frictionCoefficientFiltered = fR
     ltp.totalBucketPoints = len(self.corner_points) + len(self.straight_points)
-    ltp.bucketPoints = (
-      "[Corner]\n" + self.corner_points.show_bucket_status() +
-      "[Straight]\n" + self.straight_points.show_bucket_status()
-    )
+    ltp.bucketPoints = "[Corner]\n" + self.corner_points.show_bucket_status() + "[Straight]\n" + self.straight_points.show_bucket_status()
     ltp.decay = self.decay
     ltp.maxResets = self.resets
     return msg
 
 # =========================
-# Main loop
+# Main
 # =========================
 def main(sm=None, pm=None):
   config_realtime_process(2, Priority.CTRL_LOW)
 
   if sm is None:
     sm = messaging.SubMaster(['carControl', 'carState', 'liveLocationKalman'], poll=['liveLocationKalman'])
-
   if pm is None:
     pm = messaging.PubMaster(['liveTorqueParameters'])
 
@@ -602,21 +571,16 @@ def main(sm=None, pm=None):
   estimator = TorqueEstimator(CP)
 
   def cache_params(sig, frame):
-    # EMA merge on exit
     signal.signal(sig, signal.SIG_DFL)
     cloudlog.warning("caching torque params with EMA merge")
-
     p = Params()
     p.put("LiveTorqueCarParams", CP.as_builder().to_bytes())
-
     msg = estimator.get_msg(with_points=True)
-
     try:
       prev_bytes = p.get("LiveTorqueParameters")
       if prev_bytes is not None:
         prev = log.Event.from_bytes(prev_bytes).liveTorqueParameters
         cur = msg.liveTorqueParameters
-
         cur.latAccelFactorFiltered = merge_with_cache(prev.latAccelFactorFiltered, cur.latAccelFactorFiltered, EMA_ALPHA)
         cur.latAccelOffsetFiltered = merge_with_cache(prev.latAccelOffsetFiltered, cur.latAccelOffsetFiltered, EMA_ALPHA)
         cur.frictionCoefficientFiltered = merge_with_cache(prev.frictionCoefficientFiltered, cur.frictionCoefficientFiltered, EMA_ALPHA)
@@ -625,7 +589,6 @@ def main(sm=None, pm=None):
     except Exception:
       cloudlog.exception("EMA cache merge failed; saving current snapshot")
       p.put("LiveTorqueParameters", msg.to_bytes())
-
     sys.exit(0)
 
   if "REPLAY" not in os.environ:
@@ -638,7 +601,7 @@ def main(sm=None, pm=None):
         t = sm.logMonoTime[which] * 1e-9
         estimator.handle_log(t, which, sm[which])
 
-    # 4Hz publish
+    # 4 Hz publish (DT_MDL=0.05 → 20 Hz; 5 frames ≈ 0.25 s)
     if sm.frame % 5 == 0:
       pm.send('liveTorqueParameters', estimator.get_msg(valid=sm.all_checks()))
 
