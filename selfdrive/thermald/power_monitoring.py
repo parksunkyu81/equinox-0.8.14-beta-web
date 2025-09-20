@@ -173,8 +173,8 @@ class PowerMonitoring:
 
   # See if we need to shutdown
   def should_shutdown(self, peripheralState, ignition, in_car, offroad_timestamp, started_seen):
-    if offroad_timestamp is None:
-      return False
+    #if offroad_timestamp is None:  # 제거하면 자동 시스템 종료 안됨 (PSK)
+    return False
 
     now = sec_since_boot()
     panda_charging = (peripheralState.usbPowerMode != log.PeripheralState.UsbPowerMode.client)
