@@ -165,6 +165,15 @@ class Planner:
     self.glide_aggr = 0.50             # 0.00 ~ 1.00
     self.jerk_limit = 3.00             # 1.00 ~ 5.00
 
+    # ----- [ADD] SNG(Stop&Go) 출발 부스트 상태/상수 -----
+    self._sng_boost_until = 0.0
+    self.SNG_WINDOW_S        = 1.0   # 부스트 유지 시간(초) ← 지연 50% 체감 목표
+    self.SNG_AX_MIN          = 0.45  # 출발 가속 하한 (m/s^2)
+    self.SNG_JERK_MIN        = 4.0   # 출발 초기에 보장할 최소 저크 한계
+    self.SNG_LEAD_VREL_MIN   = 0.20  # 리드 상대속도 시작 판단 (m/s)
+    self.SNG_LEAD_A_MIN      = 0.20  # 리드 가속 시작 판단 (m/s^2)
+    self.SNG_LEAD_DREL_MIN   = 2.5   # 너무 근접하면 부스트 금지 (m)
+
   # ===== [ADD] 파라미터 로딩 유틸 =====
   def _read_param_float(self, name: str, default: float) -> float:
     try:
@@ -224,13 +233,14 @@ class Planner:
 
   def update(self, sm):
     v_ego = sm['carState'].vEgo
+    standstill = bool(sm['carState'].standstill)
     v_cruise_kph = min(sm['controlsState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
 
     long_control_off = sm['controlsState'].longControlState == LongCtrlState.off
     force_slow_decel = sm['controlsState'].forceDecel
     reset_state = long_control_off if self.CP.openpilotLongitudinalControl else not sm['controlsState'].enabled
-    prev_accel_constraint = not (reset_state or sm['carState'].standstill)
+    prev_accel_constraint = not (reset_state or standstill)
 
     if reset_state:
       self.v_desired_filter.x = v_ego
@@ -238,14 +248,29 @@ class Planner:
 
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
 
-    # 앞차 유무
+    # 앞차 정보
+    lead = None
     try:
-      has_lead = bool(sm['radarState'].leadOne.status)
+      lead = sm['radarState'].leadOne
+      has_lead = bool(lead.status)
     except Exception:
       has_lead = False
 
     # 유저 튜닝 갱신
     self._refresh_user_tuning()
+
+    # === SNG(Stop&Go) 출발 부스트 트리거 ===
+    # 정지 상태에서 리드가 '움직이기 시작'할 때만 타이머 스타트 (가드 포함)
+    if has_lead and standstill and lead is not None:
+      try:
+        v_rel = float(lead.vRel)   # m/s
+        a_lead = float(lead.a)     # m/s^2
+        d_rel = float(lead.dRel)   # m
+      except Exception:
+        v_rel = a_lead = d_rel = 0.0
+
+      if (v_rel > self.SNG_LEAD_VREL_MIN or a_lead > self.SNG_LEAD_A_MIN) and d_rel > self.SNG_LEAD_DREL_MIN:
+        self._sng_boost_until = time.monotonic() + self.SNG_WINDOW_S
 
     # 가/감속 한계
     accel_limits = calc_cruise_accel_limits(v_ego, has_lead)
@@ -257,6 +282,25 @@ class Planner:
     # Agility/Glide 보정
     accel_limits_turns = self._apply_glide_agility_to_limits(v_ego, v_cruise, has_lead, accel_limits_turns)
 
+    # === SNG 부스트: 부스트 윈도 동안 a_max/jerk 최소 보장 ===
+    now = time.monotonic()
+    if now < self._sng_boost_until:
+      # 종가속 상한을 최소 보장 (너무 작게 잘리는 것을 방지)
+      accel_limits_turns[1] = max(accel_limits_turns[1], self.SNG_AX_MIN)
+
+      # 저크 한계를 일시 상향 (지원 시)
+      if hasattr(self.mpc, "set_jerk_limit"):
+        try:
+          self.mpc.set_jerk_limit(max(self.jerk_limit, self.SNG_JERK_MIN))
+        except Exception:
+          pass
+      elif hasattr(self.mpc, "jerk_limit"):
+        try:
+          self.mpc.jerk_limit = max(getattr(self.mpc, "jerk_limit", self.jerk_limit), self.SNG_JERK_MIN)
+        except Exception:
+          pass
+
+    # 추가 제약
     if force_slow_decel:
       accel_limits_turns[1] = min(accel_limits_turns[1], AWARENESS_DECEL)
       accel_limits_turns[0] = min(accel_limits_turns[0], accel_limits_turns[1])

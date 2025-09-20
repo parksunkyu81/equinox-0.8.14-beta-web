@@ -1,11 +1,10 @@
 from cereal import car
 from common.numpy_fast import clip, interp
-from common.realtime import DT_CTRL
+from common.realtime import DT_CTRL, sec_since_boot
 from selfdrive.controls.lib.drive_helpers import CONTROL_N, apply_deadzone
 from selfdrive.controls.lib.pid import PIDController
 from selfdrive.modeld.constants import T_IDXS
 from selfdrive.controls.lib.dynamic_follow import DynamicFollow
-from common.realtime import sec_since_boot
 from common.params import Params
 import numpy as np
 
@@ -17,23 +16,31 @@ ACCEL_MAX_ISO = 2.0   # m/s^2
 
 # 출발 부스트 로직 (최대 3초 + 30km/h까지 유지)
 BOOST_SPEED_LIMIT = 30.0 / 3.6  # 30 km/h
-BOOST_MAX_DURATION = 3.0        # 최대 3초
-STRONG_BOOST = 0.6              # 초기 강한 부스트 세기
+BOOST_MAX_DURATION = 3.5        # 최대 3초
+STRONG_BOOST = 0.7              # 초기 강한 부스트 세기
 WEAK_BOOST = 0.2                # 유지용 약한 부스트 세기
 
 def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
-                             v_target_future, brake_pressed, cruise_standstill):
-  """Update longitudinal control state machine"""
+                             v_target_future, brake_pressed, cruise_standstill, has_lead):
+  """Update longitudinal control state machine (시작 조건을 더 이르게)"""
   accelerating = v_target_future > v_target
-  stopping_condition = (v_ego < 2.0 and cruise_standstill) or \
-                       (v_ego < CP.vEgoStopping and
-                        (v_target_future < CP.vEgoStopping and not accelerating))
 
-  starting_condition = v_target_future > CP.vEgoStarting and accelerating and not cruise_standstill
+  # 정지 조건(원 로직 유지)
+  stopping_condition = ((v_ego < 2.0 and cruise_standstill) or
+                        (v_ego < CP.vEgoStopping and
+                         (v_target_future < CP.vEgoStopping and not accelerating)))
+
+  # 시작 조건 완화:
+  #  - 목표가 실제로 올라가고(accelerating)
+  #  - 아주 작은 목표라도 존재(>0.3m/s)
+  #  - (A) cruise_standstill이 이미 풀렸거나
+  #  - (B) 아직 안 풀렸어도 has_lead & 목표가 약간이라도 있음 → 선제 PID 전환
+  starting_soft_gate = (v_target > 0.3) or (v_target_future > max(CP.vEgoStarting * 0.5, 0.3))
+  starting_condition = accelerating and starting_soft_gate and (not brake_pressed) and \
+                       ((not cruise_standstill) or has_lead)
 
   if not active:
     long_control_state = LongCtrlState.off
-
   else:
     if long_control_state == LongCtrlState.off:
       long_control_state = LongCtrlState.pid
@@ -52,7 +59,7 @@ def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
 class LongControl:
   def __init__(self, CP):
     self.CP = CP
-    self.long_control_state = LongCtrlState.off  # initialized to off
+    self.long_control_state = LongCtrlState.off
     self.pid = PIDController((CP.longitudinalTuning.kpBP, CP.longitudinalTuning.kpV),
                              (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
                              k_f=CP.longitudinalTuning.kf, rate=1 / DT_CTRL)
@@ -62,40 +69,30 @@ class LongControl:
 
     # ---- Agility / Glide / Jerk 파라미터 및 내부 상태 ----
     self._params = Params()
-
-    def _fget(key, default):
-      try:
-        v = self._params.get(key, encoding="utf8")
-        return float(v) if v not in (None, "") else default
-      except Exception:
-        return default
-
-    self.agility_bump = _fget("AgilityBump", 0.02)            # 0.00 ~ 0.10
-    self.glide_aggr   = _fget("GlideAggressiveness", 0.50)    # 0.00 ~ 1.00
-    self.jerk_limit   = _fget("JerkLimit", 3.00)               # m/s^3
+    self.agility_bump = self._get_param_f("AgilityBump", 0.02)         # 0.00 ~ 0.10
+    self.glide_aggr   = self._get_param_f("GlideAggressiveness", 0.50) # 0.00 ~ 1.00
+    self.jerk_limit   = self._get_param_f("JerkLimit", 3.00)           # m/s^3
 
     self._accel_cmd_prev = 0.0
     self._last_params_read_t = 0.0
     self.sng_boost_active = False
 
+    # 상태 전이 보조
+    self._last_state = LongCtrlState.off
+    self._stopping_reset_done = False
+
+  def _get_param_f(self, key, default):
+    try:
+      v = self._params.get(key, encoding="utf8")
+      return float(v) if v not in (None, "") else default
+    except Exception:
+      return default
+
   def reset(self, v_pid):
     """Reset PID controller and change setpoint"""
     self.pid.reset()
     self.v_pid = v_pid
-    # 내부 누적 상태도 초기화
     self._accel_cmd_prev = 0.0
-
-  """
-  포인트
-
-   EB 스케일링은 목표속도/가속을 보수적으로 줄이고 a_target의 양(+) 가속을 금지합니다.
-
-   SNG 부스트는 self.df.sng_boost_active=True가 된 동안만 동작하며, 10 km/h 초과 또는 2초 타이머 만료 시 자동 해제됩니다.
-
-   모든 외부 의존(self.df, engine_brake_mod, user_profile 등)은 존재 체크 후 사용합니다.
-
-   리셋/해제 조건을 한 곳에서 처리해 중복 리셋 부작용 방지했습니다.
-  """
 
   def update(self, active, CS, long_plan, accel_limits, t_since_plan):
     """Update longitudinal control. This updates the state machine and runs a PID loop"""
@@ -130,16 +127,16 @@ class LongControl:
     # PID 한계 설정 (accel_max는 그대로, neg_limit만 조건 적용)
     # =====================================
     accel_min, accel_max = accel_limits
-    if getattr(long_plan, "hasLead", False):  # 앞차 있는 경우
+    if getattr(long_plan, "hasLead", False):   # 앞차 있는 경우
       self.pid.neg_limit = -3.8
-    else:  # 앞차 없는 경우: 속도 20~80 km/h 구간에서 보간
-      v = CS.vEgo * 3.6  # m/s → km/h
-      if v <= 20:
+    else:                                      # 앞차 없는 경우: 속도 20~80 km/h 구간 보간
+      v_kph = CS.vEgo * 3.6
+      if v_kph <= 20:
         neg_limit = -3.8
-      elif v >= 80:
+      elif v_kph >= 80:
         neg_limit = -3.5
       else:
-        neg_limit = interp(v, [20, 80], [-3.8, -3.5])
+        neg_limit = interp(v_kph, [20, 80], [-3.8, -3.5])
       self.pid.neg_limit = neg_limit
 
     self.pid.pos_limit = accel_max
@@ -147,11 +144,19 @@ class LongControl:
     # ======================
     # 2) 상태기계 전이
     # ======================
+    prev_state = self.long_control_state
     output_accel = self.last_output_accel
+
     self.long_control_state = long_control_state_trans(
       self.CP, active, self.long_control_state, CS.vEgo,
-      v_target, v_target_future, CS.brakePressed, CS.cruiseState.standstill
+      v_target, v_target_future, CS.brakePressed, CS.cruiseState.standstill,
+      getattr(long_plan, "hasLead", False)
     )
+
+    state_changed = (prev_state != self.long_control_state)
+    if state_changed and self.long_control_state == LongCtrlState.stopping:
+      # stopping 진입 시점에만 reset 준비 (매 tick reset 금지)
+      self._stopping_reset_done = False
 
     # 오프/수동 개입 시 리셋
     if self.long_control_state == LongCtrlState.off or CS.gasPressed or CS.brakePressed:
@@ -163,10 +168,10 @@ class LongControl:
     elif self.long_control_state == LongCtrlState.pid:
       self.v_pid = v_target
       prevent_overshoot = (
-              not self.CP.stoppingControl and
-              CS.vEgo < 1.5 and
-              v_target_future < 0.7 and
-              v_target_future < self.v_pid
+        not self.CP.stoppingControl and
+        CS.vEgo < 1.5 and
+        v_target_future < 0.7 and
+        v_target_future < self.v_pid
       )
       deadzone = interp(CS.vEgo, self.CP.longitudinalTuning.deadzoneBP,
                         self.CP.longitudinalTuning.deadzoneV)
@@ -184,40 +189,40 @@ class LongControl:
 
     # 정지 의도(브레이크 제어)
     elif self.long_control_state == LongCtrlState.stopping:
+      # 감속 램프다운
       if not CS.standstill or output_accel > self.CP.stopAccel:
         output_accel -= self.CP.stoppingDecelRate * DT_CTRL
       output_accel = clip(output_accel, accel_min, accel_max)
-      self.reset(CS.vEgo)
+
+      # "정지 확정" 시점에만 1회 reset
+      if CS.standstill and not self._stopping_reset_done:
+        self.reset(CS.vEgo)
+        self._stopping_reset_done = True
 
     # =====================================
-    # 3) SNG 가속 곡선 부스트
+    # 3) SNG 가속 곡선 부스트 (출발 30 km/h 미만)
     # =====================================
     now = sec_since_boot()
-    if not CS.standstill and CS.vEgo < BOOST_SPEED_LIMIT:  # 출발 후 30km/h 미만
-      if not hasattr(self, "sng_boost_active") or not self.sng_boost_active:
-        # 부스트 초기화
+    if not CS.standstill and CS.vEgo < BOOST_SPEED_LIMIT:
+      if not self.sng_boost_active:
         self.sng_boost_active = True
         self.sng_boost_start = now
 
-      if self.sng_boost_active:
-        t = now - self.sng_boost_start
-        if t < BOOST_MAX_DURATION:
-          # 초기에는 점진적으로 강한 부스트
-          boost_gain = STRONG_BOOST * np.sin((t / BOOST_MAX_DURATION) * (np.pi / 2))
-        else:
-          # 3초가 지난 뒤에도 30km/h 미만이면 약한 부스트 유지
-          boost_gain = WEAK_BOOST
+      t = now - self.sng_boost_start
+      if t < BOOST_MAX_DURATION:
+        boost_gain = STRONG_BOOST * np.sin((t / BOOST_MAX_DURATION) * (np.pi / 2))
+      else:
+        boost_gain = WEAK_BOOST
 
-        output_accel = min(output_accel + boost_gain, accel_max)
+      output_accel = min(output_accel + boost_gain, accel_max)
     else:
-      # 30km/h 이상 도달 or 다시 정지 → 부스트 해제
+      # 30 km/h 이상 도달 or 다시 정지 → 부스트 해제
       self.sng_boost_active = False
 
     # =====================================
-    # 3.5) Agility/Glide/Jerk 보정 (실제 차량 반응층)
+    # 3.5) Agility/Glide/Jerk 보정 (실차 반응층)
     # =====================================
-
-    # (A) 주기적 파라미터 리프레시 (1초 주기)
+    # (A) 파라미터 리프레시(1초 주기)
     if now - self._last_params_read_t > 1.0:
       try:
         v = self._params.get("AgilityBump", encoding="utf8")
@@ -233,23 +238,19 @@ class LongControl:
         pass
       self._last_params_read_t = now
 
-    # (B) AgilityBump: 가속 응답 민첩/부드러움 보정 (지연 보정 필터)
-    # alpha가 클수록 즉각 반응(민첩), 작을수록 더 부드럽게.
-    # 0.05~0.20 범위에서 AgilityBump(0.00~0.10)를 가감.
-    _alpha = max(0.05, min(0.20, 0.08 + self.agility_bump))
-    _raw_accel = output_accel
-    output_accel = self._accel_cmd_prev + _alpha * (_raw_accel - self._accel_cmd_prev)
+    # (B) AgilityBump: 부드럽게/민첩하게 가속 명령 필터
+    alpha = max(0.05, min(0.20, 0.08 + self.agility_bump))  # 0.05~0.20
+    raw_accel = output_accel
+    output_accel = self._accel_cmd_prev + alpha * (raw_accel - self._accel_cmd_prev)
 
-    # (C) GlideAggressiveness: 코스팅(엑셀 오프) 성향 적용 (양의 가속만)
-    # 값이 클수록 재가속을 더 억제(오래 굴림). 최대 40% 억제.
+    # (C) GlideAggressiveness: 코스팅 성향(양(+) 가속만 억제)
     if output_accel > 0.0 and not CS.brakePressed and not CS.gasPressed and not CS.standstill:
-      _glide_scale = 1.0 - 0.40 * max(0.0, min(1.0, self.glide_aggr))
-      # 필터 전 원가속(_raw_accel)을 기준으로 억제상한을 계산하고, 필터 결과와 비교해 더 보수적으로 적용
-      output_accel = min(output_accel, _raw_accel * _glide_scale)
+      glide_scale = 1.0 - 0.40 * max(0.0, min(1.0, self.glide_aggr))  # 최대 40% 억제
+      output_accel = min(output_accel, raw_accel * glide_scale)
 
-    # (D) 로컬 jerk rate limiter (MPC 외부 보강): 한 주기 당 |Δa| 제한
-    _max_da = max(0.5, self.jerk_limit) * DT_CTRL  # m/s^2 per step
-    output_accel = self._accel_cmd_prev + clip(output_accel - self._accel_cmd_prev, -_max_da, _max_da)
+    # (D) 로컬 jerk rate limiter: 한 주기 당 |Δa| 제한
+    max_da = max(0.5, self.jerk_limit) * DT_CTRL  # m/s^2 per step
+    output_accel = self._accel_cmd_prev + clip(output_accel - self._accel_cmd_prev, -max_da, max_da)
 
     # 내부 상태 갱신
     self._accel_cmd_prev = output_accel
