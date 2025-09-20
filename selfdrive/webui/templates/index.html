@@ -372,10 +372,8 @@ async function refreshCurrentProfile(){
       currentProfile:  d.currentProfile || "custom"
     };
 
-    // AccelBoost 반영(표시는 select 값 기준이므로 먼저 셋)
-    const boost = pickAccelBoost(d);
-    setSelectValue('accelBoost_select', String(boost));
-    try { localStorage.setItem('accelBoost', String(boost)); } catch(_) {}
+    // AccelBoost는 안전한 로더로 (서버에 키 없으면 유지)
+    await loadAccelBoost({ keepIfMissing: true });
 
     // UI 동기화 (버튼/셀렉트/필터)
     createProfileButtons(state.currentProfile, lastRoadCategory);
@@ -917,8 +915,6 @@ function ensureRoadSpan() {
     detailsDiv.appendChild(label);
     detailsDiv.appendChild(roadSpan);
   }
-  // 과거에 만들어진 것이 있으면 제거만 수행
-  removeProfileRoadStatus();
   return roadSpan;
 }
 
@@ -1121,32 +1117,34 @@ function updateApplyButtonEnabled(){
   btn.title = ok ? "" : "티맵 프로파일에서만, 근거 데이터가 있을 때 사용 가능합니다.";
 }
 
-// 전체 교체
-async function loadAccelBoost(){
-  let val = 0;
-  try{
-    const r = await fetch("/get_params", { cache:"no-store" });
-    const d = await r.json();
-    val = pickAccelBoost(d);  // ← accelBoost만 사용
-  }catch(_){}
+async function loadAccelBoost({ keepIfMissing = true } = {}){
+   // 현재/로컬 기준값(서버가 안 주면 이 값을 유지)
+   const sel = document.getElementById("accelBoost_select");
+   const cur = Number.parseInt(sel?.value ?? 'NaN', 10);
+   const ls  = Number.parseInt(localStorage.getItem('accelBoost') ?? 'NaN', 10);
+   let base  = Number.isFinite(cur) ? cur : (Number.isFinite(ls) ? ls : 0);
 
-  const sel = document.getElementById("accelBoost_select");
-  if (sel) sel.value = String(val);
+   let finalVal = base;
+   try {
+     const r = await fetch("/get_params", { cache:"no-store" });
+     const d = await r.json();
+     const hasKey = ('AccelBoost' in d) || ('accelBoost' in d) || ('accel_boost' in d);
+     if (hasKey) finalVal = pickAccelBoost(d);
+     else if (!keepIfMissing) finalVal = base; // 기본 동작: 서버에 없으면 유지
+   } catch(_) {}
 
-  try { localStorage.setItem('accelBoost', String(val)); } catch(_) {}
+   if (sel) sel.value = String(finalVal);
+   try { localStorage.setItem('accelBoost', String(finalVal)); } catch(_) {}
 
-  // 부스트 포함해 필터 즉시 재적용
-  applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: true });
-
-  // 디테일 갱신
-  const selectedBtn = document.querySelector("#profile_buttons .selected");
-  const currentKey = selectedBtn
-    ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
-    : "custom";
-  updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
+   // 부스트 포함해 필터 즉시 재적용  표시 갱신
+   applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: true });
+   updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
 }
 
+let accelBoostBound = false;
 function bindAccelBoost(){
+  if (accelBoostBound) return;
+  accelBoostBound = true;
   const sel = document.getElementById("accelBoost_select");
   if (!sel) return;
 
@@ -2011,9 +2009,6 @@ async function onLoad(){
     HYDRATING = false;
     updateApplyButtonEnabled();
     refreshFilterBadges();
-
-    await loadAccelBoost();
-    bindAccelBoost();
 
     // 초기 색상 1회 보강
     refreshDriverSlidersColor();
