@@ -638,20 +638,30 @@ function ensureRoadSpan() {
   removeProfileRoadStatus();
   return roadSpan;
 }
+
 function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
   const detailsDiv = document.getElementById("profile_details");
-  const gpsSpan = document.getElementById("profile_gps") || (function(){ const s=document.createElement("span"); s.id="profile_gps"; return s; })();
-  const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
 
+  const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
   const agilityVal = document.getElementById("agility_select_adv")?.value ?? "-";
   const glideVal   = document.getElementById("glide_select_adv")?.value ?? "-";
   const jerkVal    = document.getElementById("jerk_select_adv")?.value ?? "-";
 
-  if (!gpsData || gpsData.lat==null || gpsData.lon==null || gpsData.speed==null){
-    gpsSpan.textContent = gpsErrorMsg || "NO DATA";
-  } else {
-    const roadTypeStr = gpsData.isHighway ? "고속도로" : "시내";
-    gpsSpan.textContent = `lat=${gpsData.lat.toFixed(4)}, lon=${gpsData.lon.toFixed(4)}, speed=${gpsData.speed.toFixed(2)}, roadType=${roadTypeStr}`;
+  // GPS 표시용 텍스트들 준비
+  let gpsText = gpsErrorMsg || "NO DATA";
+  let roadTypeText = "-";
+  let speedText = "-";
+
+  if (gpsData && gpsData.lat != null && gpsData.lon != null) {
+    const lat = Number(gpsData.lat);
+    const lon = Number(gpsData.lon);
+    gpsText = `lat=${lat.toFixed(4)}, lon=${lon.toFixed(4)}`;
+    // 도로 구분 (한글)
+    roadTypeText = (gpsData.isHighway ? "고속도로" : "시내");
+    // 속도는 정수 km로 표시 (요청: 끝에 'km')
+    if (typeof gpsData.speed === "number" && isFinite(gpsData.speed)) {
+      speedText = `${Math.round(gpsData.speed)} km`;
+    }
   }
 
   detailsDiv.innerHTML = `
@@ -664,13 +674,15 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">Filters:</strong>
     <p style="margin:4px 0 0px;">
       <span id="profile_agility" style="color:#fff;">Agility ${agilityVal}</span>,
-      <span id="profile_glide" style="color:#fff;">Glide ${glideVal}</span>,
-      <span id="profile_jerk" style="color:#fff;">Jerk ${jerkVal} m/s³</span>
+      <span id="profile_glide"   style="color:#fff;">Glide ${glideVal}</span>,
+      <span id="profile_jerk"    style="color:#fff;">Jerk ${jerkVal} m/s³</span>
     </p>
-    <strong style="color:orange;">GPS:</strong> `;
-  detailsDiv.appendChild(gpsSpan);
+    <strong style="color:orange;">GPS:</strong> <span id="profile_gps" style="color:#fff;">${gpsText}</span><br>
+    <strong style="color:orange;">도로 구분:</strong> <span id="profile_roadtype" style="color:#fff;">${roadTypeText}</span><br>
+    <strong style="color:orange;">SPEED :</strong> <span id="profile_speed" style="color:#fff;">${speedText}</span>
+  `;
 
-  // 🚫 프로파일 박스에서 도로상태(road_status)는 더이상 표시하지 않음
+  // 예전 road_status(티맵 전용 표기) 잔재 제거
   removeProfileRoadStatus();
 
   // 티맵일 때는 권고 박스의 상단 도로 상태만 갱신
@@ -679,6 +691,8 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
   updateApplyButtonEnabled();
   refreshFilterBadges();
 }
+
+
 function refreshFilterBadges(){
   const agilityVal = document.getElementById("agility_select_adv")?.value ?? "-";
   const glideVal   = document.getElementById("glide_select_adv")?.value ?? "-";
