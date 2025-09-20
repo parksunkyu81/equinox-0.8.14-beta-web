@@ -397,8 +397,8 @@ let saveTimer = null;
 
 async function saveCurrentState(profileName){
   const state = getCurrentState();
-  const jsonBody = { currentProfile: profileName, ...state };
   const accelBoost = getAccelBoostPercent();
+  const jsonBody = { currentProfile: profileName, ...state, accelBoost };
 
   const paramsBody = {
     AccelControl: state.accelProfile,
@@ -1083,6 +1083,15 @@ function bindAccelBoost(){
 
     const ok = await postParamsMerge(body);
     if (!ok) console.warn("Failed to persist AccelBoost");
+
+    // JSON 파일에도 즉시 저장(머지 저장이어야 함)
+    try {
+      await fetch("/update_json", {
+             method: "POST",
+             headers: { "Content-Type":"application/json" },
+             body: JSON.stringify({ accelBoost: val, currentProfile: profileKey })
+             });
+    } catch(_) {}
 
     try {
       localStorage.setItem('accelBoost', String(val));

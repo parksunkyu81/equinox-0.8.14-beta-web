@@ -539,7 +539,7 @@ def update_json():
                 # UI 전용: 파일에만 저장, Params.put 호출 금지
                 data[mapped] = str(value)
 
-            elif mapped == "accelBoost":
+            elif mapped == "accelBoost" or mapped == "AccelBoost":
                 try: iv = int(value)
                 except Exception: iv = 0
                 iv = iv if iv in (0,5,10,15) else 0
