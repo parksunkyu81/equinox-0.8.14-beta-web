@@ -101,14 +101,27 @@ input[type="range"]::-moz-range-track {
 /* Firefox: progress는 안 써도 되게 투명화(겹침 방지) */
 input[type="range"]::-moz-range-progress { background: transparent; }
 #tmap_section > h2 { color:#4caf50; font-weight:800; }
+
+.title-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.mini-btn {
+  width:auto; padding:6px 10px; font-size:14px; line-height:1;
+  border-radius:6px; border:1px solid #777; background:#444; color:#fff; cursor:pointer;
+}
+.mini-btn:hover { background:#666; }
+.mini-btn:disabled { opacity:0.6; cursor:default; }
+
 </style>
 </head>
 <body>
 
 <div class="section-box">
-  <h2>현재 프로파일</h2>
+  <div class="title-row">
+    <h2>현재 프로파일</h2>
+    <button id="btn_refresh_profile" class="mini-btn" title="서버 값으로 새로고침">↻</button>
+  </div>
   <div id="profile_details" style="font-size:16px; color:#fff; margin-top:8px; line-height:1.4;"></div>
 </div>
+
 
 <div class="section-box" id="tmap_section" style="display:none;">
   <h2>T맵 교통 권고</h2>
@@ -336,6 +349,63 @@ function colorizeSlider(el) {
   if (spanId) {
     const s = document.getElementById(spanId);
     if (s) s.style.color = color;
+  }
+}
+
+async function refreshCurrentProfile(){
+  const btn = document.getElementById('btn_refresh_profile');
+  const restoreText = btn ? btn.textContent : '';
+  try{
+    if (btn){ btn.disabled = true; btn.textContent = '↻…'; }
+
+    // 서버 파라미터 로드
+    const r = await fetch('/get_params', { cache:'no-store' });
+    if (!r.ok) throw new Error('HTTP '+r.status);
+    const d = await r.json();
+
+    // 표준화
+    const state = {
+      distanceProfile: canonicalDistance(d.DynamicTRGap || "AUTO"),
+      accelProfile:    canonicalAccel(d.AccelControl || "AUTO"),
+      minTR:           String(d.minTR ?? "1.0"),
+      globalDfMod:     String(d.globalDfMod ?? "1.0"),
+      currentProfile:  d.currentProfile || "custom"
+    };
+
+    // AccelBoost 반영(표시는 select 값 기준이므로 먼저 셋)
+    const boost = pickAccelBoost(d);
+    setSelectValue('accelBoost_select', String(boost));
+    try { localStorage.setItem('accelBoost', String(boost)); } catch(_) {}
+
+    // UI 동기화 (버튼/셀렉트/필터)
+    createProfileButtons(state.currentProfile, lastRoadCategory);
+    createButtons('dist_buttons',  DIST_OPTIONS,  state.distanceProfile);
+    createButtons('accel_buttons', ACCEL_OPTIONS, state.accelProfile);
+    createSelect('minTR_select',    MIN_TR_OPTIONS,    state.minTR);
+    createSelect('globalDF_select', GLOBAL_DF_OPTIONS, state.globalDfMod);
+
+    // 튜닝값은 부드럽게 UI에만 적용 (서버에 다시 저장 X)
+    applyAccelTuningForProfile(state.accelProfile, { persist:false });
+    refreshFilterBadges();
+
+    // 디테일 표시 갱신
+    updateProfileDetails(state.currentProfile, state, latestGpsData);
+
+    // 티맵 섹션 표시/숨김 & 필요시 권고 재취득
+    toggleTmapUI(state.currentProfile === 'tmap');
+    if (isTmapSelected()){
+      restoreCachedDecision();
+      fetchDecision().catch(()=>{});
+    }
+
+    // 선택 동결 살짝(중복 처리 방지)
+    selectionFreezeUntil = Date.now() + 600;
+
+  } catch(e){
+    try { setDecisionStatus('새로고침 실패: '+ e.message); } catch(_){}
+    console.warn('refreshCurrentProfile error:', e);
+  } finally {
+    if (btn){ btn.disabled = false; btn.textContent = restoreText || '↻'; }
   }
 }
 
@@ -1965,6 +2035,9 @@ async function onLoad(){
   startGPSAutoUpdate();
   // startRoadAutoUpdate(); // <-- 제거: 티맵일 때만 enableTrafficPolling()에서 시작
   switchPollingForVisibility();
+
+  const refreshBtn = document.getElementById('btn_refresh_profile');
+  if (refreshBtn) refreshBtn.onclick = refreshCurrentProfile;
 
   if (isTmapSelected()) { fetchDecision().finally(()=>tryAutoApplyIfPossible('onload')); }
 }
