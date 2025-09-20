@@ -589,12 +589,12 @@ def update_params():
     data = load_params()
     new_data = request.json or {}
     keys = ["AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
-            "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile"]
+            "AgilityBump","GlideAggressiveness","JerkLimit"]
     for key in keys:
         if key not in new_data: continue
         val = new_data[key]
         try:
-            if key in ["AccelControl","DynamicTRGap","currentProfile"]:
+            if key in ["AccelControl","DynamicTRGap"]:
                 data[key] = str(val); params.put(key, str(val))
 
             elif key == "minTR":
@@ -604,10 +604,6 @@ def update_params():
             elif key == "globalDfMod":
                 norm = _clamp_float(val, 0.50, 1.50, digits=2)
                 data[key] = norm; params.put(key, norm)
-
-            elif key == "currentProfile":
-                 # UI 전용: 파일에만 저장, Params.put 호출 금지
-                data[key] = str(val)
 
             elif key == "accelBoost":
                 try: iv = int(val)
