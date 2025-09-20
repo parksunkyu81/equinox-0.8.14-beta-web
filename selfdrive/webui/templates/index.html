@@ -852,7 +852,9 @@ function ensureRoadSpan() {
 function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
   const detailsDiv = document.getElementById("profile_details");
 
-  const accelBoostVal = parseInt(document.getElementById("accelBoost_select")?.value || "0", 10);
+  // 부스트 값은 초기 렌더에서 셀렉트가 아직 0일 수 있으므로
+  // 로컬스토리지 폴백까지 처리하는 헬퍼를 사용해 안전하게 가져옵니다.
+  const accelBoostVal = getAccelBoostPercent();
   const agilityVal = document.getElementById("agility_select_adv")?.value ?? "-";
   const glideVal   = document.getElementById("glide_select_adv")?.value ?? "-";
   const jerkVal    = document.getElementById("jerk_select_adv")?.value ?? "-";
@@ -1904,6 +1906,7 @@ async function onLoad(){
     const lb = localStorage.getItem('accelBoost');
     if (lb != null && document.getElementById("accelBoost_select")) {
       document.getElementById("accelBoost_select").value = String(lb);
+      updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
     }
   } catch(_) {}
 
