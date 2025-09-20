@@ -587,19 +587,10 @@ function ensureDecisionBoxSkeleton(){
   box.style.display = "block";
   if (!box.dataset.built){
     box.innerHTML = `
-      <div id="tmap_roadline" style="margin-bottom:8px; line-height:1.6;">
-        <div id="tmap_line1">
-          <strong style="color:orange;">평균 속도 : </strong> km/h,
-          <strong style="color:orange;">혼잡도 : </strong>
-        </div>
-        <div id="tmap_line2">
-          <strong style="color:orange;">도로 유형 : </strong>,
-          <strong style="color:orange;">구간 : </strong>
-        </div>
-        <div id="tmap_line3">
-          <strong style="color:orange;">업데이트 시간 : </strong>
-        </div>
-        <div style="margin-top:6px; border-bottom:1px solid rgba(255,255,255,0.25);"></div>
+      <div id="tmap_roadline" style="margin-bottom:6px;">
+        <div id="tmap_line1"></div>
+        <div id="tmap_line2"></div>
+        <div id="tmap_line3"></div>
       </div>
       <div id="tmap_values"></div>
       <div id="tmap_status" class="small" style="margin-top:6px;color:#ffeb3b;"></div>
@@ -610,6 +601,63 @@ function ensureDecisionBoxSkeleton(){
   return box;
 }
 
+
+// === 혼잡도 → 색상+볼드 뱃지 ===
+// 규칙: free/smooth/green/원활 → "원활"(초록)
+//       slow/yellow/서행       → "서행"(노랑)
+//       delay/moderate/지체    → "지체"(주황)
+//       congest/jam/red/정체   → "정체"(빨강)
+// 숫자형도 대략적으로 등급화(0~1, 0~10, 0~100 모두 대응)
+function congestionToBadge(val){
+  const toStr = (v)=> (v==null ? "" : String(v)).toLowerCase();
+  const s = toStr(val).trim();
+
+  // 숫자 해석(퍼센트/지수/비율 추정)
+  const num = parseFloat(s);
+  let labelByNumber = null;
+  if (!Number.isNaN(num)) {
+    let n = num;
+    // 0~1 비율처럼 보이면 0~100으로 환산
+    if (n >= 0 && n <= 1) n = n * 100;
+    // 0~10 (jam factor류)처럼 보이면 0~100 환산
+    if (num <= 10 && s.indexOf('.') !== -1) n = (num / 10) * 100;
+
+    if      (n <= 25) labelByNumber = "원활";
+    else if (n <= 50) labelByNumber = "서행";
+    else if (n <= 75) labelByNumber = "지체";
+    else              labelByNumber = "정체";
+  }
+
+  // 문자열 규칙(요청하신 정규식 규칙 그대로)
+  const fromRegex = (() => {
+    if (/(free|smooth|green|원활)/i.test(s))   return "원활";
+    if (/(slow|yellow|서행)/i.test(s))         return "서행";
+    if (/(delay|moderate|지체)/i.test(s))      return "지체";
+    if (/(congest|jam|red|정체)/i.test(s))     return "정체";
+    return null;
+  })();
+
+  const label = fromRegex || labelByNumber || "-";
+  const color = ({
+    "원활": "#4caf50",  // green
+    "서행": "#ffeb3b",  // yellow
+    "지체": "#ff9800",  // orange
+    "정체": "#ff5252"   // red
+  })[label] || "#ccc";
+
+  return `<b style="color:${color}">${label}</b>`;
+}
+
+// 도로유형 한글화(없어서 에러 나던 부분 보강)
+function roadTypeToKo(t){
+  const s = String(t ?? "").toLowerCase();
+  if (!s) return "-";
+  if (/(motor|highway|exp|고속)/.test(s)) return "고속도로";
+  if (/(city|urban|local|시내|국도|지방)/.test(s)) return "도시부/일반도로";
+  return s; // 모르면 원문
+}
+
+
 function setDecisionRoadLine(basis){
   ensureDecisionBoxSkeleton();
   const l1 = document.getElementById("tmap_line1");
@@ -617,17 +665,17 @@ function setDecisionRoadLine(basis){
   const l3 = document.getElementById("tmap_line3");
   if (!l1 || !l2 || !l3) return;
 
-  const speed = (basis && basis.speed!=null) ? `${Math.round(basis.speed)} km/h` : ` km/h`;
-  const cong  = congestionToKo(basis?.congestion);
+  const speed = (basis && basis.speed!=null) ? `${Math.round(basis.speed)} km/h` : `- km/h`;
+  const congBadge = congestionToBadge(basis?.congestion);
   const rtype = roadTypeToKo(basis?.roadType);
-  const dist  = (basis && basis.distance!=null) ? `${Math.round(basis.distance)} m` : ``;
-  const stamp = formatUpdateTime(basis?.updateTime); // API값만 사용
+  const dist  = (basis && basis.distance!=null) ? `${Math.round(basis.distance)} m` : `-`;
+  const stamp = formatUpdateTime(basis?.updateTime);
 
-  l1.innerHTML = `<strong style="color:orange;">평균 속도 : </strong> ${speed} &nbsp;&nbsp;&nbsp; <strong style="color:orange;">혼잡도 : </strong> ${cong}`;
-  l2.innerHTML = `<strong style="color:orange;">도로 유형 : </strong> ${rtype} &nbsp;&nbsp;&nbsp; <strong style="color:orange;">구간 : </strong> ${dist}`;
-  l3.innerHTML = `<strong style="color:orange;">업데이트 시간 : </strong>${stamp}`;
+  // 혼잡도는 색상/볼드가 들어가므로 innerHTML 사용
+  l1.innerHTML = `평균 속도: ${speed} &nbsp;&nbsp;&nbsp; 혼잡도 : ${congBadge}`;
+  l2.textContent = `도로 유형 : ${rtype} &nbsp;&nbsp;&nbsp; 구간 : ${dist}`;
+  l3.textContent = `업데이트 시간 : ${stamp}`;
 }
-
 
 function congestionToKo(v){
   if (v == null) return "-";
