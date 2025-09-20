@@ -588,7 +588,7 @@ def get_params(): return jsonify(load_params())
 def update_params():
     data = load_params()
     new_data = request.json or {}
-    keys = ["AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
+    keys = ["AccelControl","DynamicTRGap","minTR","globalDfMod",
             "AgilityBump","GlideAggressiveness","JerkLimit"]
     for key in keys:
         if key not in new_data: continue
@@ -604,12 +604,6 @@ def update_params():
             elif key == "globalDfMod":
                 norm = _clamp_float(val, 0.50, 1.50, digits=2)
                 data[key] = norm; params.put(key, norm)
-
-            elif key == "accelBoost":
-                try: iv = int(val)
-                except Exception: iv = 0
-                iv = iv if iv in (0,5,10,15) else 0
-                data[key] = iv; params.put(key, str(iv))
 
             elif key == "AgilityBump":
                 norm = _clamp_float(val, 0.00, 0.10, digits=2)
