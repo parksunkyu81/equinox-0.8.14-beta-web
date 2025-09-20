@@ -619,36 +619,25 @@ function formatRoadSummary(b){
 }
 
 function setDecisionRoadLine(basis){
-  const box = ensureDecisionBoxSkeleton(); if (!box) return;
-  const el  = document.getElementById("tmap_roadline"); if (!el) return;
+  ensureDecisionBoxSkeleton();
+  const l1 = document.getElementById("tmap_line1");
+  const l2 = document.getElementById("tmap_line2");
+  const l3 = document.getElementById("tmap_line3");
+  if (!l1 || !l2 || !l3) return;
 
-  // 혹시 남아있을지도 모를 small 제거 + 명시 스타일 적용
-  el.classList.remove('small');
-  el.style.fontSize = '1.2em';   // = 120%
-  el.style.color = '#fff';
-  el.style.opacity = '1';        // 부모 opacity 영향이 없도록(부모가 small이면 제거한 상태)
+  const speed = (basis && basis.speed!=null) ? `${Math.round(basis.speed)} km/h` : `- km/h`;
+  const cong  = congestionToKo(basis?.congestion);
+  const rtype = roadTypeToKo(basis?.roadType);
+  const dist  = (basis && basis.distance!=null) ? `${Math.round(basis.distance)} m` : `-`;
 
-  const text = (() => {
-    if (!basis) return "데이터 없음";
-    const speed      = basis.speed!=null ? `${Math.round(basis.speed)} km/h` : "-";
-    const congestion = basis.congestion!=null ? `${basis.congestion}` : "-";
-    const roadType   = basis.roadType ?? "-";
-    const distance   = basis.distance!=null ? `${Math.round(basis.distance)} m` : "-";
-    const stamp      = basis.updateTime ? basis.updateTime : new Date().toLocaleString();
-    const label      = basis.updateTime ? "업데이트" : "수신";
-    return `[속도] ${speed}, [혼잡도] ${congestion}, [도로유형] ${roadType}, [구간] ${distance}, [${label}] ${stamp}`;
-  })();
+  // ✅ API에서 받은 updateTime만 사용, 없으면 "-"
+  const stamp = formatUpdateTime(basis?.updateTime);
 
-  const html = `
-    ${text}
-    <div style="margin-top:6px; border-bottom:1px solid rgba(255,255,255,0.25);"></div>
-  `;
-
-  if (lastRenderKeys.road !== html){
-    el.innerHTML = html;
-    lastRenderKeys.road = html;
-  }
+  l1.textContent = `속도: ${speed}, 혼잡도 : ${cong}`;
+  l2.textContent = `도로유형 : ${rtype}, 구간 : ${dist}`;
+  l3.textContent = `업데이트 : ${stamp}`;
 }
+
 
 function setDecisionValues(dec){
   const box = ensureDecisionBoxSkeleton(); if (!box) return;
@@ -775,11 +764,9 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span><br>
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
     <strong style="color:orange;">Filters:</strong>
-    <p style="margin:4px 0 0px;">
       <span id="profile_agility" style="color:#fff;">Agility ${agilityVal}</span>,
       <span id="profile_glide"   style="color:#fff;">Glide ${glideVal}</span>,
-      <span id="profile_jerk"    style="color:#fff;">Jerk ${jerkVal} m/s³</span>
-    </p>
+      <span id="profile_jerk"    style="color:#fff;">Jerk ${jerkVal}</span>
     <strong style="color:orange;">GPS:</strong> <span id="profile_gps" style="color:#fff;">${gpsText}</span><br>
     <strong style="color:orange;">도로 구분:</strong> <span id="profile_roadtype" style="color:#fff;">${roadTypeText}</span><br>
     <strong style="color:orange;">현재 속도 :</strong> <span id="profile_speed" style="color:#fff;">${speedText}</span>
@@ -1593,6 +1580,30 @@ function startBackgroundWorker(){
     }
   };
 }
+
+function pad2(n){ return String(n).padStart(2,'0'); }
+function fmtYmdHms(d){
+  return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())} `
+       + `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+/** API의 updateTime만 표시. 현재시간으로 대체하지 않음 */
+function formatUpdateTime(u){
+  if (u == null) return "-";
+
+  // 숫자(초/밀리초) 또는 숫자형 문자열
+  if (typeof u === "number" || (typeof u === "string" && /^\d+(\.\d+)?$/.test(u.trim()))){
+    const num = typeof u === "number" ? u : parseFloat(u.trim());
+    const ms  = num < 1e12 ? num * 1000 : num; // 10^12보다 작으면 epoch seconds로 간주
+    const d = new Date(ms);
+    return isNaN(d.getTime()) ? String(u) : fmtYmdHms(d);
+  }
+
+  // 일반 날짜 문자열(ISO 등)
+  const d = new Date(String(u));
+  return isNaN(d.getTime()) ? String(u) : fmtYmdHms(d);
+}
+
 function stopBackgroundWorker(){
   if (!bgWorker) return;
   try { bgWorker.postMessage('shutdown'); } catch(_) {}
