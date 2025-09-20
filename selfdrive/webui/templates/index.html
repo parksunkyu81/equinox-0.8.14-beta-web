@@ -45,6 +45,40 @@ p { color: #ccc; }
 .small { font-size: 12px; opacity: 0.75; }
 .inline-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .box { background:#222; border:1px solid #555; border-radius:8px; padding:10px; font-size:14px; }
+
+/* === 색상 슬라이더 지원 === */
+input[type="range"] {
+  position: relative;
+  background: #444; /* JS가 inline-gradient로 덮어씀 */
+  border-radius: 6px;
+}
+
+/* 비활성화여도 컬러가 죽지 않게 */
+input[type="range"][disabled] { opacity: 1; filter: none; }
+
+/* WebKit (Chrome/Edge/Android) 트랙/썸 */
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 12px; border-radius: 6px; background: transparent;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: var(--thumb-color, #fff); border: 0;
+  margin-top: -3px; /* 트랙 가운데 정렬 */
+}
+
+/* Firefox */
+input[type="range"]::-moz-range-track {
+  height: 12px; border-radius: 6px; background: #444;
+}
+input[type="range"]::-moz-range-progress {
+  height: 12px; border-radius: 6px; background: var(--range-progress, #888);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 18px; height: 18px; border-radius: 50%;
+  background: var(--thumb-color, #fff); border: 0;
+}
+
 </style>
 </head>
 <body>
@@ -238,6 +272,43 @@ function normalize(v){ return String(v ?? "").trim().toUpperCase(); }
 function canonicalDistance(v){ const k = normalize(v); return DIST_ALIASES[k] || (DIST_OPTIONS.includes(k) ? k : "AUTO"); }
 function canonicalAccel(v){ const k = normalize(v); return ACCEL_ALIASES[k] || (ACCEL_OPTIONS.includes(k) ? k : "AUTO"); }
 function toNum(v){ const n = Number(v); return Number.isFinite(n) ? n : null; }
+
+// 값에 따라 슬라이더 트랙/썸을 컬러링 (빨강→초록, 좌저/우고)
+function colorizeSlider(el) {
+  if (!el) return;
+  const min = parseFloat(el.min);
+  const max = parseFloat(el.max);
+  const val = parseFloat(el.value);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || !Number.isFinite(val)) return;
+
+  const ratio = Math.max(0, Math.min(1, (val - min) / (max - min)));
+  const pct = (ratio * 100).toFixed(1);
+
+  // 0 → 빨강(0deg), 1 → 초록(120deg)
+  const hue = Math.round(120 * ratio);
+  const color = `hsl(${hue}, 85%, 50%)`;
+
+  // WebKit: 요소 배경을 그라디언트로 채워 진행도 표현
+  el.style.background = `linear-gradient(90deg, ${color} 0%, ${color} ${pct}%, #444 ${pct}%, #444 100%)`;
+  // 썸/파폭 진행도 색상 변수
+  el.style.setProperty('--thumb-color', color);
+  el.style.setProperty('--range-progress', color);
+
+  // 값 텍스트 색도 살짝 맞춰줌
+  const spanId =
+    el.id === 'brake_slider' ? 'brake_val' :
+    el.id === 'accel_slider' ? 'accel_val' : null;
+  if (spanId) {
+    const s = document.getElementById(spanId);
+    if (s) s.style.color = color;
+  }
+}
+
+// 두 슬라이더 모두 재도색
+function refreshDriverSlidersColor() {
+  colorizeSlider(document.getElementById('brake_slider'));
+  colorizeSlider(document.getElementById('accel_slider'));
+}
 
 function timeoutFetch(url, opts = {}) {
   const ctrl = new AbortController();
@@ -717,6 +788,8 @@ async function loadDriverStyle(){
     document.getElementById('accel_val').textContent = Number(d.accel_bias).toFixed(2);
     document.getElementById('brake_slider').value = d.brake_bias;
     document.getElementById('accel_slider').value = d.accel_bias;
+    // ▼ 추가: 값 반영 직후 색상 업데이트
+    refreshDriverSlidersColor();
     driverFailCount = 0;
   }catch(e){
     driverFailCount++;
@@ -1612,6 +1685,12 @@ async function onLoad(){
     HYDRATING = false;
     updateApplyButtonEnabled();
     refreshFilterBadges();
+
+    await loadAccelBoost();
+    bindAccelBoost();
+
+    // 초기 색상 1회 보강
+    refreshDriverSlidersColor();
 
   }catch(e){}
 
