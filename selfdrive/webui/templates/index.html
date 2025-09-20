@@ -672,9 +672,9 @@ function setDecisionRoadLine(basis){
   const stamp = formatUpdateTime(basis?.updateTime);
 
   // 혼잡도는 색상/볼드가 들어가므로 innerHTML 사용
-  l1.innerHTML = `평균 속도: ${speed} &nbsp;&nbsp;&nbsp; 혼잡도 : ${congBadge}`;
-  l2.innerHTML = `도로 유형 : ${rtype} &nbsp;&nbsp;&nbsp; 구간 : ${dist}`;
-  l3.innerHTML = `업데이트 시간 : ${stamp}`;
+  l1.innerHTML = `<b style="color:orange">평균 속도 : </b> ${speed} &nbsp;&nbsp;&nbsp; <b style="color:orange">혼잡도 : </b> ${congBadge}`;
+  l2.innerHTML = `<b style="color:orange">도로 유형 : </b> ${rtype} &nbsp;&nbsp;&nbsp; <b style="color:orange">구간  : </b> ${dist}`;
+  l3.innerHTML = `<b style="color:orange">업데이트 시간 : </b> ${stamp}`;
 }
 
 function congestionToKo(v){
