@@ -949,13 +949,17 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     }
   }
 
+  const minTRDisp = toFixed1Str(state.minTR);
+  const gdfDisp   = toFixed1Str(state.globalDfMod);
+
+
   detailsDiv.innerHTML = `
     <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
     <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance" style="color:#fff;">${state.distanceProfile}</span><br>
     <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel" style="color:#fff;">${state.accelProfile}</span><br>
     <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost" style="color:#fff;">${accelBoostVal}%</span><br>
-    <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span><br>
-    <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
+    <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${minTRDisp}</span><br>
+    <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${gdfDisp}</span><br>
     <strong style="color:orange;">Filters:</strong>
       <span id="profile_agility" style="color:#fff;">Agility ${agilityVal}</span>,
       <span id="profile_glide"   style="color:#fff;">Glide ${glideVal}</span>,
@@ -1837,6 +1841,12 @@ function startDecisionAutoUpdate(intervalMs = DECISION_POLL_MS_VISIBLE){
   tick();
   decisionInterval = setInterval(tick, intervalMs);
 }
+
+function toFixed1Str(v){
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toFixed(1) : String(v ?? "");
+}
+
 function switchPollingForVisibility(){
   const visible = document.visibilityState === 'visible';
   if (visible){
@@ -1971,8 +1981,8 @@ async function onLoad(){
     const state = {
       distanceProfile: canonicalDistance(d.DynamicTRGap || "AUTO"),
       accelProfile:    canonicalAccel(d.AccelControl || "AUTO"),
-      minTR:           String(d.minTR || "1.0"),
-      globalDfMod:     String(d.globalDfMod || "1.0"),
+      minTR:           toFixed1Str(d.minTR ?? "1.0"),
+      globalDfMod:     toFixed1Str(d.globalDfMod ?? "1.0"),
       currentProfile:  d.currentProfile || "custom"
     };
     bootState = state; // ⬅ 여기 저장
