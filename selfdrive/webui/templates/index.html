@@ -589,15 +589,15 @@ function ensureDecisionBoxSkeleton(){
     box.innerHTML = `
       <div id="tmap_roadline" style="margin-bottom:8px; line-height:1.6;">
         <div id="tmap_line1">
-          <strong style="color:#ff9800;">평균 속도 : </strong> km/h,
-          <strong style="color:#ff9800;">혼잡도 : </strong>
+          <strong style="color:orange;">평균 속도 : </strong> km/h,
+          <strong style="color:orange;">혼잡도 : </strong>
         </div>
         <div id="tmap_line2">
-          <strong style="color:#ff9800;">도로 유형 : </strong>,
-          <strong style="color:#ff9800;">구간 : </strong>
+          <strong style="color:orange;">도로 유형 : </strong>,
+          <strong style="color:orange;">구간 : </strong>
         </div>
         <div id="tmap_line3">
-          <strong style="color:#ff9800;">업데이트 시간 : </strong>
+          <strong style="color:orange;">업데이트 시간 : </strong>
         </div>
         <div style="margin-top:6px; border-bottom:1px solid rgba(255,255,255,0.25);"></div>
       </div>
@@ -608,28 +608,6 @@ function ensureDecisionBoxSkeleton(){
     lastRenderKeys = { road:'', values:'', status:'' };
   }
   return box;
-}
-
-
-function formatRoadSummary(b){
-  const text = (() => {
-    if (!b) return "데이터 없음";
-    const speed      = b.speed!=null ? `${Math.round(b.speed)} km/h` : "-";
-    const congestion = b.congestion!=null ? `${b.congestion}` : "-";
-    const roadType   = b.roadType ?? "-";
-    const distance   = b.distance!=null ? `${Math.round(b.distance)} m` : "-";
-    const stamp      = b.updateTime ? b.updateTime : new Date().toLocaleString();
-    const label      = b.updateTime ? "업데이트" : "수신";
-    return `[속도] ${speed}, [혼잡도] ${congestion}, [도로유형] ${roadType}, [구간] ${distance}, [${label}] ${stamp}`;
-  })();
-
-  // 값 표시(120%, 흰색) + 하단 구분선 추가
-  return `
-    <div style="font-size:120%; color:#fff;">
-      ${text}
-      <div style="margin-top:6px; border-bottom:1px solid rgba(255,255,255,0.25);"></div>
-    </div>
-  `;
 }
 
 function setDecisionRoadLine(basis){
