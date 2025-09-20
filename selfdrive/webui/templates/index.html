@@ -588,9 +588,10 @@ function ensureDecisionBoxSkeleton(){
   if (!box.dataset.built){
     box.innerHTML = `
       <div id="tmap_roadline" style="margin-bottom:6px;">
-        <div id="tmap_line1"></div>
-        <div id="tmap_line2"></div>
-        <div id="tmap_line3"></div>
+        <div id="tmap_line1" style="margin-bottom:4px;"></div>
+        <div id="tmap_line2" style="margin-bottom:4px;"></div>
+        <div id="tmap_line3"
+             style="margin-bottom:6px; padding-bottom:6px; border-bottom:1px solid rgba(255,255,255,0.25);"></div>
       </div>
       <div id="tmap_values"></div>
       <div id="tmap_status" class="small" style="margin-top:6px;color:#ffeb3b;"></div>
