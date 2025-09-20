@@ -619,6 +619,7 @@ def update_params():
 
         except Exception as e:
             print(f"Error updating {key}: {e}")
+    print("saving params data : ", data)
     save_params(data)
     return jsonify({"status":"ok"})
 
