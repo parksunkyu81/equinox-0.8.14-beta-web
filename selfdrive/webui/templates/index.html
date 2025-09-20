@@ -391,23 +391,33 @@ function getCurrentState(){
 }
 
 let saveTimer = null;
+
 async function saveCurrentState(profileName){
   const state = getCurrentState();
   const jsonBody = { currentProfile: profileName, ...state };
-  const accelBoost = getAccelBoostPercent(); // ★ 추가
+  const accelBoost = getAccelBoostPercent();
+
   const paramsBody = {
     AccelControl: state.accelProfile,
     DynamicTRGap: state.distanceProfile,
     minTR: state.minTR,
     globalDfMod: state.globalDfMod,
-    AccelBoost: accelBoost
+    AccelBoost: accelBoost,
+    accelBoost: accelBoost
   };
+
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async ()=>{
     try { await fetch("/update_json",  { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(jsonBody)  }); } catch(_) {}
-    try { await fetch("/update_params",{ method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(paramsBody) }); } catch(_) {}
+    try { await postParamsMerge(paramsBody); } catch(_) {}
+    // ▼ 로컬 백업
+    try {
+      localStorage.setItem('currentProfile', profileName);
+      localStorage.setItem('accelBoost', String(accelBoost));
+    } catch(_) {}
   }, 80);
 }
+
 
 // ===== 프로파일 버튼 =====
 const CITY_KEYS = ["city_heavy","city_free","auto_city"];
@@ -602,6 +612,34 @@ function ensureDecisionBoxSkeleton(){
   return box;
 }
 
+// 현재 선택된 프로파일 키(tmap/custom 등) 추출
+function getSelectedProfileKey(){
+  const btn = document.querySelector("#profile_buttons .selected");
+  const label = btn?.textContent?.trim();
+  return label ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || "custom") : "custom";
+}
+
+// 백엔드가 replace 방식이어도 안전하게 병합 저장 시도
+async function postParamsMerge(obj){
+  // 1차: JSON
+  try{
+    const r = await fetch("/update_params", {
+      method: "POST",
+      headers: { "Content-Type":"application/json" },
+      body: JSON.stringify(obj)
+    });
+    if (r.ok) return true;
+  }catch(_){}
+
+  // 2차: FormData (일부 서버는 form만 받음)
+  try{
+    const fd = new FormData();
+    Object.entries(obj).forEach(([k,v]) => fd.append(k, String(v)));
+    const r2 = await fetch("/update_params", { method:"POST", body: fd });
+    return r2.ok;
+  }catch(_){}
+  return false;
+}
 
 // === 혼잡도 → 색상+볼드 뱃지 ===
 // 규칙: free/smooth/green/원활 → "원활"(초록)
@@ -1019,7 +1057,6 @@ async function loadAccelBoost(){
   updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
 }
 
-// 전체 교체
 function bindAccelBoost(){
   const sel = document.getElementById("accelBoost_select");
   if (!sel) return;
@@ -1027,41 +1064,41 @@ function bindAccelBoost(){
   sel.addEventListener("change", async ()=>{
     const val = parseInt(sel.value||"0",10);
 
-    // 1차: JSON + AccelBoost 키로 전송
-    let ok = false;
-    try{
-      const r = await fetch("/update_params", {
-        method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ AccelBoost: val })
-      });
-      ok = r.ok;
-    }catch(_){}
+    // 현재 UI 상태와 프로파일
+    const state = getCurrentState();
+    const profileKey = getSelectedProfileKey();
 
-    // 2차: 실패 시 폼데이터로도 한 번 더 시도 (백엔드에 따라 form 파서만 여는 경우가 있어요)
-    if (!ok) {
-      try{
-        const fd = new FormData();
-        fd.append("AccelBoost", String(val));
-        const r2 = await fetch("/update_params", { method:"POST", body: fd });
-        ok = r2.ok;
-      }catch(e){
-        console.warn("Error updating AccelBoost:", e);
-      }
-    }
+    // 서버에 '치환'되어도 안전하도록 전체 상태 + 부스트 동시 전송
+    const body = {
+      // 현재 상태 유지
+      AccelControl: state.accelProfile,
+      DynamicTRGap: state.distanceProfile,
+      minTR:        state.minTR,
+      globalDfMod:  state.globalDfMod,
+      currentProfile: profileKey,
 
-    // 로컬에도 보관
-    try { localStorage.setItem('accelBoost', String(val)); } catch(_){}
+      // 부스트 키는 대/소문자 모두
+      AccelBoost: val,
+      accelBoost: val
+    };
+
+    const ok = await postParamsMerge(body);
+    if (!ok) console.warn("Failed to persist AccelBoost with merge body");
+
+    // 로컬에도 보관(이중 안전장치)
+    try {
+      localStorage.setItem('accelBoost', String(val));
+      localStorage.setItem('currentProfile', profileKey);
+    } catch(_) {}
 
     // 필터 즉시 재적용 + 표시 갱신
     applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: true });
-    const selectedBtn = document.querySelector("#profile_buttons .selected");
-    const currentKey = selectedBtn
-      ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
-      : "custom";
+
+    const currentKey = getSelectedProfileKey();
     updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
   });
 }
+
 
 
 // ===== 트래픽 권고 엔드포인트: 로컬 우선 + 병렬 레이스 =====
@@ -1536,26 +1573,46 @@ function createSelectSimple(selectId, options, selectedValue, onChange){
   });
   if (onChange) select.onchange = onChange;
 }
+
 async function adv_saveParams(){
   const agility = document.getElementById("agility_select_adv")?.value;
   const glide   = document.getElementById("glide_select_adv")?.value;
   const jerk    = document.getElementById("jerk_select_adv")?.value;
+
+  const state = getCurrentState();
+  const profileKey = getSelectedProfileKey();
+  const boost = getAccelBoostPercent();
+
+  // 병합 저장 본문 (치환형 서버 대비)
+  const body = {
+    // 이번에 바꾸는 고급 필터
+    AgilityBump: agility,
+    GlideAggressiveness: glide,
+    JerkLimit: jerk,
+
+    // 현재 상태/프로파일도 같이
+    AccelControl: state.accelProfile,
+    DynamicTRGap: state.distanceProfile,
+    minTR:        state.minTR,
+    globalDfMod:  state.globalDfMod,
+    currentProfile: profileKey,
+
+    // 부스트도 유지(대/소문자)
+    AccelBoost: boost,
+    accelBoost: boost
+  };
+
   try{
-    await fetch("/update_params", {
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({ AgilityBump: agility, GlideAggressiveness: glide, JerkLimit: jerk })
-    });
+    await postParamsMerge(body);
   }catch(e){}
+
   refreshFilterBadges();
-  try{
-    const selectedBtn = document.querySelector("#profile_buttons .selected");
-    const label = selectedBtn?.textContent?.trim();
-    const key = label ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || "custom") : "custom";
-    updateProfileDetails(key, getCurrentState(), latestGpsData);
-  }catch(e){}
+  try {
+    updateProfileDetails(profileKey, state, latestGpsData);
+  } catch(e) {}
   refreshFilterBadges();
 }
+
 function setSelectValue(selectId, value) {
   const sel = document.getElementById(selectId);
   if (!sel) return;
@@ -1836,6 +1893,17 @@ async function onLoad(){
     refreshDriverSlidersColor();
 
   }catch(e){}
+
+  try {
+    const lp = localStorage.getItem('currentProfile');
+    if ((!state.currentProfile || state.currentProfile === 'custom') && lp) {
+      state.currentProfile = lp;
+    }
+    const lb = localStorage.getItem('accelBoost');
+    if (lb != null && document.getElementById("accelBoost_select")) {
+      document.getElementById("accelBoost_select").value = String(lb);
+    }
+  } catch(_) {}
 
   await loadAccelBoost();
   bindAccelBoost();
