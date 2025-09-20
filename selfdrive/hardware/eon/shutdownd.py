@@ -24,7 +24,7 @@ def main():
         params.put("LastSystemShutdown", f"'{prop}' {datetime.datetime.now()}")
         os.sync()
 
-        time.sleep(120)
+        #time.sleep(120)
         cloudlog.error('shutdown false positive')
         break
 
