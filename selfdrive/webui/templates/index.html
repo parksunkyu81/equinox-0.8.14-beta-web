@@ -623,9 +623,9 @@ function setDecisionRoadLine(basis){
   const dist  = (basis && basis.distance!=null) ? `${Math.round(basis.distance)} m` : ``;
   const stamp = formatUpdateTime(basis?.updateTime); // API값만 사용
 
-  l1.innerHTML = `<strong style="color:#ff9800;">평균 속도 : </strong> ${speed}, <strong style="color:#ff9800;">혼잡도 : </strong> ${cong}`;
-  l2.innerHTML = `<strong style="color:#ff9800;">도로 유형 : </strong> ${rtype}, <strong style="color:#ff9800;">구간 : </strong> ${dist}`;
-  l3.innerHTML = `<strong style="color:#ff9800;">업데이트 시간 : </strong>${stamp}`;
+  l1.innerHTML = `<strong style="color:orange;">평균 속도 : </strong> ${speed}, <strong style="color:orange;">혼잡도 : </strong> ${cong}`;
+  l2.innerHTML = `<strong style="color:orange;">도로 유형 : </strong> ${rtype}, <strong style="color:orange;">구간 : </strong> ${dist}`;
+  l3.innerHTML = `<strong style="color:orange;">업데이트 시간 : </strong>${stamp}`;
 }
 
 
