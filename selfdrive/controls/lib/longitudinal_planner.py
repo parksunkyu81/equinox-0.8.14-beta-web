@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import math
 import numpy as np
-import time  # [ADD]
+import time
 from common.numpy_fast import interp
 
 import cereal.messaging as messaging
@@ -19,15 +19,16 @@ from common.params import Params
 LON_MPC_STEP = 0.2
 AWARENESS_DECEL = -0.2
 
+# ---- 저속 우/좌회전 시 ‘멍때림’ 방지용 바닥값 ----
+TURN_CRAWL_SPEED_MAX = 4.5   # m/s (~16.2 km/h)
+TURN_CRAWL_AX_MIN    = 0.25  # m/s^2 (아주 보수적 크롤 가속 하한)
+
 """
 음수 값은 감속(브레이크·엔진브레이크).
 
 ECO: -4.0 ~ -3.0 → 상대적으로 완만한 감속.
-
 NORMAL: -4.2 ~ -3.2 → ECO보다 약간 강함.
-
 SPORT: -4.5 ~ -3.5 → 가장 강한 감속 → 급제동 가능.
-
 TRAFFIC: -4.0 ~ -3.2 → ECO랑 비슷하지만 중간대에서 더 강함(막히는 도로 대응).
 """
 # =========================================================
@@ -89,6 +90,10 @@ def engine_brake_min(v_ego_kph: float, has_lead: bool) -> float:
   return A_MIN_SOFT
 
 def calc_cruise_accel_limits(v_ego: float, has_lead: bool):
+  """
+  a_max는 has_lead에 따라 FOLLOW/NOLEAD 테이블을 선택.
+  AUTO 모드일 때만 DriverAccelStyle(0.7~1.2)을 곱해 운전자 성향을 반영.
+  """
   profile = get_accel_profile()
   v_ego_kph = v_ego * CV.MS_TO_KPH
 
@@ -97,31 +102,42 @@ def calc_cruise_accel_limits(v_ego: float, has_lead: bool):
 
   # ---- accel_max ----
   if profile == "AUTO":
-      # 운전자 스타일 Params 반영 (0.7~1.2)
       try:
           style_val = float(Params().get("DriverAccelStyle", encoding="utf8"))
       except Exception:
           style_val = 1.0
-      tbl = MODE_TABLES["TRAFFIC"]  # AUTO 모드일 경우, 기본은 "TRAFFIC" 테이블 사용
-      a_cruise_max_follow = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_FOLLOW"])
-      a_cruise_max_nolead = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_NOLEAD"])
-      a_cruise_max = min(a_cruise_max_follow, a_cruise_max_nolead) * style_val  # style_val 곱해서 운전자 성향 반영
+      tbl = MODE_TABLES["TRAFFIC"]
+      a_follow  = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_FOLLOW"])
+      a_nolead  = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_NOLEAD"])
+      a_cruise_max = (a_follow if has_lead else a_nolead) * style_val
   else:
-      tbl = MODE_TABLES[profile]  # 운전자 성향은 반영하지 않음
-      a_cruise_max_follow = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_FOLLOW"])
-      a_cruise_max_nolead = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_NOLEAD"])
-      a_cruise_max = min(a_cruise_max_follow, a_cruise_max_nolead)
+      tbl = MODE_TABLES[profile]
+      a_follow  = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_FOLLOW"])
+      a_nolead  = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_NOLEAD"])
+      a_cruise_max = (a_follow if has_lead else a_nolead)
 
   return [a_cruise_min, a_cruise_max]
 
-def limit_accel_in_turns(v_ego, angle_steers, a_target, CP):
+def limit_accel_in_turns_curv(v_ego: float, curvature: float, a_target: list, CP):
+  """
+  곡률 기반 횡가속(a_y)으로 총가속 예산 내에서 종가속 허용치를 계산.
+  저속 큰 회전에서 '멍때림' 방지를 위해 a_x_allowed에 보수적 바닥값을 둔다.
+  """
   profile = get_accel_profile()
-  tbl = MODE_TABLES["TRAFFIC"] if profile=="AUTO" else MODE_TABLES[profile]
+  tbl = MODE_TABLES["TRAFFIC"] if profile == "AUTO" else MODE_TABLES[profile]
+
   v_ego_kph = v_ego * CV.MS_TO_KPH
   a_total_max = interp(v_ego_kph, tbl["A_TOTAL_MAX_BP"], tbl["A_TOTAL_MAX_V"])
-  a_y = v_ego ** 2 * angle_steers * CV.DEG_TO_RAD / (CP.steerRatio * CP.wheelbase)
-  a_x_allowed = math.sqrt(max(a_total_max ** 2 - a_y ** 2, 0.))
-  return [a_target[0], min(a_target[1], a_x_allowed)]
+
+  a_y = abs((v_ego ** 2) * float(curvature))
+  a_x_allowed = math.sqrt(max(a_total_max ** 2 - a_y ** 2, 0.0))
+
+  # 저속 회전 ‘멍때림’ 방지: 최소한의 크롤 가속 허용
+  if v_ego < TURN_CRAWL_SPEED_MAX:
+    a_x_allowed = max(a_x_allowed, TURN_CRAWL_AX_MIN)
+
+  a_max_out = min(a_target[1], a_x_allowed)
+  return [a_target[0], a_max_out]
 
 def limit_stop_acceleration(v_ego, a_target):
   if v_ego < 0.5:
@@ -164,7 +180,6 @@ class Planner:
       return
     self._last_tune_t = now
 
-    # clip to expected ranges
     a = self._read_param_float("AgilityBump", 0.02)
     g = self._read_param_float("GlideAggressiveness", 0.50)
     j = self._read_param_float("JerkLimit", 3.00)
@@ -173,29 +188,24 @@ class Planner:
     self.glide_aggr   = max(0.0, min(1.00, g))
     self.jerk_limit   = max(1.0, min(5.0,  j))
 
-    # MPC에 저크 한계 전달 (메서드가 있는 경우에만)
+    # MPC에 저크 한계 전달
     if hasattr(self.mpc, "set_jerk_limit"):
-      try:
-        self.mpc.set_jerk_limit(self.jerk_limit)
-      except Exception:
-        pass
+      try: self.mpc.set_jerk_limit(self.jerk_limit)
+      except Exception: pass
     elif hasattr(self.mpc, "jerk_limit"):
-      # 속성 방식으로 사용하는 구현을 대비
-      try:
-        self.mpc.jerk_limit = self.jerk_limit
-      except Exception:
-        pass
+      try: self.mpc.jerk_limit = self.jerk_limit
+      except Exception: pass
 
   def _apply_glide_agility_to_limits(self, v_ego: float, v_cruise: float, has_lead: bool, a_limits: list) -> list:
     """
     AgilityBump, GlideAggressiveness로 a_max(가속 상한)를 보정.
     - AgilityBump: 저속/재가속에서 a_max에 소폭 가산 (즉각성 +)
-    - GlideAggressiveness: 앞차 없고 목표속도와 근접/초과 시 a_max를 축소 (코스팅 유지)
+    - GlideAggressiveness: 앞차 없고 목표속도 근접/초과 시 a_max 축소 (코스팅 유지)
     """
     a_min, a_max = a_limits[0], a_limits[1]
     v_kph = v_ego * CV.MS_TO_KPH
 
-    # --- Agility: 저속일수록 가산치 조금 더 ---
+    # Agility: 저속일수록 가산
     if v_kph < 20.0:
       a_max += self.agility_bump * 0.6
     elif v_kph < 50.0:
@@ -203,13 +213,11 @@ class Planner:
     else:
       a_max += self.agility_bump * 0.2
 
-    # --- Glide: 앞차 없고 목표속도에 근접/초과면 상한 축소 ---
+    # Glide: 앞차 없고 목표속도 근접/초과면 상한 축소
     if not has_lead:
       speed_err = v_cruise - v_ego  # m/s
-      # 목표에 매우 근접(±0.3m/s)이거나 이미 약간 초과(음수)면 재가속 억제
       if speed_err <= 0.3:
-        # 축소 비율: 최대 50%까지 (glide=1.0일 때), 너무 작아지지 않게 하한 0.3 유지
-        scale = max(0.30, 1.0 - 0.5 * self.glide_aggr)
+        scale = max(0.30, 1.0 - 0.5 * self.glide_aggr)  # 최대 50% 축소
         a_max *= scale
 
     return [a_min, a_max]
@@ -230,20 +238,23 @@ class Planner:
 
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
 
-    # ----- 앞차 유무 -----
+    # 앞차 유무
     try:
       has_lead = bool(sm['radarState'].leadOne.status)
     except Exception:
       has_lead = False
 
-    # ----- [ADD] 유저 튜닝 갱신 (1초 주기) -----
+    # 유저 튜닝 갱신
     self._refresh_user_tuning()
 
-    # ----- 가/감속 한계 -----
+    # 가/감속 한계
     accel_limits = calc_cruise_accel_limits(v_ego, has_lead)
-    accel_limits_turns = limit_accel_in_turns(v_ego, sm['carState'].steeringAngleDeg, accel_limits, self.CP)
 
-    # ----- [ADD] Agility/Glide 보정 -----
+    # 곡률 기반 회전 가속 제한 + 저속 크롤 바닥값
+    measured_curvature = sm['controlsState'].curvature
+    accel_limits_turns = limit_accel_in_turns_curv(v_ego, measured_curvature, accel_limits, self.CP)
+
+    # Agility/Glide 보정
     accel_limits_turns = self._apply_glide_agility_to_limits(v_ego, v_cruise, has_lead, accel_limits_turns)
 
     if force_slow_decel:
@@ -254,7 +265,7 @@ class Planner:
     accel_limits_turns[1] = max(accel_limits_turns[1], self.a_desired - 0.05)
     accel_limits_turns[1] = limit_stop_acceleration(v_ego, accel_limits_turns[1])
 
-    # ----- MPC -----
+    # MPC
     self.mpc.set_accel_limits(accel_limits_turns[0], accel_limits_turns[1])
     self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
 
