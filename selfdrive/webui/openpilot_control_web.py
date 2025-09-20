@@ -584,50 +584,50 @@ def index(): return render_template("index.html")
 @app.route("/get_params",methods=["GET"])
 def get_params(): return jsonify(load_params())
 
-@app.route("/update_params",methods=["POST"])
+@app.route("/update_params", methods=["POST"])
 def update_params():
     data = load_params()
-    new_data = request.json or {}
-    keys = ["AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
-            "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile"]
-    for key in keys:
-        if key not in new_data: continue
-        val = new_data[key]
+    payload = request.get_json(silent=True) or {}
+    ALLOWED = {
+        "AccelControl", "DynamicTRGap", "minTR", "globalDfMod",
+        "AgilityBump", "GlideAggressiveness", "JerkLimit",
+    }
+
+    for key, val in payload.items():
+        if key not in ALLOWED:
+            # currentProfile, AccelBoost 등은 무시
+            continue
         try:
-            if key in ["AccelControl","DynamicTRGap","currentProfile"]:
-                data[key] = str(val); params.put(key, str(val))
+            if key in ("AccelControl", "DynamicTRGap"):
+                s = str(val)
+                data[key] = s; params.put(key, s)
 
             elif key == "minTR":
                 norm = _clamp_float(val, 0.50, 3.00, digits=2)
-                data[key] = norm; params.put(key, norm)
+                data[key] = norm; params.put(key, str(norm))
 
             elif key == "globalDfMod":
-                # 기존: 0.50 ~ 1.50  ->  수정: 0.50 ~ 2.50  (소수 2자리)
-                norm = _clamp_float(val, 0.50, 2.50, digits=2)
-                data[key] = norm; params.put(key, norm)
-
-            elif key == "accelBoost":
-                try: iv = int(val)
-                except Exception: iv = 0
-                iv = iv if iv in (0,5,10,15) else 0
-                data[key] = iv; params.put(key, str(iv))
+                norm = _clamp_float(val, 0.50, 2.50, digits=2)  # ← 상한 2.50
+                data[key] = norm; params.put(key, str(norm))
 
             elif key == "AgilityBump":
                 norm = _clamp_float(val, 0.00, 0.10, digits=2)
-                data[key] = norm; params.put(key, norm)
+                data[key] = norm; params.put(key, str(norm))
 
             elif key == "GlideAggressiveness":
                 norm = _clamp_float(val, 0.00, 1.00, digits=2)
-                data[key] = norm; params.put(key, norm)
+                data[key] = norm; params.put(key, str(norm))
 
             elif key == "JerkLimit":
                 norm = _nonneg_float(val, default=DEFAULTS["JerkLimit"], digits=2, hi=10.0)
-                data[key] = norm; params.put(key, norm)
+                data[key] = norm; params.put(key, str(norm))
 
         except Exception as e:
-            print(f"Error updating {key}: {e}")
+            print(f"Error updating {key}: {e!r}")
+
     save_params(data)
-    return jsonify({"status":"ok"})
+    return jsonify({"status": "ok"})
+
 
 def load_params():
     data = {}
