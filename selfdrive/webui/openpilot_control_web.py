@@ -602,7 +602,8 @@ def update_params():
                 data[key] = norm; params.put(key, norm)
 
             elif key == "globalDfMod":
-                norm = _clamp_float(val, 0.50, 1.50, digits=2)
+                # 기존: 0.50 ~ 1.50  ->  수정: 0.50 ~ 2.50  (소수 2자리)
+                norm = _clamp_float(val, 0.50, 2.50, digits=2)
                 data[key] = norm; params.put(key, norm)
 
             elif key == "accelBoost":
