@@ -658,9 +658,9 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     gpsText = `lat=${lat.toFixed(4)}, lon=${lon.toFixed(4)}`;
     // 도로 구분 (한글)
     roadTypeText = (gpsData.isHighway ? "고속도로" : "시내");
-    // 속도는 정수 km로 표시 (요청: 끝에 'km')
+    // 속도는 정수 km/h로 표시 (요청: 끝에 'km/h')
     if (typeof gpsData.speed === "number" && isFinite(gpsData.speed)) {
-      speedText = `${Math.round(gpsData.speed)} km`;
+      speedText = `${Math.round(gpsData.speed)} km/h`;
     }
   }
 
@@ -679,7 +679,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     </p>
     <strong style="color:orange;">GPS:</strong> <span id="profile_gps" style="color:#fff;">${gpsText}</span><br>
     <strong style="color:orange;">도로 구분:</strong> <span id="profile_roadtype" style="color:#fff;">${roadTypeText}</span><br>
-    <strong style="color:orange;">SPEED :</strong> <span id="profile_speed" style="color:#fff;">${speedText}</span>
+    <strong style="color:orange;">현재 속도 :</strong> <span id="profile_speed" style="color:#fff;">${speedText}</span>
   `;
 
   // 예전 road_status(티맵 전용 표기) 잔재 제거
