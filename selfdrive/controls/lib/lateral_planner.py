@@ -10,6 +10,7 @@ from selfdrive.controls.lib.desire_helper import DesireHelper, AUTO_LCA_START_TI
 import cereal.messaging as messaging
 from cereal import log
 from common.params import Params
+from selfdrive.controls.lib.turn_bias import TurnBias  # ★ 코너 바깥쪽 오프셋 모듈
 
 TRAJECTORY_SIZE = 33
 
@@ -18,6 +19,9 @@ class LateralPlanner:
     self.use_lanelines = not Params().get_bool('EndToEndToggle')
     self.LP = LanePlanner()
     self.DH = DesireHelper()
+
+    # ★ 코너 불안감 완화용 바이어스
+    self.turn_bias = TurnBias(dt=DT_MDL)
 
     # Vehicle model parameters used to calculate lateral movement of car
     self.factor1 = CP.wheelbase - CP.centerToFront
@@ -51,6 +55,7 @@ class LateralPlanner:
       self.t_idxs = np.array(md.position.t)
       self.plan_yaw = np.array(md.orientation.z)
       self.plan_yaw_rate = np.array(md.orientationRate.z)
+      # 계획 곡률/곡률변화율
       self.plan_curv = self.plan_yaw_rate / np.maximum(self.speed_forward, np.ones_like(self.speed_forward))
       self.plan_curv_rate = np.gradient(self.plan_curv, self.t_idxs)
     if len(md.position.xStd) == TRAJECTORY_SIZE:
@@ -71,20 +76,52 @@ class LateralPlanner:
       d_path_xyz[:, 1] += ntune_common_get('pathOffset')
       self.lat_mpc.set_weights(MPC_COST_LAT.PATH, MPC_COST_LAT.HEADING, MPC_COST_LAT.STEER_RATE)
     else:
-      d_path_xyz = self.path_xyz
+      d_path_xyz = self.path_xyz.copy()
       d_path_xyz[:, 1] += ntune_common_get('pathOffset')
       # Heading cost is useful at low speed, otherwise end of plan can be off-heading
       heading_cost = interp(v_ego, [5.0, 10.0], [MPC_COST_LAT.HEADING, 0.15])
       self.lat_mpc.set_weights(MPC_COST_LAT.PATH, heading_cost, MPC_COST_LAT.STEER_RATE)
 
-    y_pts = np.interp(v_ego * self.t_idxs[:LAT_MPC_N + 1], np.linalg.norm(d_path_xyz, axis=1), d_path_xyz[:, 1])
-    heading_pts = np.interp(v_ego * self.t_idxs[:LAT_MPC_N + 1], np.linalg.norm(self.path_xyz, axis=1), self.plan_yaw)
-    curv_rate_pts = np.interp(v_ego * self.t_idxs[:LAT_MPC_N + 1], np.linalg.norm(self.path_xyz, axis=1), self.plan_curv_rate)
+    # >>> TurnBias 적용: 코너 바깥쪽으로 경로를 약간 오프셋(불안감 완화)
+    try:
+      # 곡률 입력: 모델 계획 곡률 첫 샘플(없으면 측정 곡률 사용)
+      if hasattr(self, 'plan_curv') and self.plan_curv.size > 0 and np.isfinite(self.plan_curv[0]):
+        curvature_desired = float(self.plan_curv[0])
+      else:
+        curvature_desired = float(measured_curvature)
+
+      # 차선 신뢰도(0~1): 좌/우 중 큰 값 기준. 레인라인 미사용 시 신뢰도 하향
+      lane_conf = float(np.clip(max(float(self.LP.lll_prob), float(self.LP.rll_prob)), 0.0, 1.0))
+      if not self.use_lanelines:
+        lane_conf *= 0.5  # e2e 모드에서는 보수적으로 축소
+
+      # 차선 폭(기본 3.2m), x축은 전방거리(모델 x)
+      lane_width = float(self.LP.lane_width) if np.isfinite(self.LP.lane_width) else 3.2
+      x_path = d_path_xyz[:, 0]
+
+      # y-오프셋 프로파일 계산 & 적용
+      y_bias = self.turn_bias.compute(v_ego, curvature_desired, lane_width, lane_conf, x_path)
+      if y_bias.shape[0] == d_path_xyz.shape[0]:
+        d_path_xyz[:, 1] = d_path_xyz[:, 1] + y_bias
+    except Exception as e:
+      # 실패해도 주행엔 영향 없게 로깅만
+      cloudlog.exception(f"TurnBias compute failed: {e}")
+    # <<< TurnBias 적용 끝
+
+    # MPC 입력용 포인트 생성
+    # 거리축: 원 코드대로 경로 벡터의 L2 노름을 사용
+    path_s = np.linalg.norm(d_path_xyz, axis=1)
+    model_s = np.linalg.norm(self.path_xyz, axis=1)
+
+    y_pts = np.interp(v_ego * self.t_idxs[:LAT_MPC_N + 1], path_s, d_path_xyz[:, 1])
+    heading_pts = np.interp(v_ego * self.t_idxs[:LAT_MPC_N + 1], model_s, self.plan_yaw)
+    curv_rate_pts = np.interp(v_ego * self.t_idxs[:LAT_MPC_N + 1], model_s, self.plan_curv_rate)
     self.y_pts = y_pts
 
     assert len(y_pts) == LAT_MPC_N + 1
     assert len(heading_pts) == LAT_MPC_N + 1
     assert len(curv_rate_pts) == LAT_MPC_N + 1
+
     lateral_factor = max(0, self.factor1 - (self.factor2 * v_ego**2))
     p = np.array([v_ego, lateral_factor])
     self.lat_mpc.run(self.x0,
@@ -92,6 +129,7 @@ class LateralPlanner:
                      y_pts,
                      heading_pts,
                      np.zeros_like(curv_rate_pts))
+
     # init state for next
     # mpc.u_sol is the desired curvature rate given x0 curv state.
     # with x0[3] = measured_curvature, this would be the actual desired rate.
