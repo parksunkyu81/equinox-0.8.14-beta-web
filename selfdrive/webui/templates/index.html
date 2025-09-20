@@ -291,11 +291,13 @@ let saveTimer = null;
 async function saveCurrentState(profileName){
   const state = getCurrentState();
   const jsonBody = { currentProfile: profileName, ...state };
+  const accelBoost = getAccelBoostPercent(); // ★ 추가
   const paramsBody = {
     AccelControl: state.accelProfile,
     DynamicTRGap: state.distanceProfile,
     minTR: state.minTR,
-    globalDfMod: state.globalDfMod
+    globalDfMod: state.globalDfMod,
+    accelBoost: accelBoost        // ★ 소문자 키로 함께 저장
   };
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async ()=>{
@@ -595,6 +597,28 @@ function detectCustomAndSave(){
   toggleTmapUI(k === "tmap"); // 게이트 연동
 }
 
+// 유틸 근처에 교체
+function clamp(n, min, max){ return Math.min(max, Math.max(min, n)); }
+
+// JSON은 accelBoost로 온다고 하셨으니 그 키만 우선 사용
+function pickAccelBoost(d){
+  const n = Number(d?.accelBoost);
+  return Number.isFinite(n) ? clamp(Math.round(n), 0, 15) : 0;
+}
+
+// DOM이 초기 0%일 때를 대비해 LS 백업 사용
+function getAccelBoostPercent(){
+  const el = document.getElementById("accelBoost_select");
+  let v = el ? parseInt(el.value || "0", 10) : 0;
+  if (!Number.isFinite(v) || v === 0) {
+    try {
+      const ls = parseInt(localStorage.getItem('accelBoost') || '0', 10);
+      if (Number.isFinite(ls)) v = ls;
+    } catch(_) {}
+  }
+  return clamp(v, 0, 15);
+}
+
 // ===== 현재 프로파일 표시 =====
 function ensureRoadSpan() {
   const detailsDiv = document.getElementById("profile_details");
@@ -787,24 +811,24 @@ function updateApplyButtonEnabled(){
   btn.title = ok ? "" : "티맵 프로파일에서만, 근거 데이터가 있을 때 사용 가능합니다.";
 }
 
-// ===== AccelBoost =====
+// 전체 교체
 async function loadAccelBoost(){
   let val = 0;
   try{
     const r = await fetch("/get_params", { cache:"no-store" });
     const d = await r.json();
-    val = parseInt(d.accelBoost ?? 0, 10);
-  }catch(_){ /* no-op */ }
+    val = pickAccelBoost(d);  // ← accelBoost만 사용
+  }catch(_){}
 
   const sel = document.getElementById("accelBoost_select");
   if (sel) sel.value = String(val);
 
-  // ★ 새로고침 직후에도 accelProfile + accelBoost 오버레이를 즉시 재적용
-  //    (레이스 대비를 위해 여기서 바로 반영해 줍니다)
-  const profile = getCurrentState().accelProfile;
-  applyAccelTuningForProfile(profile, { persist: true });
+  try { localStorage.setItem('accelBoost', String(val)); } catch(_) {}
 
-  // 표시값도 즉시 갱신
+  // 부스트 포함해 필터 즉시 재적용
+  applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: true });
+
+  // 디테일 갱신
   const selectedBtn = document.querySelector("#profile_buttons .selected");
   const currentKey = selectedBtn
     ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
@@ -812,25 +836,35 @@ async function loadAccelBoost(){
   updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
 }
 
+// 전체 교체
 function bindAccelBoost(){
   const sel = document.getElementById("accelBoost_select");
+  if (!sel) return;
   sel.addEventListener("change", async ()=>{
     const val = parseInt(sel.value||"0",10);
-    await fetch("/update_params", {
-      method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({ accelBoost: val })
-    }).catch(()=>{});
 
-    // ★ 부스트 수치 반영해 필터(Agility/Glide/Jerk) 즉시 재적용
+    // 서버에도 accelBoost로 저장 (소문자)
+    try{
+      await fetch("/update_params", {
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ accelBoost: val })
+      });
+    }catch(_){}
+
+    try { localStorage.setItem('accelBoost', String(val)); } catch(_) {}
+
+    // 필터 즉시 재적용 + 표시 갱신
     applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: true });
 
     const selectedBtn = document.querySelector("#profile_buttons .selected");
-    const currentKey = (selectedBtn && selectedBtn.textContent)
+    const currentKey = selectedBtn
       ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
       : "custom";
     updateProfileDetails(currentKey, getCurrentState(), latestGpsData);
   });
 }
+
 
 // ===== 트래픽 권고 엔드포인트: 로컬 우선 + 병렬 레이스 =====
 let TRAFFIC_ENDPOINTS = [
