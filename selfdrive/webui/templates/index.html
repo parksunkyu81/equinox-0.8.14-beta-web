@@ -526,10 +526,17 @@ function createButtons(containerId, options = [], selectedValue){
     btn.onclick = ()=>{
       Array.from(container.children).forEach(b=>b.classList.remove("selected"));
       btn.classList.add("selected");
+
       if (containerId === "accel_buttons") {
-        applyAccelTuningForProfile(btn.textContent);
+        // 1) UI만 적용(저장은 보류)
+        applyAccelTuningForProfile(btn.textContent, { persist: false });
+        // 2) 먼저 커스텀 판별 + 상태 저장 (여기서 currentProfile='custom'로 정착)
+        detectCustomAndSave();
+        // 3) 필터/보정 값까지 영구 저장
+        adv_saveParams();
+      } else {
+        detectCustomAndSave();
       }
-      detectCustomAndSave();
       selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
     };
     container.appendChild(btn);
@@ -1077,7 +1084,6 @@ function bindAccelBoost(){
       DynamicTRGap:  state.distanceProfile,
       minTR:         state.minTR,
       globalDfMod:   state.globalDfMod,
-      currentProfile: profileKey,
       AccelBoost:    val
     };
 
@@ -1598,8 +1604,6 @@ async function adv_saveParams(){
     DynamicTRGap:  state.distanceProfile,
     minTR:         state.minTR,
     globalDfMod:   state.globalDfMod,
-    currentProfile: profileKey,
-
     AccelBoost:    boost
   };
 
