@@ -23,8 +23,8 @@ def main():
 
     #print('current', shutdown_count, 'shutdown_at', shutdown_at)
 
-    #if shutdown_count >= shutdown_at > 0:
-    #  os.system('LD_LIBRARY_PATH="" svc power shutdown')
+    if shutdown_count >= shutdown_at > 0:
+      os.system('LD_LIBRARY_PATH="" svc power shutdown')
 
     time.sleep(5)
 
