@@ -289,6 +289,10 @@ let bootState = null;
 
 // ===== Persist Gate (하이드레이션 중 저장/POST 금지) =====
 let PERSIST_SUSPEND = 0;
+
+let lastAppliedDecisionKey = null;   // 마지막으로 적용한 권고 스냅샷 키
+const TMAP_USER_SUPPRESS_MS = 15000; // 사용자가 수동 해제 시 자동적용 일시 정지 시간
+
 function persistBegin(){ PERSIST_SUSPEND++; }
 function persistEnd(){ PERSIST_SUSPEND = Math.max(0, PERSIST_SUSPEND-1); }
 function shouldPersist(){ return PERSIST_SUSPEND===0 && !HYDRATING; }
@@ -1095,35 +1099,16 @@ function toggleTmapUI(show){
 }
 
 // ===== 자동 적용 =====
-async function autoApplyTmap(){
+async function autoApplyTmap(decKey = null){
   if (!isTmapSelected()) return;
-  if (decisionApplied) { updateApplyButtonEnabled(); return; }
+  const j = lastDecision;
+  if (!j) return;
 
-  const ok = await ensureDecision();
-  if (!ok && !latestRoadNorm){
-    renderDecisionBoxContent(null, "권고값을 가져오지 못해 자동 적용에 실패했습니다.");
-    updateApplyButtonEnabled();
-    return;
-  }
-  if (!hasBasis(lastDecision) && !latestRoadNorm){
-    renderDecisionBoxContent(lastDecision, "근거 데이터가 없어 자동 적용을 건너뜁니다.");
-    updateApplyButtonEnabled();
-    return;
-  }
+  // 이전 상태(되돌리기용) 최초 1회만 저장
+  if (!prevStateBeforeDecision) prevStateBeforeDecision = getCurrentState();
+  if (!prevProfileKeyBeforeDecision) prevProfileKeyBeforeDecision = getSelectedProfileKey();
 
-  prevStateBeforeDecision = getCurrentState();
-  const selectedBtn = document.querySelector("#profile_buttons .selected");
-  prevProfileKeyBeforeDecision = selectedBtn
-    ? (Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === selectedBtn.textContent.trim()) || "custom")
-    : "custom";
-
-  const j = lastDecision || {
-    accelProfile:    prevStateBeforeDecision.accelProfile,
-    distanceProfile: prevStateBeforeDecision.distanceProfile,
-    minTR:           prevStateBeforeDecision.minTR,
-    globalDfMod:     prevStateBeforeDecision.globalDfMod
-  };
-
+  // 파라미터 적용(서버 반영)
   try{
     await fetch("/update_params", {
       method:"POST", headers:{"Content-Type":"application/json"},
@@ -1134,18 +1119,17 @@ async function autoApplyTmap(){
         globalDfMod:  j.globalDfMod
       })
     });
-  }catch(e){}
+  }catch(e){ /* 네트워크 오류는 무시하고 UI는 계속 반영 */ }
 
-  applyAccelTuningForProfile(j.accelProfile, { persist: shouldPersist() });
-
+  // UI 동기화
   createButtons("dist_buttons",  DIST_OPTIONS,  j.distanceProfile);
   setButtonsSelected("dist_buttons", j.distanceProfile);
   createButtons("accel_buttons", ACCEL_OPTIONS, j.accelProfile);
   setButtonsSelected("accel_buttons", j.accelProfile);
-  createSelect("minTR_select",    MIN_TR_OPTIONS,    j.minTR);
-  setSelectValue("minTR_select",  j.minTR);
-  createSelect("globalDF_select", GLOBAL_DF_OPTIONS,  j.globalDfMod);
-  setSelectValue("globalDF_select", j.globalDfMod);
+  createSelect("minTR_select",    MIN_TR_OPTIONS,    String(j.minTR));
+  setSelectValue("minTR_select",  String(j.minTR));
+  createSelect("globalDF_select", GLOBAL_DF_OPTIONS, String(j.globalDfMod));
+  setSelectValue("globalDF_select", String(j.globalDfMod));
   createProfileButtons("tmap", lastRoadCategory);
 
   const appliedState = {
@@ -1157,11 +1141,19 @@ async function autoApplyTmap(){
   updateProfileDetails("tmap", appliedState, latestGpsData);
   saveCurrentState("tmap");
 
-  renderDecisionBoxContent(j, "✓ 티맵 선택으로 추천값이 자동 적용되었습니다.");
-  decisionApplied = true;
+  // 필터/부스트도 즉시 반영
+  applyAccelTuningForProfile(j.accelProfile, { persist: shouldPersist() });
+
+  // 상태 플래그/키 갱신
+  decisionApplied = true;               // 버튼 라벨은 ‘미적용’으로 전환
   setApplyButtonActive(true);
   updateApplyButtonEnabled();
+  lastAppliedDecisionKey = decKey || `${j.accelProfile}|${j.distanceProfile}|${j.minTR}|${j.globalDfMod}`;
+
+  // 안내 메시지
+  renderDecisionBoxContent(j, "✓ 티맵 권고를 자동으로 적용했습니다.");
 }
+
 
 // ===== 적용/해제 토글 버튼 핸들러(옵션) =====
 async function applyDecisionStrict(){
@@ -1425,8 +1417,13 @@ function setSelectValue(selectId, value) {
 // ===== 자동 적용 트리거 =====
 function tryAutoApplyIfPossible(){
   if (!isTmapSelected()) return;
-  if (decisionApplied) return;
-  if (hasBasis(lastDecision) || latestRoadNorm) autoApplyTmap();
+  if (!lastDecision) return;
+  if (Date.now() < selectionFreezeUntil) return;  // 사용자가 방금 만진 경우 잠시 보류
+
+  const key = `${lastDecision.accelProfile}|${lastDecision.distanceProfile}|${lastDecision.minTR}|${lastDecision.globalDfMod}`;
+  if (key === lastAppliedDecisionKey) return;     // 같은 내용이면 재적용 불필요
+
+  autoApplyTmap(key); // 👉 권고가 새로 왔거나 바뀌었으면 즉시 적용
 }
 
 // ===== 백그라운드 워커 =====
