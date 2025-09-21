@@ -599,6 +599,13 @@ class DynamicFollow:
             A_LEAD_TH = -0.22
             CASE_TH = 2.0
 
+        # (선택) 리드 신뢰 거리도 소폭 상향
+        EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (80.0, 100.0, 150.0, 200.0))
+        EB_LEAD_MAX_DIST *= getattr(self, "eb_lead_conf_scale", 1.10)  # 선택
+
+        # === 30% 더 멀리서 코스트로 진입하도록 스케일 ===
+        FZ_DIST_SCALE = getattr(self, "eb_forcezero_dist_scale", 1.30)
+
         lead_valid = bool(getattr(self.lead_data, "status", False))
         lead_confident = lead_valid and (x_lead < EB_LEAD_MAX_DIST)
 
@@ -608,8 +615,8 @@ class DynamicFollow:
         # 앞차 감속/닫힘 인지
         lead_slowing = (v_rel < -REL_CLOSE) or (a_lead <= A_LEAD_TH)
 
-        # 속도 가중 거리 문턱
-        fz_trigger_dist = FZ_base_m + v_ego * FZ_gain_s
+        # 속도 가중 거리 문턱(스케일 적용)
+        fz_trigger_dist = (FZ_base_m + v_ego * FZ_gain_s) * FZ_DIST_SCALE
         near_enough = (x_lead < fz_trigger_dist)
 
         # 기본 게이트
