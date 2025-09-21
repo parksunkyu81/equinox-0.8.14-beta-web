@@ -506,9 +506,9 @@ class DynamicFollow:
     def _collect_optional_ctx(self):
         sm = getattr(self, "sm", None)
 
-        rls = _sm_get(sm, "roadLimitSpeed")
-        model = _sm_get(sm, "modelV2")
-        tl = _sm_get(sm, "trafficState") or _sm_get(sm, "trafficEvents")
+        rls = self._sm_get(sm, "roadLimitSpeed")
+        model = self._sm_get(sm, "modelV2")
+        tl = self._sm_get(sm, "trafficState") or self._sm_get(sm, "trafficEvents")
 
         return {
             "is_highway": bool(getattr(rls, "isHighway", False)),
@@ -523,7 +523,7 @@ class DynamicFollow:
             "curvature": self._dig(model, ("roadCurvature",), None) \
                          or self._dig(self._sm_get(sm, "lateralPlan"), ("curvature",), None),
 
-            "red_dist": self._dig(tl, ("redLightDistance",), None) or _dig(tl, ("stopLineDistance",), None),
+            "red_dist": self._dig(tl, ("redLightDistance",), None) or self._dig(tl, ("stopLineDistance",), None),
 
             "jam_factor": self._dig(self._sm_get(sm, "trafficModel"), ("jamFactor",), None) \
                           or self._dig(self._sm_get(sm, "tmapTraffic"), ("jamFactor",), None),
@@ -542,8 +542,8 @@ class DynamicFollow:
         v_kph = v_ego * 3.6
 
         # === 운전자 의도(가속 미사용 & 가속명령≈0)  -- 여기 고쳤습니다 ===
-        cs = _sm_get(getattr(self, "sm", None), "carState")
-        gas_pressed = bool(_dig(cs, ("gasPressed",), False) or getattr(self.car_data, "gas_pressed", False))
+        cs = self._sm_get(getattr(self, "sm", None), "carState")
+        gas_pressed = bool(self._dig(cs, ("gasPressed",), False) or getattr(self.car_data, "gas_pressed", False))
         accel_cmd = float(getattr(self, "accel_cmd", 0.0))
         driver_wants_coast = (not gas_pressed) and (accel_cmd <= 0.05)
 
