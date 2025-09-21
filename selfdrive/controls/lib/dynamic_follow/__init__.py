@@ -470,6 +470,26 @@ class DynamicFollow:
     # ---------------------------
     # engine_brake_mod (간단하고 안전하게)
     # ---------------------------
+
+    def _sm_get(sm, key):
+        """
+        SubMaster 또는 dict 모두에서 안전하게 key를 꺼낸다.
+        없으면 None을 반환한다.
+        """
+        if sm is None:
+            return None
+        # SubMaster는 [] 인덱싱만 지원
+        try:
+            return sm[key]
+        except Exception:
+            pass
+        # dict일 수도 있음
+        try:
+            return sm.get(key, None)
+        except Exception:
+            return None
+
+
     # ===[헬퍼 1/2] 안전한 딥-게터 (dict/attr 모두 지원) =========================
     def _dig(root, path, default=None):
         o = root
@@ -484,49 +504,36 @@ class DynamicFollow:
 
     # ===[헬퍼 2/2] 선택적 컨텍스트 수집(있으면 사용, 없으면 None) ==============
     def _collect_optional_ctx(self):
-        sm = getattr(self, "sm", {})
-        rls = sm.get("roadLimitSpeed")
-        model = sm.get("modelV2")
-        tl = sm.get("trafficState") or sm.get("trafficEvents")
+        sm = getattr(self, "sm", None)
+
+        rls = _sm_get(sm, "roadLimitSpeed")
+        model = _sm_get(sm, "modelV2")
+        tl = _sm_get(sm, "trafficState") or _sm_get(sm, "trafficEvents")
 
         return {
-            # 도로 타입/제한속도(있으면)
             "is_highway": bool(getattr(rls, "isHighway", False)),
             "speed_limit": self._dig(rls, ("speedLimit",), None) or self._dig(rls, ("limitSpeed",), None),
             "speed_limit_ahead": self._dig(rls, ("speedLimitAhead",), None) or self._dig(rls, ("nextSpeedLimit",), None),
             "dist_to_speed_limit": self._dig(rls, ("distToSpeedLimit",), None) or self._dig(rls, ("distToNextSpeedLimit",), None),
 
-            # 내리막 추정(있으면): +면 오르막, -면 내리막
-            "grade": self._dig(sm.get("liveLocationKalman"), ("pitch",), None) \
-                     or self._dig(sm.get("liveParameters"), ("roadGrade",), None) \
+            "grade": self._dig(self._sm_get(sm, "liveLocationKalman"), ("pitch",), None) \
+                     or self._dig(self._sm_get(sm, "liveParameters"), ("roadGrade",), None) \
                      or getattr(getattr(self, "car_data", None), "road_grade", None),
 
-            # 곡률: 모델 예측/라플랜에서 얻을 수 있으면 사용
             "curvature": self._dig(model, ("roadCurvature",), None) \
-                         or self._dig(sm.get("lateralPlan"), ("curvature",), None),
+                         or self._dig(self._sm_get(sm, "lateralPlan"), ("curvature",), None),
 
-            # 신호/정지 예고(있으면)
-            "red_dist": self._dig(tl, ("redLightDistance",), None) or self._dig(tl, ("stopLineDistance",), None),
+            "red_dist": self._dig(tl, ("redLightDistance",), None) or _dig(tl, ("stopLineDistance",), None),
 
-            # 정체 지표(있으면: 0~10류/원활~정체)
-            "jam_factor": self._dig(sm.get("trafficModel"), ("jamFactor",), None) \
-                          or self._dig(sm.get("tmapTraffic"), ("jamFactor",), None),
+            "jam_factor": self._dig(self._sm_get(sm, "trafficModel"), ("jamFactor",), None) \
+                          or self._dig(self._sm_get(sm, "tmapTraffic"), ("jamFactor",), None),
         }
 
     # ===[DROP-IN 교체] EB(coast) 트리거 고도화 버전 ===============================
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
-        """
-        EB(Engine Brake) 관성주행 트리거:
-          - 기본: 리드 신뢰 + 거리창 + (닫히는 상대속도/앞차 감속/TTC)
-          - 케이스 가산: 제한속도 하향/내리막/앞코너/도시부 저속-완만닫힘/신호등 적색/정체예고
-          - 일반도로/고속도로 민감도 분리
-          - 운전자 의도 게이팅(가속페달X & 가속명령≈0)
-          - 아밍/히스테리시스/쿨다운
-          - TR 보정은 완만 블렌딩
-        """
         import math
 
-        # ===== 입력/단위 =====
+        # === 입력/단위 ===
         v_ego = float(getattr(self.car_data, "v_ego", 0.0))  # m/s
         x_lead = float(getattr(self.lead_data, "x_lead", 9e9))  # m
         v_lead = float(getattr(self.lead_data, "v_lead", v_ego))  # m/s
@@ -534,25 +541,22 @@ class DynamicFollow:
         v_rel = v_lead - v_ego  # m/s (음수=닫힘)
         v_kph = v_ego * 3.6
 
-        # 운전자 의도(엑셀 미사용 + 제어가속≈0)
-        gas_pressed = bool(
-            self._dig(getattr(self, "sm", {}).get("carState"), ("gasPressed",), False)
-            or getattr(self.car_data, "gas_pressed", False)
-        )
+        # === 운전자 의도(가속 미사용 & 가속명령≈0)  -- 여기 고쳤습니다 ===
+        cs = _sm_get(getattr(self, "sm", None), "carState")
+        gas_pressed = bool(_dig(cs, ("gasPressed",), False) or getattr(self.car_data, "gas_pressed", False))
         accel_cmd = float(getattr(self, "accel_cmd", 0.0))
         driver_wants_coast = (not gas_pressed) and (accel_cmd <= 0.05)
 
-        # 너무 저속이면 무효
         if v_kph < 5.0:
             self.engine_brake_active = False
             self.force_accel_zero = False
             return TR_target
 
-        # ===== 컨텍스트(있으면 사용) =====
+        # === 컨텍스트(있으면 사용) ===
         ctx = self._collect_optional_ctx(self)
         is_hw = bool(ctx["is_highway"])
 
-        # ===== 속도별 테이블 =====
+        # === 보간 함수 ===
         v_pts = (0.0, 40.0, 80.0, 130.0)
 
         def lin(x, xp, fp):
@@ -566,18 +570,17 @@ class DynamicFollow:
                     return y0 + t * (y1 - y0)
             return fp[-1]
 
-        EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (80.0, 100.0, 150.0, 200.0))  # 리드 신뢰 최대거리
+        EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (80.0, 100.0, 150.0, 200.0))
         TR_gain = lin(v_kph, v_pts, (0.95, 1.00, 1.05, 1.10))
         TR_min = lin(v_kph, v_pts, (0.60, 0.70, 0.80, 1.00))
 
-        # 도로별 거리창: 기본m + v*여유초
         if is_hw:
             FZ_base_m = lin(v_kph, v_pts, (22.0, 32.0, 46.0, 58.0))
             FZ_gain_s = lin(v_kph, v_pts, (1.2, 1.6, 1.9, 2.2))
-            REL_CLOSE = 1.0  # m/s
-            TTC_TH = 7.0  # s
-            A_LEAD_TH = -0.25  # m/s^2
-            CASE_TH = 3.0  # 점수 임계
+            REL_CLOSE = 1.0
+            TTC_TH = 7.0
+            A_LEAD_TH = -0.25
+            CASE_TH = 3.0
         else:
             FZ_base_m = lin(v_kph, v_pts, (14.0, 19.0, 25.0, 31.0))
             FZ_gain_s = lin(v_kph, v_pts, (0.8, 1.1, 1.4, 1.6))
@@ -586,7 +589,6 @@ class DynamicFollow:
             A_LEAD_TH = -0.22
             CASE_TH = 2.0
 
-        # ===== 기본 리드 기반 트리거 =====
         lead_valid = bool(getattr(self.lead_data, "status", False))
         lead_confident = lead_valid and (x_lead < EB_LEAD_MAX_DIST)
         ttc = (x_lead / (-v_rel)) if (v_rel < -1e-3) else math.inf
@@ -596,84 +598,69 @@ class DynamicFollow:
 
         should_coast_base = lead_confident and near_enough and (lead_slowing or (ttc < TTC_TH))
 
-        # ===== 케이스 가산점(있으면 더 똑똑) =====
+        # === 케이스 가산 ===
         case_score = 0.0
         reasons = []
 
-        # (1) 제한속도 하향 예고
         cur_lim = ctx["speed_limit"]
         next_lim = ctx["speed_limit_ahead"]
         d_lim = ctx["dist_to_speed_limit"]
         if cur_lim and next_lim and (next_lim + 5.0 <= cur_lim):
-            # 거리 정보 있으면 시간으로 환산
             if d_lim is not None and d_lim < max(20.0, v_ego * (3.5 if is_hw else 2.5)):
-                case_score += 1.5
+                case_score += 1.5;
                 reasons.append("speed_limit_drop_near")
             else:
-                case_score += 0.8
+                case_score += 0.8;
                 reasons.append("speed_limit_drop_far")
 
-        # (2) 내리막 (grade < 0)
         if ctx["grade"] is not None:
             g = float(ctx["grade"])
-            if g <= -0.02:  # -2% 이상 내리막
-                case_score += (2.0 if g <= -0.04 else 1.0)
+            if g <= -0.02:
+                case_score += (2.0 if g <= -0.04 else 1.0);
                 reasons.append("downhill")
 
-        # (3) 앞 코너(곡률↑) 접근 → 미리 감속
         if ctx["curvature"] is not None:
-            k = abs(float(ctx["curvature"]))  # 1/m
-            # 속도에 따라 임계 가변
-            k_th = 0.008 if is_hw else 0.012  # R≈125~83 m
+            k = abs(float(ctx["curvature"]))
+            k_th = 0.008 if is_hw else 0.012
             if k >= k_th:
-                case_score += 1.2
+                case_score += 1.2;
                 reasons.append("curve_ahead")
 
-        # (4) 도시부 저속-완만 닫힘 → 승차감용 코스팅
         if (not is_hw) and (15.0 <= v_kph <= 60.0) and (12.0 <= x_lead <= 60.0) and (-2.0 <= v_rel <= -0.3) and (
                 a_lead > -0.8):
-            case_score += 1.2
+            case_score += 1.2;
             reasons.append("city_soft_close")
 
-        # (5) 신호/정지 예고
         if ctx["red_dist"] is not None:
             rd = float(ctx["red_dist"])
             if rd < max(12.0, v_ego * 2.0):
-                case_score += 2.5
+                case_score += 2.5;
                 reasons.append("red_ahead")
 
-        # (6) 정체 예고
         if ctx["jam_factor"] is not None:
             jf = float(ctx["jam_factor"])
-            if jf >= 6.0:  # 지체~정체
-                case_score += 1.0
+            if jf >= 6.0:
+                case_score += 1.0;
                 reasons.append("jam_ahead")
 
-        # 케이스 기반 트리거
         should_coast_cases = (case_score >= CASE_TH)
 
-        # 운전자 의도 게이팅
+        # === 게이팅 & 히스테리시스 ===
         should_coast_raw = (should_coast_base or should_coast_cases) and driver_wants_coast
 
-        # ===== 히스테리시스 / 아밍 / 쿨다운 =====
         loop_hz = float(getattr(self, "loop_hz", 50.0))
-        hold_frames = max(1, int(1.0 * loop_hz))  # 1.0s 유지
-        cooldown_frames = max(1, int(0.7 * loop_hz))  # 0.7s 쿨다운
-        arm_frames_need = max(1, int(0.25 * loop_hz))  # 0.25s 연속 만족
+        hold_frames = max(1, int(1.0 * loop_hz))
+        cooldown_frames = max(1, int(0.7 * loop_hz))
+        arm_frames_need = max(1, int(0.25 * loop_hz))
 
-        if not hasattr(self, "_fz_latch_frames"):
-            self._fz_latch_frames = 0
-        if not hasattr(self, "_fz_cooldown_frames"):
-            self._fz_cooldown_frames = 0
-        if not hasattr(self, "_fz_arm_frames"):
-            self._fz_arm_frames = 0
+        if not hasattr(self, "_fz_latch_frames"):   self._fz_latch_frames = 0
+        if not hasattr(self, "_fz_cooldown_frames"): self._fz_cooldown_frames = 0
+        if not hasattr(self, "_fz_arm_frames"):     self._fz_arm_frames = 0
 
-        # 쿨다운 중이면 차단
         if self._fz_cooldown_frames > 0:
             self._fz_cooldown_frames = max(0, self._fz_cooldown_frames - 1)
             should_coast_raw = False
 
-        # 아밍 누적
         if should_coast_raw:
             self._fz_arm_frames = min(arm_frames_need, self._fz_arm_frames + 1)
         else:
@@ -686,7 +673,6 @@ class DynamicFollow:
 
         if latched:
             self._fz_latch_frames = max(0, self._fz_latch_frames - 1)
-            # 운전자가 다시 가속 의도 생기면 즉시 해제
             if not driver_wants_coast:
                 self._fz_latch_frames = 0
             if self._fz_latch_frames == 0:
@@ -695,7 +681,6 @@ class DynamicFollow:
         self.force_accel_zero = (self._fz_latch_frames > 0)
         self.engine_brake_active = self.force_accel_zero
 
-        # 디버그(옵션)
         try:
             if getattr(self, "debug", None) is not None:
                 self.debug.eb_reasons = {"base": bool(should_coast_base), "score": round(case_score, 2),
@@ -703,7 +688,6 @@ class DynamicFollow:
         except Exception:
             pass
 
-        # ===== TR 보정: 완만 블렌딩 =====
         TR_cmd = max(TR_target * TR_gain, TR_min)
         alpha = 0.25
         TR_new = alpha * TR_cmd + (1.0 - alpha) * TR_target
