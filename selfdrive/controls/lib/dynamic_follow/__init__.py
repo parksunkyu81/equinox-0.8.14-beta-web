@@ -470,15 +470,15 @@ class DynamicFollow:
     # ---------------------------
     # engine_brake_mod (간단하고 안전하게)
     # ---------------------------
-
+    @staticmethod
     def _sm_get(sm, key):
         """
-        SubMaster 또는 dict 모두에서 안전하게 key를 꺼낸다.
-        없으면 None을 반환한다.
+        SubMaster 또는 dict 양쪽을 모두 안전하게 접근.
+        없는 경우 None 반환.
         """
         if sm is None:
             return None
-        # SubMaster는 [] 인덱싱만 지원
+        # SubMaster: 인덱싱 지원
         try:
             return sm[key]
         except Exception:
@@ -489,21 +489,24 @@ class DynamicFollow:
         except Exception:
             return None
 
-
-    # ===[헬퍼 1/2] 안전한 딥-게터 (dict/attr 모두 지원) =========================
+    @staticmethod
     def _dig(root, path, default=None):
+        """
+        dict/객체 혼합 구조에서 안전하게 중첩 접근.
+        path는 ('a','b','c') 형태의 튜플/리스트.
+        """
         o = root
-        for k in path:
+        for i, k in enumerate(path):
             if o is None:
                 return default
             if isinstance(o, dict):
-                o = o.get(k, default if k == path[-1] else None)
+                o = o.get(k, None if i < len(path) - 1 else default)
             else:
-                o = getattr(o, k, default if k == path[-1] else None)
-        return o if o is not None else default
+                o = getattr(o, k, None if i < len(path) - 1 else default)
+        return default if o is None else o
 
-    # ===[헬퍼 2/2] 선택적 컨텍스트 수집(있으면 사용, 없으면 None) ==============
     def _collect_optional_ctx(self):
+        """옵션 컨텍스트(있으면 사용, 없으면 None) 모으기"""
         sm = getattr(self, "sm", None)
 
         rls = self._sm_get(sm, "roadLimitSpeed")
@@ -512,9 +515,15 @@ class DynamicFollow:
 
         return {
             "is_highway": bool(getattr(rls, "isHighway", False)),
-            "speed_limit": self._dig(rls, ("speedLimit",), None) or self._dig(rls, ("limitSpeed",), None),
-            "speed_limit_ahead": self._dig(rls, ("speedLimitAhead",), None) or self._dig(rls, ("nextSpeedLimit",), None),
-            "dist_to_speed_limit": self._dig(rls, ("distToSpeedLimit",), None) or self._dig(rls, ("distToNextSpeedLimit",), None),
+
+            "speed_limit": self._dig(rls, ("speedLimit",), None) \
+                           or self._dig(rls, ("limitSpeed",), None),
+
+            "speed_limit_ahead": self._dig(rls, ("speedLimitAhead",), None) \
+                                 or self._dig(rls, ("nextSpeedLimit",), None),
+
+            "dist_to_speed_limit": self._dig(rls, ("distToSpeedLimit",), None) \
+                                   or self._dig(rls, ("distToNextSpeedLimit",), None),
 
             "grade": self._dig(self._sm_get(sm, "liveLocationKalman"), ("pitch",), None) \
                      or self._dig(self._sm_get(sm, "liveParameters"), ("roadGrade",), None) \
@@ -523,7 +532,8 @@ class DynamicFollow:
             "curvature": self._dig(model, ("roadCurvature",), None) \
                          or self._dig(self._sm_get(sm, "lateralPlan"), ("curvature",), None),
 
-            "red_dist": self._dig(tl, ("redLightDistance",), None) or self._dig(tl, ("stopLineDistance",), None),
+            "red_dist": self._dig(tl, ("redLightDistance",), None) \
+                        or self._dig(tl, ("stopLineDistance",), None),
 
             "jam_factor": self._dig(self._sm_get(sm, "trafficModel"), ("jamFactor",), None) \
                           or self._dig(self._sm_get(sm, "tmapTraffic"), ("jamFactor",), None),
@@ -541,7 +551,7 @@ class DynamicFollow:
         v_rel = v_lead - v_ego  # m/s (음수=닫힘)
         v_kph = v_ego * 3.6
 
-        # === 운전자 의도(가속 미사용 & 가속명령≈0)  -- 여기 고쳤습니다 ===
+        # === 운전자 의도(가속 미사용 & 가속명령≈0) ===
         cs = self._sm_get(getattr(self, "sm", None), "carState")
         gas_pressed = bool(self._dig(cs, ("gasPressed",), False) or getattr(self.car_data, "gas_pressed", False))
         accel_cmd = float(getattr(self, "accel_cmd", 0.0))
@@ -553,10 +563,10 @@ class DynamicFollow:
             return TR_target
 
         # === 컨텍스트(있으면 사용) ===
-        ctx = self._collect_optional_ctx(self)
+        ctx = self._collect_optional_ctx()
         is_hw = bool(ctx["is_highway"])
 
-        # === 보간 함수 ===
+        # === 보간 ===
         v_pts = (0.0, 40.0, 80.0, 130.0)
 
         def lin(x, xp, fp):
@@ -591,14 +601,21 @@ class DynamicFollow:
 
         lead_valid = bool(getattr(self.lead_data, "status", False))
         lead_confident = lead_valid and (x_lead < EB_LEAD_MAX_DIST)
+
+        # 상대속도 기반 TTC
         ttc = (x_lead / (-v_rel)) if (v_rel < -1e-3) else math.inf
+
+        # 앞차 감속/닫힘 인지
         lead_slowing = (v_rel < -REL_CLOSE) or (a_lead <= A_LEAD_TH)
+
+        # 속도 가중 거리 문턱
         fz_trigger_dist = FZ_base_m + v_ego * FZ_gain_s
         near_enough = (x_lead < fz_trigger_dist)
 
+        # 기본 게이트
         should_coast_base = lead_confident and near_enough and (lead_slowing or (ttc < TTC_TH))
 
-        # === 케이스 가산 ===
+        # --- 케이스 점수 ---
         case_score = 0.0
         reasons = []
 
@@ -653,9 +670,9 @@ class DynamicFollow:
         cooldown_frames = max(1, int(0.7 * loop_hz))
         arm_frames_need = max(1, int(0.25 * loop_hz))
 
-        if not hasattr(self, "_fz_latch_frames"):   self._fz_latch_frames = 0
+        if not hasattr(self, "_fz_latch_frames"):    self._fz_latch_frames = 0
         if not hasattr(self, "_fz_cooldown_frames"): self._fz_cooldown_frames = 0
-        if not hasattr(self, "_fz_arm_frames"):     self._fz_arm_frames = 0
+        if not hasattr(self, "_fz_arm_frames"):      self._fz_arm_frames = 0
 
         if self._fz_cooldown_frames > 0:
             self._fz_cooldown_frames = max(0, self._fz_cooldown_frames - 1)
@@ -683,11 +700,13 @@ class DynamicFollow:
 
         try:
             if getattr(self, "debug", None) is not None:
-                self.debug.eb_reasons = {"base": bool(should_coast_base), "score": round(case_score, 2),
+                self.debug.eb_reasons = {"base": bool(should_coast_base),
+                                         "score": round(case_score, 2),
                                          "reasons": reasons[:]}
         except Exception:
             pass
 
+        # TR 보정 (리니어 + 저역통과)
         TR_cmd = max(TR_target * TR_gain, TR_min)
         alpha = 0.25
         TR_new = alpha * TR_cmd + (1.0 - alpha) * TR_target
