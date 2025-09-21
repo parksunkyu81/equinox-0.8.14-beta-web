@@ -259,7 +259,7 @@ def decide_params_from_traffic(tr):
     """
     반환 형식:
       - minTR: "0.50" ~ "3.00"
-      - globalDfMod: "0.50" ~ "1.50"
+      - globalDfMod: "1.00" ~ "2.50"   # ← 범위 갱신
       - accelProfile ∈ {"ECO","NORMAL","SPORT","TRAFFIC"}
       - distanceProfile ∈ {"LONG","MEDIUM","SHORT"}
       - basis: 근거 (사람이 읽기 쉬운 텍스트 + 원시 값)
@@ -276,6 +276,15 @@ def decide_params_from_traffic(tr):
                 return int(s)
             return mapping.get(s, 0)
         return 0
+
+    # ★ 혼잡도 → globalDfMod 매핑 (요청 사양)
+    def _df_from_congestion(code: int) -> float:
+        return {
+            4: 2.5,  # 정체
+            3: 2.2,  # 지체
+            2: 1.8,  # 서행
+            1: 1.5,  # 원활
+        }.get(int(code), 1.0)  # 디폴트 1.0
 
     def _secs_since_update(ts_str):
         if not ts_str: return None
@@ -301,7 +310,7 @@ def decide_params_from_traffic(tr):
 
     f = tr["features"][0]
     cong_raw = f.get("congestion", 0)
-    cong = _to_congestion_code(cong_raw)
+    cong = _to_congestion_code(cong_raw)            # 0~4
     spd = f.get("speed", None)
     dist = f.get("distance", None)
     rtyp = f.get("roadType", None)
@@ -311,7 +320,8 @@ def decide_params_from_traffic(tr):
         gps_speed = float(last_gps_status.get("speed") or 0.0)
     except Exception:
         gps_speed = 0.0
-    speed = spd if isinstance(spd, (int, float)) else gps_speed
+    speed_ok = isinstance(spd, (int, float))
+    speed = spd if speed_ok else gps_speed
 
     age_s = _secs_since_update(ts)
     close_ok = (dist is None) or (isinstance(dist, (int, float)) and dist <= 250)
@@ -322,11 +332,12 @@ def decide_params_from_traffic(tr):
 
     is_hw = bool(get_is_highway())
 
+    # ---- 기본값
     minTR = 1.30
-    df = 1.00
     dprof = "MEDIUM"
     aprof = "NORMAL"
 
+    # ---- 상황별 TR/프로파일
     if cong == 1:  # 원활
         if is_hw:
             dprof = "LONG"
@@ -348,26 +359,23 @@ def decide_params_from_traffic(tr):
     elif cong == 2:  # 서행
         dprof = "LONG"; aprof = "TRAFFIC"
         minTR = 1.50 if is_hw else 1.40
-        df = 0.95
         if speed <= 25:
             minTR = max(minTR, 1.60)
 
     elif cong == 3:  # 지체
         dprof = "LONG"; aprof = "TRAFFIC"
         minTR = 1.80
-        df = 0.92
         if is_hw and speed >= 70:
             minTR = 1.70  # 과보수 방지
 
     elif cong == 4:  # 정체
         dprof = "LONG"; aprof = "ECO"
         minTR = 2.00
-        df = 0.90
 
     else:  # 0/불명
-        minTR = 1.30; df = 1.00; dprof = "MEDIUM"; aprof = "NORMAL"
+        minTR = 1.30; dprof = "MEDIUM"; aprof = "NORMAL"
 
-    # 속도 미세 보정
+    # ---- 속도 미세 보정
     if speed_ok:
         if speed <= 20:
             minTR = max(minTR, 2.00)
@@ -382,29 +390,25 @@ def decide_params_from_traffic(tr):
             dprof = "LONG"
             aprof = "SPORT"
 
-    # 신뢰도 낮으면 과한 보정 억제
-    if confidence == "low":
-        if cong <= 1:
-            return _neutral({
-                "congestion": get_congestion_text(cong),
-                "speed": float(speed) if speed_ok else None,
-                "roadType": get_road_type_text(rtyp),
-                "distance": dist,
-                "updateTime": ts,
-                "isHighway": is_hw,
-                "confidence": confidence
-            })
-        minTR = max(minTR, 1.50 if cong >= 2 else 1.30)
-        df = 0.95 if cong == 2 else (0.92 if cong == 3 else (0.90 if cong == 4 else 1.00))
-        if aprof == "SPORT":
-            aprof = "NORMAL"
-        if dprof == "SHORT":
-            dprof = "MEDIUM"
+    # ---- 신뢰도 낮으면 과한 보정 억제(원활일 땐 중립 복귀)
+    if confidence == "low" and cong <= 1:
+        return _neutral({
+            "congestion": get_congestion_text(cong),
+            "speed": float(speed) if speed_ok else None,
+            "roadType": get_road_type_text(rtyp),
+            "distance": dist,
+            "updateTime": ts,
+            "isHighway": is_hw,
+            "confidence": confidence
+        })
 
-    # 서버 클램프
+    # ---- 혼잡도 → globalDfMod(요청 매핑) 적용
+    df = _df_from_congestion(cong)
+
+    # ---- 서버 클램프
     try:
         minTR = max(0.50, min(3.00, float(minTR)))
-        df = max(0.50, min(1.50, float(df)))
+        df = max(1.00, min(2.50, float(df)))   # ← 1.00~2.50
     except Exception:
         minTR, df = 1.30, 1.00
 
@@ -427,13 +431,14 @@ def decide_params_from_traffic(tr):
 
     return {
         "minTR": f"{minTR:.2f}",
-        "globalDfMod": f"{df:.2f}",
+        "globalDfMod": f"{df:.2f}",     # ← 혼잡도 매핑 결과
         "accelProfile": aprof,
         "distanceProfile": dprof,
         "basis": basis,
-        "applyEnabled": apply_enabled,   # ★ 프론트가 이 값으로 버튼 활성화
-        "profile": "tmap"                # 적용 시 currentProfile 로 사용
+        "applyEnabled": apply_enabled,
+        "profile": "tmap"
     }
+
 
 
 
