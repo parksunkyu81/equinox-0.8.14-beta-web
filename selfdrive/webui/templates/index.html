@@ -1644,7 +1644,7 @@ function setHealthBtnState(disabled, label){
   b.disabled = !!disabled;
   b.setAttribute('aria-disabled', String(!!disabled));
   b.classList.toggle('selected', !disabled);
-  b.textContent = label || (disabled ? "[헬스체크 완료]" : "[헬스체크]");
+  b.textContent = label || (disabled ? "헬스체크 완료" : "헬스 체크");
 }
 
 async function refreshHealthBtn(){
