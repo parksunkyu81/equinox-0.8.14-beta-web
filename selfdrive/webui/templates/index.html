@@ -447,11 +447,6 @@ function startGPSAutoUpdate(intervalMs = GPS_POLL_MS){
   startGpsSSE();
 }
 
-// ===== GPS 스트림/SSE + 폴링 폴백 =====
-let gpsES = null;              // EventSource 인스턴스
-let gpsFailCount = 0;
-let gpsLastEventAt = 0;
-
 const GPS_SSE_STALE_MS = 5000;   // 이 시간 동안 이벤트 없으면 재연결/폴백
 const GPS_SSE_MIN_PUSH_MS = 120; // UI 반영 최소 간격(ms) (과한 렌더 억제)
 
