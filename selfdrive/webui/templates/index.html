@@ -1657,13 +1657,13 @@ async function refreshHealthBtn(){
       return;
     }
     if (j.ran_this_boot){
-      setHealthBtnState(true, "[헬스체크 완료]");
+      setHealthBtnState(true, "헬스체크 완료");
     }else{
-      setHealthBtnState(false, "[헬스체크]");
+      setHealthBtnState(false, "헬스 체크");
     }
   }catch(e){
     // 상태 알 수 없을 때는 눌러보게 둠
-    setHealthBtnState(false, "[헬스체크]");
+    setHealthBtnState(false, "헬스 체크");
   }
 }
 
@@ -1675,22 +1675,22 @@ async function runHealthCheckOnce(){
   try{
     const r = await fetch('/healthcheck_run', { method:'POST' });
     if (r.status === 409){
-      setHealthBtnState(true, "[헬스체크 완료]");
+      setHealthBtnState(true, "헬스체크 완료");
       return;
     }
     if (!r.ok){
       const msg = (await r.json().catch(()=>({}))).error || r.statusText;
       alert("헬스체크 실패: " + msg);
       // 실패면 다시 누를 수 있도록 복구(1회 보장 정책은 서버가 판단)
-      setHealthBtnState(false, "[헬스체크]");
+      setHealthBtnState(false, "헬스 체크");
       return;
     }
     const j = await r.json();
     // 성공
-    setHealthBtnState(true, "[헬스체크 완료]");
+    setHealthBtnState(true, "헬스체크 완료");
   }catch(e){
     alert("헬스체크 오류: " + e.message);
-    setHealthBtnState(false, "[헬스체크]");
+    setHealthBtnState(false, "헬스 체크");
   }
 }
 
