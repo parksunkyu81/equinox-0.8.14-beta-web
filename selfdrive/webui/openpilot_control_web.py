@@ -26,7 +26,8 @@ for noisy in ("urllib3", "urllib3.connectionpool", "requests"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
     logging.getLogger(noisy).propagate = False
 
-# --- Root 모니터 스크립트 1회 실행 가드 ----
+# ===================================================================== #
+# --- Root 모니터 스크립트 1회 실행 가드 (REBOOT-SAFE) ----
 MONITOR_SCRIPT   = "/data/openpilot/selfdrive/webui/webui_root_monitor.sh"
 MONITOR_PIDFILE  = "/data/openpilot/selfdrive/webui/.webui_root_monitor.pid"
 SHELL_BIN        = "/system/bin/sh" if os.path.exists("/system/bin/sh") else "/bin/sh"
@@ -34,20 +35,56 @@ SHELL_BIN        = "/system/bin/sh" if os.path.exists("/system/bin/sh") else "/b
 _monitor_started = False
 _monitor_lock = threading.Lock()
 
+def _boottime_epoch() -> float:
+    # /proc/uptime 첫 번째 값 = 부팅 후 경과초
+    try:
+        with open("/proc/uptime", "r") as f:
+            up = float((f.read().split() or ["0"])[0])
+        return time.time() - up
+    except Exception:
+        # 못 구하면 "지금"을 부팅시각으로 가정(오탐 방지)
+        return time.time()
+
+def _pidfile_is_stale(pidfile: str) -> bool:
+    # PID 파일 mtime이 부팅시각 이전이면 "지난 부팅에서 남은 것" → stale
+    try:
+        st = os.stat(pidfile)
+        boot = _boottime_epoch()
+        return st.st_mtime < (boot - 1)  # 1초 여유
+    except Exception:
+        return True
+
 def _is_pid_running(pid: int) -> bool:
     try:
-        # 신호 0은 프로세스 존재/권한만 체크
         os.kill(pid, 0)
         return True
     except Exception:
         return False
 
+def _is_same_process(pid: int, script_path: str) -> bool:
+    """해당 PID의 커맨드라인에 우리 스크립트가 포함되어 있는지 확인"""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmd = f.read().decode("utf-8", "ignore").replace("\x00", " ")
+        # Android에선 "/system/bin/sh <script>" 형태가 일반적이므로 경로 포함 매칭
+        sp = os.path.realpath(script_path)
+        return sp in cmd
+    except Exception:
+        return False
+
+def _remove_stale_pidfile():
+    try:
+        if os.path.exists(MONITOR_PIDFILE):
+            os.remove(MONITOR_PIDFILE)
+    except Exception:
+        pass
+
 def start_root_monitor_once():
     """
-    - 스크립트가 없으면 무시
-    - 이미 실행 중이면( pidfile + 살아있는 PID ) 재실행 안 함
-    - 죽은 PID면 pidfile 삭제 후 재실행
-    - 실행되면 pidfile 저장
+    재부팅 이후에도 안전:
+      - 오래된 PID파일이면 삭제
+      - 같은 PID라도 다른 프로세스면 재기동
+      - 성공 시 PID 저장
     """
     global _monitor_started
     with _monitor_lock:
@@ -56,7 +93,7 @@ def start_root_monitor_once():
         try:
             if not os.path.isfile(MONITOR_SCRIPT):
                 print(f"[MON] script not found: {MONITOR_SCRIPT}")
-                _monitor_started = True  # 더 시도하지 않음
+                _monitor_started = True
                 return
 
             # 실행 권한 보장
@@ -67,28 +104,37 @@ def start_root_monitor_once():
             except Exception as e:
                 print("[MON] chmod warn:", e)
 
-            # 기존 pidfile 검사
+            # PID 파일 검증
             if os.path.isfile(MONITOR_PIDFILE):
-                try:
-                    with open(MONITOR_PIDFILE, "r") as f:
-                        oldpid = int((f.read() or "0").strip())
-                    if oldpid > 1 and _is_pid_running(oldpid):
+                # 1) 부팅 이전 파일이면 바로 폐기
+                if _pidfile_is_stale(MONITOR_PIDFILE):
+                    _remove_stale_pidfile()
+                else:
+                    # 2) 같은 부팅에서 만들어진 파일 → PID/커맨드라인 확인
+                    try:
+                        with open(MONITOR_PIDFILE, "r") as f:
+                            oldpid = int((f.read() or "0").strip())
+                    except Exception:
+                        oldpid = 0
+                    if oldpid > 1 and _is_pid_running(oldpid) and _is_same_process(oldpid, MONITOR_SCRIPT):
                         print(f"[MON] already running (pid={oldpid}), skip")
                         _monitor_started = True
                         return
-                except Exception:
-                    pass
-                # stale pidfile 정리
-                try: os.remove(MONITOR_PIDFILE)
-                except Exception: pass
+                    else:
+                        _remove_stale_pidfile()
 
-            # 백그라운드 실행 (stdout/stderr 무음, 세션 분리)
+            # 실제 실행
             proc = subprocess.Popen(
                 [SHELL_BIN, MONITOR_SCRIPT],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                preexec_fn=os.setsid  # 새 세션으로 분리
+                stdin=subprocess.DEVNULL,
+                close_fds=True,
+                cwd="/" if os.path.isdir("/") else None,
+                preexec_fn=os.setsid,  # 새 세션
+                env=dict(os.environ, LANG="C", LC_ALL="C"),
             )
+
             with open(MONITOR_PIDFILE, "w") as f:
                 f.write(str(proc.pid))
 
@@ -96,7 +142,22 @@ def start_root_monitor_once():
             _monitor_started = True
         except Exception as e:
             print("[MON] start error:", e)
-            _monitor_started = True  # 반복 시도 방지(원하면 False로 두고 재시도 로직 추가 가능)
+            # 다음 틱에 다시 시도할 수 있도록 False로 유지(자체 재시도 스레드가 있을 때 유용)
+            _monitor_started = False
+
+def _monitor_autostart_worker():
+    """선택 사항: 부팅 직후 파일시스템/SELinux 지연 등을 고려해 몇 번 재시도"""
+    # 필요 없으면 이 함수/쓰레드 삭제해도 됩니다.
+    tries = 0
+    while tries < 6 and not _monitor_started:
+        start_root_monitor_once()
+        if _monitor_started:
+            break
+        tries += 1
+        time.sleep(10)  # 10초 간격 재시도
+# ===================================================================== #
+
+
 
 KST = timezone(timedelta(hours=9))
 
@@ -770,7 +831,9 @@ def save_params(data):
 
 # ------------------ 서버 실행 ------------------
 def main():
-    # ★ Flask가 뜨는 시점에 한 번만 스크립트 기동
+    # 부팅 직후 /data 마운트 지연 등 대비(선택): 백그라운드 재시도
+    threading.Thread(target=_monitor_autostart_worker, daemon=True).start()
+    # 즉시 1회 시도
     start_root_monitor_once()
     threading.Thread(target=gps_listener, daemon=True).start()
     threading.Thread(target=traffic_updater, daemon=True).start()
