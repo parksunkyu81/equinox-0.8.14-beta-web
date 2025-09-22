@@ -45,6 +45,20 @@ DEFAULTS = {
     "currentProfile":      "custom"
 }
 
+# 파일 최상단 부근에 추가
+HEARTBEAT_FILE = "/data/openpilot/webui_heartbeat"
+
+def _heartbeat_writer():
+    os.makedirs(os.path.dirname(HEARTBEAT_FILE), exist_ok=True)
+    while True:
+        try:
+            with open(HEARTBEAT_FILE, "w") as f:
+                f.write(str(time.time()))
+            os.utime(HEARTBEAT_FILE, None)
+        except Exception as e:
+            print("[HB] write error:", e)
+        time.sleep(3)
+
 def _clamp_float(val, lo, hi, digits=2):
     try:
         v = float(val)
@@ -674,6 +688,7 @@ def main():
     threading.Thread(target=gps_listener, daemon=True).start()
     threading.Thread(target=traffic_updater, daemon=True).start()
     threading.Thread(target=sm_updater, daemon=True).start()
+    threading.Thread(target=_heartbeat_writer, daemon=True).start()   # ★ 추가
 
     # Flask 개발서버는 reloader 끄고 쓰세요(중복 프로세스 방지)
     app.run(host="0.0.0.0", port=8080, debug=False, use_reloader=False, threaded=True)
