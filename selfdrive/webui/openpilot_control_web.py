@@ -27,6 +27,74 @@ for noisy in ("urllib3", "urllib3.connectionpool", "requests"):
     logging.getLogger(noisy).propagate = False
 
 # ===================================================================== #
+# --- Healthcheck (once-per-boot) runner ---------------------------------
+import subprocess, json
+
+MONITOR_SCRIPT   = "/data/openpilot/selfdrive/webui/webui_root_monitor.sh"
+HEALTH_MARKER    = "/data/openpilot/selfdrive/webui/.healthcheck.boot"
+SHELL_BIN        = "/system/bin/sh" if os.path.exists("/system/bin/sh") else "/bin/sh"
+
+def _read_boot_id() -> str:
+    # 리눅스/안드로이드 공통: 부팅마다 바뀌는 식별자
+    p = "/proc/sys/kernel/random/boot_id"
+    try:
+        with open(p, "r") as f:
+            return f.read().strip()
+    except Exception:
+        # fallback: /proc/uptime 기반 (충분히 부팅마다 달라짐)
+        try:
+            with open("/proc/uptime", "r") as f:
+                up = float((f.read().split() or ["0"])[0])
+            # 현재시각 - 업타임을 정수로 → 부팅시각계 근사치
+            return f"upt_{int(time.time() - up)}"
+        except Exception:
+            return f"now_{int(time.time())}"
+
+def _ensure_dir(p):
+    d = os.path.dirname(p)
+    try: os.makedirs(d, exist_ok=True)
+    except Exception: pass
+
+def _already_ran_this_boot() -> bool:
+    cur = _read_boot_id()
+    try:
+        with open(HEALTH_MARKER, "r") as f:
+            saved = f.read().strip().splitlines()[0]
+        return saved == cur
+    except Exception:
+        return False
+
+def _write_marker():
+    _ensure_dir(HEALTH_MARKER)
+    try:
+        with open(HEALTH_MARKER, "w") as f:
+            f.write(_read_boot_id() + "\n")
+            f.write(datetime.datetime.now().isoformat() + "\n")
+    except Exception as e:
+        print("[HC] marker write error:", e)
+
+def _start_monitor_bg() -> int:
+    if not os.path.isfile(MONITOR_SCRIPT):
+        raise FileNotFoundError(MONITOR_SCRIPT)
+    try:
+        st = os.stat(MONITOR_SCRIPT)
+        if (st.st_mode & 0o111) == 0:
+            os.chmod(MONITOR_SCRIPT, 0o755)
+    except Exception as e:
+        print("[HC] chmod warn:", e)
+
+    # 백그라운드 분리 실행 (표준입출력 닫기)
+    proc = subprocess.Popen(
+        [SHELL_BIN, MONITOR_SCRIPT],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        close_fds=True,
+        cwd="/" if os.path.isdir("/") else None,
+        preexec_fn=os.setsid,
+        env=dict(os.environ, LANG="C", LC_ALL="C"),
+    )
+    return proc.pid
 
 
 # ===================================================================== #
@@ -681,6 +749,37 @@ def update_params():
             print(f"Error updating {key}: {e}")
     save_params(data)
     return jsonify({"status":"ok"})
+
+@app.route("/healthcheck_status", methods=["GET"])
+def healthcheck_status():
+    ran = _already_ran_this_boot()
+    # 마커의 mtime도 같이 반환(디버깅 용)
+    mtime = None
+    try:
+        st = os.stat(HEALTH_MARKER); mtime = int(st.st_mtime)
+    except Exception:
+        pass
+    return jsonify({
+        "ran_this_boot": ran,
+        "boot_id": _read_boot_id(),
+        "marker_mtime": mtime,
+        "script_exists": os.path.isfile(MONITOR_SCRIPT),
+    })
+
+@app.route("/healthcheck_run", methods=["POST"])
+def healthcheck_run():
+    if _already_ran_this_boot():
+        return jsonify({"status":"already_ran_this_boot"}), 409
+    try:
+        pid = _start_monitor_bg()
+        _write_marker()
+        return jsonify({"status":"ok", "pid": pid})
+    except FileNotFoundError:
+        return jsonify({"status":"error", "error":"script_not_found"}), 404
+    except PermissionError:
+        return jsonify({"status":"error", "error":"permission_denied"}), 403
+    except Exception as e:
+        return jsonify({"status":"error", "error": str(e)}), 500
 
 def load_params():
     data = {}
