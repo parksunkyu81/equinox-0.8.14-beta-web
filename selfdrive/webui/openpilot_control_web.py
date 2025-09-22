@@ -2,7 +2,7 @@ import json
 import threading
 import time
 import socket
-from flask import Flask, jsonify, request, render_template
+from flask import Flask, jsonify, request, render_template, stream_with_context, Response
 from common.params import Params
 import os
 import math
@@ -107,7 +107,9 @@ sm = messaging.SubMaster(['controlsState'])
 _latest_is_highway = False  # 항상 boolean
 
 latest_traffic = {"features": []}
-last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
+# --- GPS 공유 상태 + 락 ---
+GPS_LOCK = threading.RLock()
+last_gps_status = {"lat": None, "lon": None, "speed": 0.0, "ts": 0.0}
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"
 TRAFFIC_UPDATE_INTERVAL = 120
@@ -154,6 +156,28 @@ def _clamp_float(val, lo, hi, digits=2):
     v = max(lo, min(hi, v))
     fmt = "{:." + str(digits) + "f}"
     return fmt.format(v)
+
+def set_last_gps(lat, lon, speed):
+    """딕셔너리 '재할당' 대신 '키 갱신'만 수행(스레드 안전)."""
+    with GPS_LOCK:
+        last_gps_status["lat"] = lat
+        last_gps_status["lon"] = lon
+        last_gps_status["speed"] = speed
+        last_gps_status["ts"] = time.time()
+
+def get_last_gps_copy():
+    with GPS_LOCK:
+        return dict(last_gps_status)
+
+def meters_between(lat1, lon1, lat2, lon2):
+    """짧은 구간 근사. 위경도 없으면 0m 반환(불필요한 전송 방지)."""
+    if None in (lat1, lon1, lat2, lon2):
+        return 0.0
+    m_per_deg_lat = 111_320.0
+    m_per_deg_lon = 111_320.0 * math.cos(math.radians((lat1 + lat2) / 2.0))
+    dx = (lon2 - lon1) * m_per_deg_lon
+    dy = (lat2 - lat1) * m_per_deg_lat
+    return math.hypot(dx, dy)
 
 def _nonneg_float(val, default="0.00", digits=2, hi=None):
     try:
@@ -227,7 +251,6 @@ def get_is_highway():
 
 # ------------------ GPS Listener ------------------
 def gps_listener():
-    global last_gps_status
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("", GPS_PORT))
     sock.setblocking(False)
@@ -245,22 +268,23 @@ def gps_listener():
                     lon = nmea_to_decimal(parts[5], parts[6])
                     speed_knots = float(parts[7]) if parts[7] else 0.0
                     speed_kmh = round(speed_knots * 1.852, 2)
-                    last_gps_status = {
-                        "lat": round(lat,6) if lat is not None else None,
-                        "lon": round(lon,6) if lon is not None else None,
-                        "speed": speed_kmh
-                    }
+                    set_last_gps(
+                        round(lat, 6) if lat is not None else None,
+                        round(lon, 6) if lon is not None else None,
+                        speed_kmh
+                    )
                     last_received_time = time.time()
         except BlockingIOError:
             pass
         except Exception as e:
-            last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
+            set_last_gps(None, None, 0.0)
             print(f"[GPS] Error: {e}")
 
         if time.time() - last_received_time > 3:
-            last_gps_status = {"lat": None, "lon": None, "speed": 0.0}
+            set_last_gps(None, None, 0.0)
 
-        time.sleep(0.1)
+        time.sleep(0.05)  # 20Hz
+
 
 # ------------------ TMap Traffic ------------------
 # 전역 세션 하나 생성
@@ -741,6 +765,61 @@ def update_json():
             print(f"Error updating {key}: {e}")
     save_params(data)
     return jsonify({"status":"ok"})
+
+@app.route("/gps_stream")
+def gps_stream():
+    # 튜닝 파라미터
+    THRESH_SPEED_KMH = 0.2     # 속도 변화 임계
+    THRESH_MOVE_M    = 5.0     # 위치 변화 임계
+    FORCE_INTERVAL_S = 0.25    # 강제 전송 주기 상한
+    LOOP_SLEEP_S     = 0.10    # 10Hz
+
+    def event_stream():
+        prev = None
+        last_sent_t = 0.0
+        hb_t0 = time.time()
+
+        while True:
+            cur = get_last_gps_copy()
+            out = {
+                "lat": round(cur["lat"], 6) if cur["lat"] is not None else None,
+                "lon": round(cur["lon"], 6) if cur["lon"] is not None else None,
+                "speed": round(float(cur["speed"] or 0.0), 2),
+                "isHighway": bool(get_is_highway()),
+                "ts": cur.get("ts"),
+            }
+
+            need_send = False
+            now = time.time()
+
+            if prev is None:
+                need_send = True
+            else:
+                d_spd = abs((out["speed"] or 0.0) - (prev["speed"] or 0.0))
+                d_m = meters_between(prev["lat"], prev["lon"], out["lat"], out["lon"])
+                if d_spd >= THRESH_SPEED_KMH or d_m >= THRESH_MOVE_M:
+                    need_send = True
+                elif (now - last_sent_t) >= FORCE_INTERVAL_S:
+                    need_send = True
+
+            if need_send:
+                yield f"data: {json.dumps(out, ensure_ascii=False)}\n\n"
+                prev = out
+                last_sent_t = now
+
+            # 15초마다 하트비트(중간 프록시 타임아웃 방지)
+            if now - hb_t0 >= 15:
+                yield ": ping\n\n"
+                hb_t0 = now
+
+            time.sleep(LOOP_SLEEP_S)
+
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",  # nginx 등 사용 시 중간버퍼 비활성
+    }
+    return Response(stream_with_context(event_stream()),
+                    mimetype="text/event-stream", headers=headers)
 
 @app.route("/gps_status")
 def gps_status():
