@@ -115,6 +115,18 @@ class DynamicFollow:
         # roadLimitSpeed 구독(SubMaster) – 고속도로 여부 판단에 사용
         self.sm = messaging.SubMaster((['roadLimitSpeed']))
 
+        # --- DF 이벤트 스케일러 상태 (기본값 튜닝) --- (20250922)
+        self._df_event_scale = 1.0
+        self._df_event_target = 1.0
+        self._df_event_hold_until = 0.0
+        self._lead_hist = []
+
+        # 빠른 반응(EMA 강화), 더 민첩한 출발(하한 ↓), 과보수 억제(상한 ↓)
+        self._event_alpha = 0.38  # (기존 0.25 권장 → 빠르게 반응)
+        self._event_min = 0.90  # (기존 0.93) 출발 시 더 민첩
+        self._event_max = 1.22  # (기존 1.30) 급감속/근접시 '중간 정도' 여유
+        # ------------------------------------------------------------- #
+
         # PubMaster (singleton pattern)
         global _global_dynamic_follow_pubmaster
         if not travis:
@@ -196,6 +208,96 @@ class DynamicFollow:
         self.auto_df_model_data = []
         self.is_auto_profile = False
         self._get_live_params()
+
+    def _update_df_event_scale(self, ctx, v_ego, a_ego, x_lead, v_lead, a_lead, v_rel):
+        """
+        반환: event_dfscale (0.90 ~ 1.22)
+        - 출발: 더 민첩(0.90) / 유지 짧게
+        - 급감속/근접: 중간 정도 여유(1.12~1.18) / 유지도 짧게
+        - 전체 반응: EMA 강하게(빠른 응답)
+        """
+        import math
+        now = sec_since_boot()
+        v_ego = float(v_ego or 0.0)
+        v_kph = v_ego * 3.6
+        x_lead = float(x_lead if x_lead is not None else 9e9)
+        v_lead = float(v_lead if v_lead is not None else v_ego)
+        a_lead = float(a_lead if a_lead is not None else 0.0)
+        v_rel = float(v_rel if v_rel is not None else (v_lead - v_ego))
+
+        # 0.6s 히스토리(조금 더 빠르게 반응)
+        if not hasattr(self, "_lead_hist"):
+            self._lead_hist = []
+        self._lead_hist.append((now, v_lead))
+        self._lead_hist = [(t, v) for (t, v) in self._lead_hist if now - t <= 0.6]
+        vlead_drop = 0.0
+        if len(self._lead_hist) >= 2:
+            vlead_drop = self._lead_hist[0][1] - self._lead_hist[-1][1]  # +면 감소
+
+        tgt, hold_s = 1.0, 0.0
+
+        # ① 앞차 정지→출발: 더 민첩
+        lead_was_stopped = (len(self._lead_hist) >= 3) and all(abs(v) < 0.12 for (_, v) in self._lead_hist[:-1])
+        lead_now_moving = (abs(v_lead) > 0.25)
+        if lead_was_stopped and lead_now_moving and v_kph < 25.0:
+            tgt = 0.90  # 더 민첩
+            hold_s = 0.8  # 유지 짧게
+            # 출발 직후 base보다 살짝 낮출 수 있게 1.0초 제한 완화 플래그
+            self._df_allow_below_base_until = max(getattr(self, "_df_allow_below_base_until", 0.0), now + 1.0)
+
+        # ② 앞차 급감속: 중간 정도 여유
+        if (a_lead <= -0.60) or (vlead_drop >= 1.20):
+            tgt = max(tgt, 1.18 if x_lead < 25.0 else 1.12)
+            hold_s = max(hold_s, 1.5)
+
+        # ③ 근접/닫힘 or TTC 짧음: 중간 정도 여유
+        ttc = (x_lead / (-v_rel)) if (v_rel < -1e-3) else math.inf
+        if (x_lead < 15.0 and v_rel < -0.5) or (math.isfinite(ttc) and ttc < 3.0):
+            tgt = max(tgt, 1.15)
+            hold_s = max(hold_s, 1.0)
+
+        # ④ 내리막: 약한 보수
+        grade = ctx.get("grade", None)
+        try:
+            if grade is not None and float(grade) <= -0.03:
+                tgt = max(tgt, 1.08)
+                hold_s = max(hold_s, 1.5)
+        except Exception:
+            pass
+
+        # ⑤ 신호/정체: 중간 보수
+        red_dist = ctx.get("red_dist", None)
+        try:
+            if red_dist is not None and float(red_dist) < max(12.0, v_ego * 2.0):
+                tgt = max(tgt, 1.15)
+                hold_s = max(hold_s, 1.5)
+        except Exception:
+            pass
+
+        jam = ctx.get("jam_factor", None)
+        try:
+            if jam is not None and float(jam) >= 6.0:
+                tgt = max(tgt, 1.08)
+                hold_s = max(hold_s, 1.5)
+        except Exception:
+            pass
+
+        # hold & 목표 반영
+        if tgt != 1.0:
+            self._df_event_target = float(tgt)
+            self._df_event_hold_until = max(self._df_event_hold_until, now + float(hold_s))
+        else:
+            if now >= self._df_event_hold_until:
+                self._df_event_target = 1.0
+
+        # EMA & 클램프 (빠른 반응)
+        alpha = float(getattr(self, "_event_alpha", 0.38))
+        self._df_event_scale = (1.0 - alpha) * self._df_event_scale + alpha * self._df_event_target
+        lo = float(getattr(self, "_event_min", 0.90))
+        hi = float(getattr(self, "_event_max", 1.22))
+        self._df_event_scale = max(lo, min(hi, self._df_event_scale))
+
+        return float(self._df_event_scale)
 
     # ---------------------------
     # 메인 업데이트
@@ -388,7 +490,7 @@ class DynamicFollow:
     # ---------------------------
     # _get_TR 재작성 (SNG 즉시 출발 허용 포함)
     # ---------------------------
-    def _get_TR(self):
+    """def _get_TR(self):
         v_ego = self.car_data.v_ego
         lead = self.lead_data
         now = sec_since_boot()
@@ -465,7 +567,125 @@ class DynamicFollow:
             self.engine_brake_active = False
             self.force_accel_zero = False
 
-        return max(self.min_TR, TR_out) * self.tr_safety_scale
+        return max(self.min_TR, TR_out) * self.tr_safety_scale"""
+
+    """
+     * 평소엔 globalDfMod(사용자/티맵 설정) 이벤트 스케일과 곱해서 즉시 반영
+     * 출발 직후 1초 동안만 바닥을 [globalDfMod * 0.95까지 살짝 풀어 더 민첩한 출발]
+     * [급감속/근접/신호/내리막] 등은 이벤트 스케일(예: 1.12~1.18)만큼만 중간 정도의 여유를 자동 가산
+    """
+    def _get_TR(self):
+        v_ego = self.car_data.v_ego
+        lead = self.lead_data
+        now = sec_since_boot()
+
+        prev_x_lead = getattr(self, "_prev_x_lead", lead.x_lead or 0)
+        self._prev_x_lead = lead.x_lead or 0
+
+        lead_exists = getattr(lead, "status", False)
+        is_auto = self.is_auto_profile
+
+        # SNG 판단 (정지-출발)
+        sng = lead_exists and (v_ego < 15 / 3.6)
+        lead_moving = lead_exists and (
+                (lead.v_lead or 0) > 0.05 or
+                ((lead.x_lead or 0) - prev_x_lead) > 0.05
+        )
+
+        # 앞차가 움직이면 즉시 가속 허용 (TR 낮춤)
+        if sng and lead_moving:
+            # 부스트 플래그 및 즉시 해제
+            self.sng_boost_active = True
+            self.sng_boost_until = now + 1.5
+            self.force_accel_zero = False
+            self.engine_brake_active = False
+
+            # ★ 출발 직후 1초 동안 globalDfMod 하한 5% 완화 허용 플래그
+            try:
+                self._df_allow_below_base_until = max(
+                    float(getattr(self, "_df_allow_below_base_until", 0.0)),
+                    now + 1.0
+                )
+            except Exception:
+                self._df_allow_below_base_until = now + 1.0
+
+            # sng_start_TR은 기존 의도대로 짧은 TR 반환
+            return self.sng_start_TR
+
+        # TR 테이블에서 목표TR 계산
+        y_dist = self._calc_TR_table(is_auto)
+        TR_target = interp(v_ego, X_VEL, y_dist)
+
+        # === 이벤트 기반 globalDfMod 스케일 계산 (없으면 1.0) ===
+        #   - 출발/급감속/근접/신호/내리막 등 상황을 반영해 0.90~1.22 범위로 조정
+        ctx = {}
+        try:
+            ctx = self._collect_optional_ctx() or {}
+        except Exception:
+            ctx = {}
+
+        try:
+            v_rel = (lead.v_lead or 0.0) - v_ego if lead_exists else 0.0
+            event_df = float(self._update_df_event_scale(
+                ctx,
+                v_ego, float(getattr(self.car_data, "a_ego", 0.0)),
+                float(getattr(lead, "x_lead", 9e9)),
+                float(getattr(lead, "v_lead", v_ego)),
+                float(getattr(lead, "a_lead", 0.0)),
+                float(v_rel)
+            ))
+        except Exception:
+            event_df = 1.0  # 안전 가드
+
+        # --- 앞차 없음일 때 추가 안전보수 ---
+        no_lead_max_extra = 0.6
+        speed_scale_for_extra = 120.0  # kph
+        accel_bias = float(self.driver_style.get("accel_bias", 1.0))
+        v_ego_kph = v_ego * CV.MS_TO_KPH
+
+        # 최종 결합에 쓸 기본 바닥(globalDfMod)
+        base_df = float(self.tr_safety_scale)
+
+        # 출발 직후 1초는 바닥을 5%만 완화 가능 (더 민첩)
+        relax_until = float(getattr(self, "_df_allow_below_base_until", 0.0))
+        if now < relax_until:
+            relaxed_floor = max(1.0, base_df * 0.95)  # 사용자 설정의 95%까지
+        else:
+            relaxed_floor = base_df
+
+        # 이벤트 스케일 적용한 최종 스케일(상한 2.5)
+        event_applied = base_df * event_df
+        eff_dfscale = max(relaxed_floor, min(2.5, event_applied))
+
+        if not lead_exists:
+            # 속도 비례 보정 (0 ~ no_lead_max_extra)
+            speed_factor = clip(v_ego_kph / speed_scale_for_extra, 0.0, 1.0)
+            accel_influence = clip((1.2 - accel_bias) / 0.6, 0.0, 1.0)
+            extra_no_lead_tr = no_lead_max_extra * speed_factor * accel_influence
+
+            TR_new_target = TR_target + extra_no_lead_tr
+
+            # no-lead 상황에선 더 천천히 바뀌도록 스무딩
+            alpha_no_lead = 0.75
+            prev_TR = getattr(self, "TR", TR_target)
+            TR_smoothed = alpha_no_lead * prev_TR + (1.0 - alpha_no_lead) * TR_new_target
+
+            # EB/FZ는 사용 안함
+            self.engine_brake_active = False
+            self.force_accel_zero = False
+
+            return max(self.min_TR, TR_smoothed) * eff_dfscale
+
+        # --- 앞차 있음: EB 처리 후 TR 산출 ---
+        TR_out = self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist)
+
+        # 앞차가 살짝이라도 움직이면 EB 즉시 해제
+        if lead_exists and (lead.v_lead or 0) > 0.05:
+            self.engine_brake_active = False
+            self.force_accel_zero = False
+
+        # ★ 최종: min_TR 바닥 → (TR_out) → globalDfMod * event_df 결합
+        return max(self.min_TR, TR_out) * eff_dfscale
 
     # ---------------------------
     # engine_brake_mod (간단하고 안전하게)

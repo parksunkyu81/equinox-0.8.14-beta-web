@@ -102,6 +102,15 @@ input[type="range"]::-moz-range-track {
 input[type="range"]::-moz-range-progress { background: transparent; }
 
 #tmap_section > h2 { color:#4caf50; font-weight:800; }
+
+/* T맵 권고 본문을 '현재 프로파일' 텍스트와 동일하게 */
+.decision-details {
+  font-size:16px;
+  color:#fff;
+  margin-top:8px;
+  line-height:1.4;
+}
+
 </style>
 </head>
 <body>
@@ -113,7 +122,7 @@ input[type="range"]::-moz-range-progress { background: transparent; }
 
 <div class="section-box" id="tmap_section" style="display:none;">
   <h2>T맵 교통 권고</h2>
-  <div id="decision_box" class="box small" style="margin-top:8px; display:none;"></div>
+  <div id="decision_box" class="decision-details" style="display:none;"></div>
 </div>
 
 <div class="section-box">
@@ -581,6 +590,7 @@ function ensureDecisionBoxSkeleton(){
   }
   return box;
 }
+
 function getSelectedProfileKey(){
   const btn = document.querySelector("#profile_buttons .selected");
   const label = btn?.textContent?.trim();
