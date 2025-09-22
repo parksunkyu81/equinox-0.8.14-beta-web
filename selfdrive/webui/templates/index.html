@@ -88,6 +88,12 @@ input[type="range"]::-moz-range-thumb {
   line-height:1.4;
 }
 
+/* disabled 대신 읽기 전용으로 터치/드래그만 막기 */
+input[type="range"][data-readonly] {
+  pointer-events: none;   /* 손가락/마우스로 못 움직이게 */
+  touch-action: none;
+}
+
 </style>
 </head>
 <body>
@@ -106,7 +112,7 @@ input[type="range"]::-moz-range-thumb {
   <h2>운전자 성향</h2>
   <div>
     <label style="color:#fff; font-size:16px;">브레이크 민감도: <span id="brake_val">0</span></label>
-    <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" disabled>
+    <input type="range" min="0.8" max="2.0" step="0.01" id="brake_slider" data-readonly aria-disabled="true">
     <div style="font-size:14px; display:flex; justify-content:space-between;">
       <span style="color:red;">0.8: 매우 타이트</span>
       <span style="color:green;">2.0: 매우 보수적</span>
@@ -115,7 +121,7 @@ input[type="range"]::-moz-range-thumb {
   <br>
   <div>
     <label style="color:#fff; font-size:16px;">가속 민감도: <span id="accel_val">0</span></label>
-    <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" disabled>
+    <input type="range" min="0.7" max="1.2" step="0.01" id="accel_slider" data-readonly aria-disabled="true">
     <div style="font-size:14px; display:flex; justify-content:space-between;">
       <span style="color:red;">0.7: 매우 공격적</span>
       <span style="color:green;">1.2: 매우 여유</span>
