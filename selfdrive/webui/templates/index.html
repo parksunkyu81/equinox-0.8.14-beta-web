@@ -31,75 +31,52 @@ select { width:100%; padding:10px; font-size:18px; border-radius:6px; border:1px
   flex: 1 1 calc(45% - 5px); box-sizing: border-box; height: 46px; font-size: 16px; margin-bottom: 1px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-input[type="range"] {
-  width: 100%; margin-top: 5px; -webkit-appearance: none; height: 12px; border-radius: 6px; background: #444; outline: none; pointer-events: none;
-}
-input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #fff; pointer-events: none;
-}
-p { color: #ccc; }
-@media (max-width: 700px) {
-  .radio-group { flex-direction: column; }
-  .select-inline { flex-direction: column; align-items: flex-start; }
-}
-.small { font-size: 12px; opacity: 0.75; }
-.inline-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.box { background:#222; border:1px solid #555; border-radius:8px; padding:10px; font-size:14px; }
 
-/* === 색상 슬라이더 지원 === */
+/* === 색상 슬라이더 (빨강→노랑→초록, 채워지는 형태) === */
 input[type="range"] {
-  position: relative;
-  background: #444; /* JS가 inline-gradient로 덮어씀 */
+  width: 100%;
+  margin-top: 5px;
+  -webkit-appearance: none;
+  height: 12px;
   border-radius: 6px;
+  background: #444;           /* 기본 배경 (JS가 backgroundImage/Size로 덮어씀) */
+  outline: none;
+  pointer-events: none;
+  --thumb-color: #fff;        /* JS에서 현재 값에 따른 썸 색상으로 설정 */
+  --pct: 0%;                  /* JS에서 채워진 퍼센트 설정 */
 }
 
-/* 비활성화여도 컬러가 죽지 않게 */
+/* 비활성화여도 컬러 유지 */
 input[type="range"][disabled] { opacity: 1; filter: none; }
 
-/* WebKit (Chrome/Edge/Android) 트랙/썸 */
+/* WebKit 트랙/썸 */
 input[type="range"]::-webkit-slider-runnable-track {
-  height: 12px; border-radius: 6px; background: transparent;
+  height: 12px;
+  border-radius: 6px;
+  background: transparent;    /* JS가 backgroundImage로 채움 */
 }
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 18px; height: 18px; border-radius: 50%;
-  background: var(--thumb-color, #fff); border: 0;
-  margin-top: -3px; /* 트랙 가운데 정렬 */
+  background: var(--thumb-color, #fff);
+  border: 0;
+  margin-top: -3px;           /* 트랙 가운데 정렬 */
 }
 
-/* Firefox */
+/* Firefox 트랙/프로그레스/썸 */
 input[type="range"]::-moz-range-track {
-  height: 12px; border-radius: 6px; background: #444;
+  height: 12px; border-radius: 6px;
+  /* 채워진 구간만 빨강→노랑→초록, 나머지는 회색 */
+  background:
+    linear-gradient(90deg, #f44336 0%, #fdd835 50%, #4caf50 100%) left/var(--pct,0%) 100% no-repeat,
+    #444;
 }
-input[type="range"]::-moz-range-progress {
-  height: 12px; border-radius: 6px; background: var(--range-progress, #888);
-}
+input[type="range"]::-moz-range-progress { background: transparent; }
 input[type="range"]::-moz-range-thumb {
   width: 18px; height: 18px; border-radius: 50%;
   background: var(--thumb-color, #fff); border: 0;
 }
 
-/* 기본 변수값 (초기 그라디언트용) */
-input[type="range"] {
-  --thumb-color: #fff;
-  --range-progress: #888;
-  --pct: 0%;
-}
-
-/* Firefox: disabled에서도 보이도록 track에 직접 그라디언트 */
-input[type="range"]::-moz-range-track {
-  height: 12px;
-  border-radius: 6px;
-  background: linear-gradient(
-    90deg,
-    var(--range-progress, #888) 0%,
-    var(--range-progress, #888) var(--pct, 0%),
-    #444 var(--pct, 0%),
-    #444 100%
-  );
-}
-/* Firefox: progress는 안 써도 되게 투명화(겹침 방지) */
-input[type="range"]::-moz-range-progress { background: transparent; }
 
 #tmap_section > h2 { color:#4caf50; font-weight:800; }
 
@@ -344,19 +321,33 @@ function colorizeSlider(el){
   }
   if (!Number.isFinite(min) || !Number.isFinite(max)) return;
 
+  // 0~1 비율 및 퍼센트
   const ratio = Math.max(0, Math.min(1, (val - min) / (max - min)));
   const pct = (ratio * 100).toFixed(1) + '%';
+
+  // 썸(동그라미) 색: 빨강(0)→노랑(0.5)→초록(1.0) = HSL 0→120°
   const hue = Math.round(120 * ratio);
-  const color = `hsl(${hue},85%,50%)`;
+  const thumbColor = `hsl(${hue},85%,50%)`;
 
-  el.style.background = `linear-gradient(90deg, ${color} 0%, ${color} ${pct}, #444 ${pct}, #444 100%)`;
-  el.style.setProperty('--thumb-color', color);
-  el.style.setProperty('--range-progress', color);
+  // WebKit: 두 레이어 배경 (채워진 구간만 컬러 그라디언트, 나머지는 회색)
+  el.style.backgroundImage =
+    'linear-gradient(90deg, #f44336 0%, #fdd835 50%, #4caf50 100%), linear-gradient(90deg, #444, #444)';
+  el.style.backgroundSize   = `${pct} 100%, 100% 100%`;
+  el.style.backgroundRepeat = 'no-repeat';
+
+  // Firefox용 CSS 변수 전달
   el.style.setProperty('--pct', pct);
+  el.style.setProperty('--thumb-color', thumbColor);
 
-  const spanId = el.id === 'brake_slider' ? 'brake_val' : (el.id === 'accel_slider' ? 'accel_val' : null);
-  if (spanId){ const s = document.getElementById(spanId); if (s) s.style.color = color; }
+  // 값 텍스트 색도 동일 톤으로
+  const spanId = el.id === 'brake_slider' ? 'brake_val'
+               : (el.id === 'accel_slider' ? 'accel_val' : null);
+  if (spanId){
+    const s = document.getElementById(spanId);
+    if (s) s.style.color = thumbColor;
+  }
 }
+
 function refreshDriverSlidersColor(){
   colorizeSlider(document.getElementById('brake_slider'));
   colorizeSlider(document.getElementById('accel_slider'));
