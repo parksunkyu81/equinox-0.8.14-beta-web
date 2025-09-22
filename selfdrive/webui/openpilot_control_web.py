@@ -10,8 +10,6 @@ import requests
 import cereal.messaging as messaging
 import datetime
 from datetime import datetime, timezone, timedelta
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 KST = timezone(timedelta(hours=9))
 
@@ -45,23 +43,19 @@ DEFAULTS = {
     "currentProfile":      "custom"
 }
 
-_worker_threads = {}
+# 파일 최상단 부근에 추가
+HEARTBEAT_FILE = "/data/openpilot/webui_heartbeat"
 
-def _start_worker(name, target):
-    t = threading.Thread(target=target, daemon=True, name=name)
-    t.start()
-    _worker_threads[name] = (t, target)
-
-def _thread_watchdog():
+def _heartbeat_writer():
+    os.makedirs(os.path.dirname(HEARTBEAT_FILE), exist_ok=True)
     while True:
         try:
-            for name, (t, target) in list(_worker_threads.items()):
-                if not t.is_alive():
-                    print(f"[WD] restarting thread: {name}")
-                    _start_worker(name, target)
+            with open(HEARTBEAT_FILE, "w") as f:
+                f.write(str(time.time()))
+            os.utime(HEARTBEAT_FILE, None)
         except Exception as e:
-            print("[WD] error:", e)
-        time.sleep(5)
+            print("[HB] write error:", e)
+        time.sleep(3)
 
 def _clamp_float(val, lo, hi, digits=2):
     try:
@@ -692,7 +686,7 @@ def main():
     threading.Thread(target=gps_listener, daemon=True).start()
     threading.Thread(target=traffic_updater, daemon=True).start()
     threading.Thread(target=sm_updater, daemon=True).start()
-    threading.Thread(target=_thread_watchdog, daemon=True).start()
+    threading.Thread(target=_heartbeat_writer, daemon=True).start()   # ★ 추가
 
     # Flask 개발서버는 reloader 끄고 쓰세요(중복 프로세스 방지)
     app.run(host="0.0.0.0", port=8080, debug=False, use_reloader=False, threaded=True)
