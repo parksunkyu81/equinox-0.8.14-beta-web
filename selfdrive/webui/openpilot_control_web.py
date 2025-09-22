@@ -404,8 +404,8 @@ def decide_params_from_traffic(tr):
 
     def _neutral(basis):
         return {
-            "minTR": "1.30",
-            "globalDfMod": "1.00",
+            "minTR": "1.3",
+            "globalDfMod": "1.0",
             "accelProfile": "NORMAL",
             "distanceProfile": "MEDIUM",
             "basis": basis,
