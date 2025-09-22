@@ -448,7 +448,6 @@ function startGPSAutoUpdate(intervalMs = GPS_POLL_MS){
 }
 
 // ===== GPS 스트림/SSE + 폴링 폴백 =====
-let gpsInterval = null;        // 폴링 타이머
 let gpsES = null;              // EventSource 인스턴스
 let gpsFailCount = 0;
 let gpsLastEventAt = 0;
