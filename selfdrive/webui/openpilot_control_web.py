@@ -10,6 +10,8 @@ import requests
 import cereal.messaging as messaging
 import datetime
 from datetime import datetime, timezone, timedelta
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 KST = timezone(timedelta(hours=9))
 
