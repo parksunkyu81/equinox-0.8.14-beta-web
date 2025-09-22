@@ -13,6 +13,17 @@ from datetime import datetime, timezone, timedelta
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+import logging
+
+# Flask/Werkzeug access log 끄기(200 OK 줄들 제거)
+logging.getLogger("werkzeug").setLevel(logging.ERROR)   # 또는 CRITICAL
+logging.getLogger("werkzeug").propagate = False
+
+# 혹시 외부 HTTP 클라이언트 로그까지 잠그고 싶으면(대부분 기본은 안 찍힘)
+for noisy in ("urllib3", "urllib3.connectionpool", "requests"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+    logging.getLogger(noisy).propagate = False
+
 KST = timezone(timedelta(hours=9))
 
 # ------------------ 전역 변수 ------------------
