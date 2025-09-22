@@ -448,11 +448,6 @@ function startGPSPolling(intervalMs){
   }, intervalMs);
 }
 
-// 외부에서 호출: 이전 startGPSAutoUpdate 대체
-function startGPSAutoUpdate(intervalMs = GPS_POLL_MS){
-  // 우선 스트림 시도, 실패 시 내부에서 자동 폴백
-  startGpsSSE();
-}
 
 function normalize(v){ return String(v ?? "").trim().toUpperCase(); }
 function canonicalDistance(v){ const k = normalize(v); return DIST_ALIASES[k] || (DIST_OPTIONS.includes(k) ? k : "AUTO"); }
@@ -1512,8 +1507,6 @@ async function applyDecisionStrict(){
 }
 
 // ===== GPS/도로 자동 갱신 =====
-let gpsInterval=null, roadInterval=null;
-let gpsFailCount = 0;
 function startGPSAutoUpdate(intervalMs=GPS_POLL_MS){
   if (gpsInterval) clearInterval(gpsInterval);
   gpsInterval = setInterval(async()=>{
