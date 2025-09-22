@@ -370,6 +370,48 @@ function colorizeSlider(el){
   }
 }
 
+// === boost 가드레일 ===
+function getCongCode(){
+  // lastDecision.basis.congestion 또는 최근 도로상태에서 가져오기
+  const v = (lastDecision && lastDecision.basis && lastDecision.basis.congestion) ?? (latestRoadNorm && latestRoadNorm.congestion);
+  if (v == null) return null;
+  if (typeof v === 'number') return clamp(Math.round(v), 0, 4);
+  const s = String(v).trim().toLowerCase();
+  // 문자열 케이스 매핑
+  if (/(원활|free|smooth|green)/.test(s)) return 1;
+  if (/(서행|slow|yellow)/.test(s))       return 2;
+  if (/(지체|delay|orange)/.test(s))      return 3;
+  if (/(정체|jam|congest|red)/.test(s))   return 4;
+  const n = parseInt(s, 10);
+  return Number.isFinite(n) ? clamp(n, 0, 4) : null;
+}
+
+function effectiveBoost(accelProfile){
+  const raw = getAccelBoostPercent();            // 사용자가 선택한 0/5/10/15
+  const prof = normalize(accelProfile);          // ECO/NORMAL/SPORT/TRAFFIC/AUTO
+  const speedKph = (latestGpsData && typeof latestGpsData.speed === 'number') ? latestGpsData.speed : null;
+  const cong = getCongCode();
+
+  // 프로파일별 최대치 (TRAFFIC/ECO는 상한 10%로 두고, 혼잡도 규칙이 5%까지 자동 다운)
+  const byProfile = (prof === 'SPORT') ? 15
+                   : (prof === 'NORMAL') ? 10
+                   : /* ECO/TRAFFIC/AUTO */ 10;
+
+  // 속도별
+  let bySpeed = 10;
+  if (speedKph != null){
+    bySpeed = (speedKph < 20) ? 5 : (speedKph < 60 ? 10 : 15);
+  }
+
+  // 혼잡도별(티맵)
+  let byCong = 10;
+  if (cong != null){
+    byCong = (cong >= 3) ? 5 : (cong === 2 ? 10 : (cong === 1 ? 15 : 10));
+  }
+
+  return Math.min(raw, byProfile, bySpeed, byCong);
+}
+
 
 function refreshDriverSlidersColor(){
   colorizeSlider(document.getElementById('brake_slider'));
@@ -415,23 +457,34 @@ async function maybeAutoHealthCheck(){
   }
 }
 
-function withBoostOverlay(t){
-  const boost = getAccelBoostPercent();
-  if (!boost || !t) return t;
-  const steps = Math.round(boost / 5);
+// 기존 withBoostOverlay(t) → 아래로 교체 (프로파일 인자 추가)
+function withBoostOverlay(t, accelProfile){
+  const eff = effectiveBoost(accelProfile);    // 가드레일 적용된 부스트
+  if (!eff || !t) return t;
+
+  const steps = Math.round(eff / 5);           // 0,1,2,3
   const out = { ...t };
+  // 기본 증감
   const a = clamp((parseFloat(out.AgilityBump)||0)         + 0.01 * steps, 0.00, 0.10);
   const g = clamp((parseFloat(out.GlideAggressiveness)||0) - 0.10 * steps, 0.00, 1.00);
   const j = clamp((parseFloat(out.JerkLimit)||0)           + 0.30 * steps, 1.00, 5.00);
+
+  // 파라미터 한계 (비-SPORT): Glide 하한 0.10, Jerk 상한 4.3(권장 4.2~4.5)
+  const prof = normalize(accelProfile);
+  const nonSport = (prof !== 'SPORT');
+  const glideMin = nonSport ? 0.10 : 0.00;
+  const jerkMax  = nonSport ? 4.3  : 5.00;
+
   out.AgilityBump = a.toFixed(2);
-  out.GlideAggressiveness = g.toFixed(2);
-  out.JerkLimit = j.toFixed(2);
+  out.GlideAggressiveness = Math.max(glideMin, g).toFixed(2);
+  out.JerkLimit = Math.min(jerkMax, j).toFixed(2);
   return out;
 }
+
 function applyAccelTuningForProfile(accelProfile, { persist = true } = {}){
   let t = computeTuningForProfile(accelProfile);
   if (!t) return;
-  t = withBoostOverlay(t);
+  t = withBoostOverlay(t, accelProfile);   // ← 프로파일 전달
   setSelectValue("agility_select_adv", t.AgilityBump);
   setSelectValue("glide_select_adv",   t.GlideAggressiveness);
   setSelectValue("jerk_select_adv",    t.JerkLimit);
