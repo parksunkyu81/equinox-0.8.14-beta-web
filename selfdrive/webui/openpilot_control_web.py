@@ -373,6 +373,7 @@ ABS_GDF_MAX   = 2.20
 # 도로유형 기본값 (신선도 감쇠 시 복귀 기준)
 URBAN_MINTR_BASE = 1.40
 HW_MINTR_BASE    = 1.65
+
 def decide_params_from_traffic(tr):
     """
     반환 형식:
@@ -411,38 +412,63 @@ def decide_params_from_traffic(tr):
             "applyEnabled": False
         }
 
+    # --- 신규: 속도기반 혼잡도 추정(도로유형별 컷오프)
+    def _speed_congestion(speed_kph, is_hw):
+        if speed_kph is None: return 0  # 자료없음
+        v = max(0.0, float(speed_kph))
+        if is_hw:
+            # 고속도로 기준
+            if v >= 90:  return 1  # 원활
+            if v >= 60:  return 2  # 서행
+            if v >= 30:  return 3  # 지체
+            return 4               # 정체
+        else:
+            # 도심/국도 기준
+            if v >= 40:  return 1
+            if v >= 25:  return 2
+            if v >= 15:  return 3
+            return 4
+
+    # --- 신규: 거리 가중치(짧은 구간은 과반응 억제, 긴 구간은 소폭 강화)
+    def _distance_weight(meters):
+        if meters is None: return 1.00
+        try: d = float(meters)
+        except Exception: return 1.00
+        if d < 150:   return 0.60
+        if d < 400:   return 0.80
+        if d < 1000:  return 1.00
+        return 1.10  # 아주 긴 구간은 소폭 강화(상한 1.10)
+
     if not tr or not tr.get("features"):
         return _neutral({"reason": "no_traffic_data"})
 
-    f = tr["features"][0]
+    f    = tr["features"][0]
     cong_raw = f.get("congestion", 0)
-    cong = _to_congestion_code(cong_raw)  # 0~4
-    spd = f.get("speed", None)
-    dist = f.get("distance", None)
-    rtyp = f.get("roadType", None)
-    ts = f.get("updateTime", None)
+    spd      = f.get("speed", None)
+    dist     = f.get("distance", None)  # meters 가정
+    rtyp     = f.get("roadType", None)
+    ts       = f.get("updateTime", None)
 
     # 속도 소스: TMAP 없으면 GPS
     try:
         gps_speed = float(last_gps_status.get("speed") or 0.0)
     except Exception:
         gps_speed = 0.0
-    speed_ok = isinstance(spd, (int, float))
-    speed = spd if speed_ok else gps_speed
+    has_tmap_speed = isinstance(spd, (int, float))
+    speed = float(spd) if has_tmap_speed else gps_speed
+    speed_src = "tmap" if has_tmap_speed else "gps"
 
-    age_s = _secs_since_update(ts)
-    close_ok = (dist is None) or (isinstance(dist, (int, float)) and dist <= 250)
-    fresh_ok = (age_s is None) or (age_s <= 300)   # 5분
-    speed_ok = (isinstance(speed, (int, float)) and speed >= 0)
+    age_s   = _secs_since_update(ts)
+    # 거리/신선도/속도 신뢰도
+    close_ok   = (dist is None) or (isinstance(dist, (int, float)) and dist <= 250)
+    fresh_ok   = (age_s is None) or (age_s <= 300)
+    speed_ok   = isinstance(speed, (int, float)) and speed >= 0
     conf_score = int(bool(close_ok)) + int(bool(fresh_ok)) + int(bool(speed_ok))
     confidence = "high" if conf_score == 3 else ("mid" if conf_score == 2 else "low")
 
     is_hw = bool(get_is_highway())
 
-    # ---------------------------
-    # 표(친구가 준 규격) 매핑
-    # 각 행: 권고값 + "혼잡도 상한(소프트캡)"
-    # ---------------------------
+    # --- 표(기본 권고)
     URBAN_TABLE = {
         1: dict(d="MEDIUM", a="NORMAL",  min=1.40, min_cap=1.60, df=1.30, df_cap=1.40),  # 원활
         2: dict(d="LONG",   a="TRAFFIC", min=1.65, min_cap=1.80, df=1.55, df_cap=1.60),  # 서행
@@ -456,56 +482,83 @@ def decide_params_from_traffic(tr):
         4: dict(d="LONG", a="ECO",     min=2.25, min_cap=2.40, df=2.05, df_cap=2.20),  # 정체
     }
 
-    # 기본값(불명/자료없음)
+    # 혼잡도 결합(보수적): API vs 속도
+    cong_api   = _to_congestion_code(cong_raw)  # 0~4
+    cong_speed = _speed_congestion(speed if speed_ok else None, is_hw)
+    cong = max(cong_api, cong_speed) if cong_api != 0 or cong_speed != 0 else 0
+
+    # 기본선택(자료없음 포함)
     if is_hw:
-        choice = HW_TABLE.get(cong, dict(d="LONG", a="NORMAL", min=HW_MINTR_BASE, min_cap=1.85, df=1.45, df_cap=1.50))
+        choice = HW_TABLE.get(cong, dict(d="LONG", a="NORMAL",
+                                         min=HW_MINTR_BASE, min_cap=1.85,
+                                         df=1.45, df_cap=1.50))
+        base_min = HW_MINTR_BASE
     else:
-        choice = URBAN_TABLE.get(cong, dict(d="MEDIUM", a="NORMAL", min=URBAN_MINTR_BASE, min_cap=1.60, df=1.30, df_cap=1.40))
+        choice = URBAN_TABLE.get(cong, dict(d="MEDIUM", a="NORMAL",
+                                            min=URBAN_MINTR_BASE, min_cap=1.60,
+                                            df=1.30, df_cap=1.40))
+        base_min = URBAN_MINTR_BASE
 
     minTR = float(choice["min"])
     dprof = choice["d"]
     aprof = choice["a"]
     df    = float(choice["df"])
 
-    # ---------------------------
-    # 속도 기반 가드(덜 답답 + 브레이크 최소화)
-    # ---------------------------
-    if speed_ok and speed <= 20:
-        minTR = max(minTR, 2.00)
-        dprof = "LONG"
-        if cong <= 1:
-            aprof = "TRAFFIC"
+    # --- 속도 기반 추가 가드/미세조정
+    if speed_ok:
+        # 초저속: 더 안전/부드럽게
+        if speed < 12:
+            minTR = max(minTR, 2.10 if not is_hw else 2.00)
+            dprof = "LONG"
+            aprof = "ECO"
+            df   = max(df, 1.85)
+        elif speed < 20:
+            minTR = max(minTR, 2.00)
+            dprof = "LONG"
+            if cong <= 1:
+                aprof = "TRAFFIC"
+        # 고속도로 초고속 주행 시: 응답성 ↑
+        if is_hw and speed >= 110 and cong <= 1:
+            minTR = max(minTR, 1.80)
+            dprof = "LONG"
+            aprof = "SPORT"
+            # 제동계수는 과도하게 키우지 않음(고속 주행 안정성)
+            df = min(df, 1.55)
 
-    if speed_ok and is_hw and speed >= 100 and cong <= 1:
-        minTR = max(minTR, 1.80)
-        dprof = "LONG"
-        aprof = "SPORT"
+        # 저속 브레이크 최소화용 df 보정(상한 내 가산)
+        if speed < 10:
+            df += 0.10
+        elif speed < 20:
+            df += 0.05
 
-    # 혼잡도별 소프트 캡(표 상한)
+    # 혼잡도별 소프트 캡
     minTR = min(minTR, float(choice["min_cap"]))
     df    = min(df,    float(choice["df_cap"]))
 
-    # ---------------------------
-    # 신선도 감쇠 (2분 주기 기준)
-    #  - 60초 초과부터 권고값→기본값(도로유형별)으로 선형 감쇠
-    #  - df는 1.0 쪽으로 감쇠
-    # ---------------------------
+    # --- 신규: 거리 가중 + 기존 신선도 감쇠 결합
+    w_dist = _distance_weight(dist)  # 0.60 ~ 1.10
     if age_s is not None and age_s > 60:
-        w = max(0.0, min(1.0, (120 - age_s) / 120.0))  # 60~120s에서 1→0
-        base_min = HW_MINTR_BASE if is_hw else URBAN_MINTR_BASE
-        minTR = base_min + (minTR - base_min) * w
-        df    = 1.00 + (df - 1.00) * w
+        w_time = max(0.0, min(1.0, (120 - age_s) / 120.0))  # 60~120s: 1→0
+    else:
+        w_time = 1.0
+    w = w_dist * w_time
 
-    # ---------------------------
-    # 신뢰도 낮음 + 원활(=보수 과적용 방지 시 중립 복귀)
-    # ---------------------------
-    if confidence == "low" and cong <= 1:
+    # 이동폭을 base에서 가중 이동(시간/거리 복합)
+    minTR = base_min + (minTR - base_min) * w
+    df    = 1.00    + (df - 1.00)       * w
+
+    # --- 신뢰도 낮음 + 원활 시 중립 복귀(보수적)
+    if confidence == "low" and max(cong, cong_api, cong_speed) <= 1:
         return _neutral({
             "congestion": get_congestion_text(cong),
+            "congestion_api": get_congestion_text(cong_api),
+            "congestion_speed": get_congestion_text(cong_speed),
             "speed": float(speed) if speed_ok else None,
+            "speedSource": speed_src,
             "roadType": get_road_type_text(rtyp),
             "distance": dist,
-            "updateTime": ts,
+            "distanceWeight": w_dist,
+            "ageSeconds": age_s,
             "isHighway": is_hw,
             "confidence": confidence
         })
@@ -519,15 +572,19 @@ def decide_params_from_traffic(tr):
 
     basis = {
         "congestion": get_congestion_text(cong),
+        "congestion_api": get_congestion_text(cong_api),
+        "congestion_speed": get_congestion_text(cong_speed),
         "speed": float(speed) if speed_ok else None,
+        "speedSource": speed_src,
         "roadType": get_road_type_text(rtyp),
         "distance": dist,
-        "updateTime": ts,
+        "distanceWeight": w_dist,
+        "ageSeconds": age_s,
         "isHighway": is_hw,
         "confidence": confidence
     }
 
-    # 버튼 활성화 조건: 근거 ≥1 + 신뢰 mid/high
+    # 버튼 활성화: 근거 ≥1 + 신뢰 mid/high
     good_cong  = basis["congestion"] in ("원활","서행","지체","정체")
     good_speed = isinstance(basis["speed"], (int, float))
     good_road  = basis["roadType"] and basis["roadType"] != "-"
@@ -535,15 +592,14 @@ def decide_params_from_traffic(tr):
     apply_enabled = (good_cong or good_speed or good_road or good_dist) and (confidence in ("mid","high"))
 
     return {
-        "minTR": f"{minTR:.2f}",
-        "globalDfMod": f"{df:.2f}",
+        "minTR": f"{minTR:.1f}",
+        "globalDfMod": f"{df:.1f}",
         "accelProfile": aprof,
         "distanceProfile": dprof,
         "basis": basis,
         "applyEnabled": apply_enabled,
         "profile": "tmap"
     }
-
 
 
 
