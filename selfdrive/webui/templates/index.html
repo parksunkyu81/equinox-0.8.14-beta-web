@@ -321,31 +321,32 @@ function colorizeSlider(el){
   if (!el) return;
   const min = parseFloat(el.min), max = parseFloat(el.max);
   let val = parseFloat(el.value);
-  if (!Number.isFinite(val)){
+  if (!Number.isFinite(val)) {
     val = (Number.isFinite(min) && Number.isFinite(max)) ? (min + max) / 2 : 0;
     el.value = String(val.toFixed(2));
   }
   if (!Number.isFinite(min) || !Number.isFinite(max)) return;
 
-  // 0~1 비율 및 퍼센트
+  // 0(왼쪽) ~ 1(오른쪽)
   const ratio = Math.max(0, Math.min(1, (val - min) / (max - min)));
-  const pct = (ratio * 100).toFixed(1) + '%';
+  const pct   = (ratio * 100).toFixed(1) + '%';
 
-  // 썸(동그라미) 색: 빨강(0)→노랑(0.5)→초록(1.0) = HSL 0→120°
+  // 빨강(0) → 노랑(0.5) → 초록(1.0)
   const hue = Math.round(120 * ratio);
-  const thumbColor = `hsl(${hue},85%,50%)`;
+  const thumbColor = `hsl(${hue}, 85%, 50%)`;
 
-  // WebKit: 두 레이어 배경 (채워진 구간만 컬러 그라디언트, 나머지는 회색)
+  // WebKit 계열: 채워진 구간만 컬러, 나머지는 회색
   el.style.backgroundImage =
     'linear-gradient(90deg, #f44336 0%, #fdd835 50%, #4caf50 100%), linear-gradient(90deg, #444, #444)';
-  el.style.backgroundSize   = `${pct} 100%, 100% 100%`;
-  el.style.backgroundRepeat = 'no-repeat';
+  el.style.backgroundSize     = `${pct} 100%, 100% 100%`;
+  el.style.backgroundPosition = 'left center, left center';   // ★ 방향 고정
+  el.style.backgroundRepeat   = 'no-repeat';
 
-  // Firefox용 CSS 변수 전달
+  // Firefox용 변수
   el.style.setProperty('--pct', pct);
   el.style.setProperty('--thumb-color', thumbColor);
 
-  // 값 텍스트 색도 동일 톤으로
+  // 값 텍스트 색 동기
   const spanId = el.id === 'brake_slider' ? 'brake_val'
                : (el.id === 'accel_slider' ? 'accel_val' : null);
   if (spanId){
@@ -353,6 +354,7 @@ function colorizeSlider(el){
     if (s) s.style.color = thumbColor;
   }
 }
+
 
 function refreshDriverSlidersColor(){
   colorizeSlider(document.getElementById('brake_slider'));
