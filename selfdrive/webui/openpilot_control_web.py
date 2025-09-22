@@ -12,8 +12,6 @@ import datetime
 from datetime import datetime, timezone, timedelta
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-import subprocess
-import signal
 
 import logging
 
@@ -69,7 +67,8 @@ def _write_marker():
     try:
         with open(HEALTH_MARKER, "w") as f:
             f.write(_read_boot_id() + "\n")
-            f.write(datetime.datetime.now().isoformat() + "\n")
+            # ↓ 여기만 교체
+            f.write(datetime.now(KST).isoformat() + "\n")
     except Exception as e:
         print("[HC] marker write error:", e)
 

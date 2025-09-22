@@ -94,6 +94,7 @@ input[type="range"][data-readonly] {
   touch-action: none;
 }
 
+#btn_healthcheck { font-size:13px !important; padding:6px 10px !important; }
 </style>
 </head>
 <body>
@@ -101,7 +102,7 @@ input[type="range"][data-readonly] {
 <div class="section-box">
   <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
     <h2 style="margin:0;">현재 프로파일</h2>
-    <button id="btn_healthcheck" style="flex:0 0 auto; width:auto; padding:8px 12px;">[헬스체크]</button>
+    <button id="btn_healthcheck" style="flex:0 0 auto; width:auto; padding:8px 12px;">헬스 체크</button>
   </div>
   <div id="profile_details" style="font-size:16px; color:#fff; margin-top:8px; line-height:1.4;"></div>
 </div>
@@ -383,6 +384,26 @@ function computeTuningForProfile(accelProfile, gps = latestGpsData){
   }
   return ACCEL_TUNING_MAP[p] || null;
 }
+
+/* [NEW] 앱 진입 시 1회 자동 헬스체크 */
+let HC_AUTO_TRIED = false;
+async function maybeAutoHealthCheck(){
+  if (HC_AUTO_TRIED) return;
+  HC_AUTO_TRIED = true;
+  try{
+    const r = await fetch('/healthcheck_status', { cache:'no-store' });
+    if (!r.ok) return;
+    const j = await r.json();
+    if (j.script_exists && !j.ran_this_boot) {
+      await runHealthCheckOnce(); // 서버에서 부트당 1회(409) 보장
+    } else {
+      refreshHealthBtn(); // 상태만 동기화
+    }
+  }catch(_){
+    // 상태 불명이어도 클릭 가능해야 하므로 조용히 무시
+  }
+}
+
 function withBoostOverlay(t){
   const boost = getAccelBoostPercent();
   if (!boost || !t) return t;
@@ -1678,6 +1699,7 @@ function initHealthCheckButton(){
   if (!b) return;
   b.addEventListener('click', runHealthCheckOnce);
   refreshHealthBtn();
+  maybeAutoHealthCheck(); // ← 페이지 로드시 자동 1회 실행
 }
 
 // ===== 초기 로드 =====
