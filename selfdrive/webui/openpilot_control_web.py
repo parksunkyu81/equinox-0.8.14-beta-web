@@ -12,6 +12,8 @@ import datetime
 from datetime import datetime, timezone, timedelta
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+import subprocess
+import signal
 
 import logging
 
@@ -23,6 +25,78 @@ logging.getLogger("werkzeug").propagate = False
 for noisy in ("urllib3", "urllib3.connectionpool", "requests"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
     logging.getLogger(noisy).propagate = False
+
+# --- Root 모니터 스크립트 1회 실행 가드 ----
+MONITOR_SCRIPT   = "/data/openpilot/selfdrive/webui/webui_root_monitor.sh"
+MONITOR_PIDFILE  = "/data/openpilot/selfdrive/webui/.webui_root_monitor.pid"
+SHELL_BIN        = "/system/bin/sh" if os.path.exists("/system/bin/sh") else "/bin/sh"
+
+_monitor_started = False
+_monitor_lock = threading.Lock()
+
+def _is_pid_running(pid: int) -> bool:
+    try:
+        # 신호 0은 프로세스 존재/권한만 체크
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+def start_root_monitor_once():
+    """
+    - 스크립트가 없으면 무시
+    - 이미 실행 중이면( pidfile + 살아있는 PID ) 재실행 안 함
+    - 죽은 PID면 pidfile 삭제 후 재실행
+    - 실행되면 pidfile 저장
+    """
+    global _monitor_started
+    with _monitor_lock:
+        if _monitor_started:
+            return
+        try:
+            if not os.path.isfile(MONITOR_SCRIPT):
+                print(f"[MON] script not found: {MONITOR_SCRIPT}")
+                _monitor_started = True  # 더 시도하지 않음
+                return
+
+            # 실행 권한 보장
+            try:
+                st = os.stat(MONITOR_SCRIPT)
+                if (st.st_mode & 0o111) == 0:
+                    os.chmod(MONITOR_SCRIPT, 0o755)
+            except Exception as e:
+                print("[MON] chmod warn:", e)
+
+            # 기존 pidfile 검사
+            if os.path.isfile(MONITOR_PIDFILE):
+                try:
+                    with open(MONITOR_PIDFILE, "r") as f:
+                        oldpid = int((f.read() or "0").strip())
+                    if oldpid > 1 and _is_pid_running(oldpid):
+                        print(f"[MON] already running (pid={oldpid}), skip")
+                        _monitor_started = True
+                        return
+                except Exception:
+                    pass
+                # stale pidfile 정리
+                try: os.remove(MONITOR_PIDFILE)
+                except Exception: pass
+
+            # 백그라운드 실행 (stdout/stderr 무음, 세션 분리)
+            proc = subprocess.Popen(
+                [SHELL_BIN, MONITOR_SCRIPT],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                preexec_fn=os.setsid  # 새 세션으로 분리
+            )
+            with open(MONITOR_PIDFILE, "w") as f:
+                f.write(str(proc.pid))
+
+            print(f"[MON] started: {MONITOR_SCRIPT} (pid={proc.pid})")
+            _monitor_started = True
+        except Exception as e:
+            print("[MON] start error:", e)
+            _monitor_started = True  # 반복 시도 방지(원하면 False로 두고 재시도 로직 추가 가능)
 
 KST = timezone(timedelta(hours=9))
 
@@ -696,6 +770,8 @@ def save_params(data):
 
 # ------------------ 서버 실행 ------------------
 def main():
+    # ★ Flask가 뜨는 시점에 한 번만 스크립트 기동
+    start_root_monitor_once()
     threading.Thread(target=gps_listener, daemon=True).start()
     threading.Thread(target=traffic_updater, daemon=True).start()
     threading.Thread(target=sm_updater, daemon=True).start()
