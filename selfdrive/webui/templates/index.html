@@ -142,7 +142,7 @@ input[type="range"][data-readonly] {
   <h2 style="font-size:16px; color:#4caf50; margin-bottom:8px;">차간거리 / 안전 그룹</h2>
 
   <div class="box" style="margin-bottom:10px;">
-    <div style="font-weight:bold; margin-bottom:6px;">Min TR (0.6 ~ 2.0)</div>
+    <div style="font-weight:bold; margin-bottom:6px;">Min TR (0.6 ~ 2.4)</div>
     <select id="minTR_select"></select>
     <div class="small" style="margin-top:6px;">
       * 최소 차간시간(Time Ratio) 하한값입니다. 낮을수록 촘촘, 높을수록 여유.
@@ -225,17 +225,28 @@ const ROAD_POLL_MS_VISIBLE     = 10000;
 // ===== 옵션/프로파일 정의 =====
 const DIST_OPTIONS = ["LONG","MEDIUM","SHORT","AUTO"];
 const ACCEL_OPTIONS = ["ECO","NORMAL","SPORT","TRAFFIC","AUTO"];
-const MIN_TR_OPTIONS = ["0.6","0.7","0.8","0.9","1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0"];
-const GLOBAL_DF_OPTIONS = ["1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9","2.0","2.1","2.2","2.3","2.4","2.5"];
+const MIN_TR_OPTIONS = [
+  "0.6","0.7","0.8","0.9",
+  "1.0","1.1","1.2","1.3","1.4","1.5","1.6","1.7","1.8","1.9",
+  "2.0","2.1","2.2","2.3","2.4"
+];
+const GLOBAL_DF_OPTIONS = [
+  "1.0","1.1","1.2","1.3","1.4","1.5",
+  "1.6","1.7","1.8","1.9",
+  "2.0","2.1","2.2","2.3","2.4","2.5"
+];
 
 const PROFILES = {
-  city_heavy:    {distanceProfile:"SHORT",  accelProfile:"TRAFFIC", minTR:"1.0", globalDfMod:"0.9"},
-  city_free:     {distanceProfile:"MEDIUM", accelProfile:"NORMAL",  minTR:"1.2", globalDfMod:"1.0"},
-  auto_city:     {distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.5", globalDfMod:"1.8"},
-  highway_heavy: {distanceProfile:"MEDIUM", accelProfile:"ECO",     minTR:"1.5", globalDfMod:"0.95"},
-  highway_free:  {distanceProfile:"LONG",   accelProfile:"SPORT",   minTR:"2.0", globalDfMod:"1.0"},
-  auto_highway:  {distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.2", globalDfMod:"1.5"},
-  tmap:          {distanceProfile:"AUTO",   accelProfile:"TRAFFIC", minTR:"1.3", globalDfMod:"1.0"}
+  city_heavy:    { distanceProfile:"MEDIUM", accelProfile:"TRAFFIC", minTR:"1.4", globalDfMod:"1.4" },
+  city_free:     { distanceProfile:"MEDIUM", accelProfile:"NORMAL",  minTR:"1.2", globalDfMod:"1.1" },
+  auto_city:     { distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.4", globalDfMod:"1.6" },
+
+  highway_heavy: { distanceProfile:"LONG",   accelProfile:"ECO",     minTR:"1.7", globalDfMod:"1.6" },
+  highway_free:  { distanceProfile:"LONG",   accelProfile:"SPORT",   minTR:"1.8", globalDfMod:"1.2" },
+  auto_highway:  { distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.6", globalDfMod:"1.4" },
+
+  // T맵 권고를 기본값으로 쓸 때는 AUTO가 더 자연스럽습니다.
+  tmap:          { distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.3", globalDfMod:"1.2" }
 };
 
 const ACCEL_TUNING_MAP = {

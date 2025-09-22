@@ -366,15 +366,21 @@ def traffic_updater():
 
 
 # ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
+# === TMAP 표/규칙 적용용 하드 캡(절대상한) ===
+ABS_MINTR_MAX = 2.40
+ABS_GDF_MAX   = 2.20
+
+# 도로유형 기본값 (신선도 감쇠 시 복귀 기준)
+URBAN_MINTR_BASE = 1.40
+HW_MINTR_BASE    = 1.65
 def decide_params_from_traffic(tr):
     """
     반환 형식:
       - minTR: "0.50" ~ "3.00"
-      - globalDfMod: "1.00" ~ "2.50"   # ← 범위 갱신
+      - globalDfMod: "1.00" ~ "2.50"  (내부 절대상한은 ABS_GDF_MAX로 제한)
       - accelProfile ∈ {"ECO","NORMAL","SPORT","TRAFFIC"}
       - distanceProfile ∈ {"LONG","MEDIUM","SHORT"}
-      - basis: 근거 (사람이 읽기 쉬운 텍스트 + 원시 값)
-      - applyEnabled: 근거가 정상일 때 True → 프론트에서 버튼 활성화 용
+      - basis / applyEnabled
     """
     def _to_congestion_code(v):
         mapping = {"자료없음":0, "원활":1, "서행":2, "지체":3, "정체":4}
@@ -383,19 +389,9 @@ def decide_params_from_traffic(tr):
             except Exception: return 0
         if isinstance(v, str):
             s = v.strip()
-            if s.isdigit():
-                return int(s)
+            if s.isdigit(): return int(s)
             return mapping.get(s, 0)
         return 0
-
-    # ★ 혼잡도 → globalDfMod 매핑 (요청 사양)
-    def _df_from_congestion(code: int) -> float:
-        return {
-            4: 2.5,  # 정체
-            3: 2.2,  # 지체
-            2: 1.8,  # 서행
-            1: 1.5,  # 원활
-        }.get(int(code), 1.0)  # 디폴트 1.0
 
     def _secs_since_update(ts_str):
         if not ts_str: return None
@@ -406,7 +402,7 @@ def decide_params_from_traffic(tr):
             return None
 
     def _neutral(basis):
-        out = {
+        return {
             "minTR": "1.30",
             "globalDfMod": "1.00",
             "accelProfile": "NORMAL",
@@ -414,19 +410,19 @@ def decide_params_from_traffic(tr):
             "basis": basis,
             "applyEnabled": False
         }
-        return out
 
     if not tr or not tr.get("features"):
         return _neutral({"reason": "no_traffic_data"})
 
     f = tr["features"][0]
     cong_raw = f.get("congestion", 0)
-    cong = _to_congestion_code(cong_raw)            # 0~4
+    cong = _to_congestion_code(cong_raw)  # 0~4
     spd = f.get("speed", None)
     dist = f.get("distance", None)
     rtyp = f.get("roadType", None)
     ts = f.get("updateTime", None)
 
+    # 속도 소스: TMAP 없으면 GPS
     try:
         gps_speed = float(last_gps_status.get("speed") or 0.0)
     except Exception:
@@ -436,72 +432,73 @@ def decide_params_from_traffic(tr):
 
     age_s = _secs_since_update(ts)
     close_ok = (dist is None) or (isinstance(dist, (int, float)) and dist <= 250)
-    fresh_ok = (age_s is None) or (age_s <= 300)  # 5분
+    fresh_ok = (age_s is None) or (age_s <= 300)   # 5분
     speed_ok = (isinstance(speed, (int, float)) and speed >= 0)
     conf_score = int(bool(close_ok)) + int(bool(fresh_ok)) + int(bool(speed_ok))
     confidence = "high" if conf_score == 3 else ("mid" if conf_score == 2 else "low")
 
     is_hw = bool(get_is_highway())
 
-    # ---- 기본값
-    minTR = 1.30
-    dprof = "MEDIUM"
-    aprof = "NORMAL"
+    # ---------------------------
+    # 표(친구가 준 규격) 매핑
+    # 각 행: 권고값 + "혼잡도 상한(소프트캡)"
+    # ---------------------------
+    URBAN_TABLE = {
+        1: dict(d="MEDIUM", a="NORMAL",  min=1.40, min_cap=1.60, df=1.30, df_cap=1.40),  # 원활
+        2: dict(d="LONG",   a="TRAFFIC", min=1.65, min_cap=1.80, df=1.55, df_cap=1.60),  # 서행
+        3: dict(d="LONG",   a="ECO",     min=1.95, min_cap=2.10, df=1.80, df_cap=1.90),  # 지체
+        4: dict(d="LONG",   a="ECO",     min=2.15, min_cap=2.30, df=2.00, df_cap=2.10),  # 정체
+    }
+    HW_TABLE = {
+        1: dict(d="LONG", a="NORMAL",  min=1.65, min_cap=1.85, df=1.45, df_cap=1.50),  # 원활
+        2: dict(d="LONG", a="TRAFFIC", min=1.85, min_cap=2.00, df=1.65, df_cap=1.70),  # 서행
+        3: dict(d="LONG", a="ECO",     min=2.05, min_cap=2.20, df=1.85, df_cap=2.00),  # 지체
+        4: dict(d="LONG", a="ECO",     min=2.25, min_cap=2.40, df=2.05, df_cap=2.20),  # 정체
+    }
 
-    # ---- 상황별 TR/프로파일
-    if cong == 1:  # 원활
-        if is_hw:
-            dprof = "LONG"
-            if speed >= 110:
-                minTR = 1.90; aprof = "SPORT"
-            elif speed >= 90:
-                minTR = 1.70; aprof = "NORMAL"
-            else:
-                minTR = 1.50; aprof = "NORMAL"
-        else:
-            dprof = "MEDIUM"
-            if speed <= 35:
-                minTR = 1.35
-            elif speed >= 60:
-                minTR = 1.40
-            else:
-                minTR = 1.30
+    # 기본값(불명/자료없음)
+    if is_hw:
+        choice = HW_TABLE.get(cong, dict(d="LONG", a="NORMAL", min=HW_MINTR_BASE, min_cap=1.85, df=1.45, df_cap=1.50))
+    else:
+        choice = URBAN_TABLE.get(cong, dict(d="MEDIUM", a="NORMAL", min=URBAN_MINTR_BASE, min_cap=1.60, df=1.30, df_cap=1.40))
 
-    elif cong == 2:  # 서행
-        dprof = "LONG"; aprof = "TRAFFIC"
-        minTR = 1.50 if is_hw else 1.40
-        if speed <= 25:
-            minTR = max(minTR, 1.60)
+    minTR = float(choice["min"])
+    dprof = choice["d"]
+    aprof = choice["a"]
+    df    = float(choice["df"])
 
-    elif cong == 3:  # 지체
-        dprof = "LONG"; aprof = "TRAFFIC"
-        minTR = 1.80
-        if is_hw and speed >= 70:
-            minTR = 1.70  # 과보수 방지
+    # ---------------------------
+    # 속도 기반 가드(덜 답답 + 브레이크 최소화)
+    # ---------------------------
+    if speed_ok and speed <= 20:
+        minTR = max(minTR, 2.00)
+        dprof = "LONG"
+        if cong <= 1:
+            aprof = "TRAFFIC"
 
-    elif cong == 4:  # 정체
-        dprof = "LONG"; aprof = "ECO"
-        minTR = 2.00
+    if speed_ok and is_hw and speed >= 100 and cong <= 1:
+        minTR = max(minTR, 1.80)
+        dprof = "LONG"
+        aprof = "SPORT"
 
-    else:  # 0/불명
-        minTR = 1.30; dprof = "MEDIUM"; aprof = "NORMAL"
+    # 혼잡도별 소프트 캡(표 상한)
+    minTR = min(minTR, float(choice["min_cap"]))
+    df    = min(df,    float(choice["df_cap"]))
 
-    # ---- 속도 미세 보정
-    if speed_ok:
-        if speed <= 20:
-            minTR = max(minTR, 2.00)
-            dprof = "LONG"
-            if cong <= 1:
-                aprof = "TRAFFIC"
-        elif 20 < speed <= 35 and cong <= 1 and not is_hw:
-            minTR = max(minTR, 1.35)
-            dprof = "MEDIUM"
-        elif speed >= 100 and is_hw and cong <= 1:
-            minTR = max(minTR, 1.80)
-            dprof = "LONG"
-            aprof = "SPORT"
+    # ---------------------------
+    # 신선도 감쇠 (2분 주기 기준)
+    #  - 60초 초과부터 권고값→기본값(도로유형별)으로 선형 감쇠
+    #  - df는 1.0 쪽으로 감쇠
+    # ---------------------------
+    if age_s is not None and age_s > 60:
+        w = max(0.0, min(1.0, (120 - age_s) / 120.0))  # 60~120s에서 1→0
+        base_min = HW_MINTR_BASE if is_hw else URBAN_MINTR_BASE
+        minTR = base_min + (minTR - base_min) * w
+        df    = 1.00 + (df - 1.00) * w
 
-    # ---- 신뢰도 낮으면 과한 보정 억제(원활일 땐 중립 복귀)
+    # ---------------------------
+    # 신뢰도 낮음 + 원활(=보수 과적용 방지 시 중립 복귀)
+    # ---------------------------
     if confidence == "low" and cong <= 1:
         return _neutral({
             "congestion": get_congestion_text(cong),
@@ -513,13 +510,10 @@ def decide_params_from_traffic(tr):
             "confidence": confidence
         })
 
-    # ---- 혼잡도 → globalDfMod(요청 매핑) 적용
-    df = _df_from_congestion(cong)
-
-    # ---- 서버 클램프
+    # 절대 상한/하한 (서버 가드)
     try:
-        minTR = max(0.50, min(3.00, float(minTR)))
-        df = max(1.00, min(2.50, float(df)))   # ← 1.00~2.50
+        minTR = max(0.50, min(ABS_MINTR_MAX, float(minTR)))
+        df    = max(1.00,  min(ABS_GDF_MAX,   float(df)))
     except Exception:
         minTR, df = 1.30, 1.00
 
@@ -533,22 +527,23 @@ def decide_params_from_traffic(tr):
         "confidence": confidence
     }
 
-    # 버튼 활성화 조건: 근거 1개 이상 + 신뢰도 mid/high
-    good_cong = basis["congestion"] in ("원활","서행","지체","정체")
+    # 버튼 활성화 조건: 근거 ≥1 + 신뢰 mid/high
+    good_cong  = basis["congestion"] in ("원활","서행","지체","정체")
     good_speed = isinstance(basis["speed"], (int, float))
-    good_road = basis["roadType"] and basis["roadType"] != "-"
-    good_dist = basis["distance"] is not None
+    good_road  = basis["roadType"] and basis["roadType"] != "-"
+    good_dist  = basis["distance"] is not None
     apply_enabled = (good_cong or good_speed or good_road or good_dist) and (confidence in ("mid","high"))
 
     return {
         "minTR": f"{minTR:.2f}",
-        "globalDfMod": f"{df:.2f}",     # ← 혼잡도 매핑 결과
+        "globalDfMod": f"{df:.2f}",
         "accelProfile": aprof,
         "distanceProfile": dprof,
         "basis": basis,
         "applyEnabled": apply_enabled,
         "profile": "tmap"
     }
+
 
 
 
@@ -596,8 +591,10 @@ def apply_traffic_decision():
     # 저장 값 구성
     acc = dec["accelProfile"]
     dist = dec["distanceProfile"]
-    mintr = _clamp_float(dec["minTR"], 0.50, 3.00, digits=2)
-    gdf   = _clamp_float(dec["globalDfMod"], 0.50, 1.50, digits=2)
+    #mintr = _clamp_float(dec["minTR"], 0.50, 3.00, digits=2)
+    #gdf   = _clamp_float(dec["globalDfMod"], 0.50, 1.50, digits=2)
+    mintr = _clamp_float(dec["minTR"], 0.50, ABS_MINTR_MAX, digits=2)
+    gdf = _clamp_float(dec["globalDfMod"], 1.00, ABS_GDF_MAX, digits=2)
 
     data = load_params()
     data["AccelControl"]  = str(acc);  params.put("AccelControl", str(acc))
@@ -643,12 +640,15 @@ def update_json():
             if mapped in ["AccelControl","DynamicTRGap"]:
                 data[mapped] = str(value); params.put(mapped, str(value))
 
+
             elif mapped == "minTR":
-                norm = _clamp_float(value, 0.50, 3.00, digits=2)
-                data[mapped] = norm; params.put(mapped, norm)
+                norm = _clamp_float(value, 0.50, ABS_MINTR_MAX, digits=2)
+                data[mapped] = norm;
+                params.put(mapped, norm)
 
             elif mapped == "globalDfMod":
-                norm = _clamp_float(value, 0.50, 1.50, digits=2)
+                #norm = _clamp_float(value, 0.50, 1.50, digits=2)
+                norm = _clamp_float(value, 1.00, ABS_GDF_MAX, digits=2)
                 data[mapped] = norm; params.put(mapped, norm)
 
             elif mapped == "currentProfile":
@@ -718,12 +718,14 @@ def update_params():
                 data[key] = str(val); params.put(key, str(val))
 
             elif key == "minTR":
-                norm = _clamp_float(val, 0.50, 3.00, digits=2)
-                data[key] = norm; params.put(key, norm)
+                norm = _clamp_float(val, 0.50, ABS_MINTR_MAX, digits=2)
+                data[key] = norm;
+                params.put(key, norm)
 
             elif key == "globalDfMod":
                 # 기존: 0.50 ~ 1.50  ->  수정: 0.50 ~ 2.50  (소수 2자리)
-                norm = _clamp_float(val, 0.50, 2.50, digits=2)
+                #norm = _clamp_float(val, 0.50, 2.50, digits=2)
+                norm = _clamp_float(val, 1.00, ABS_GDF_MAX, digits=2)
                 data[key] = norm; params.put(key, norm)
 
             elif key == "accelBoost":
