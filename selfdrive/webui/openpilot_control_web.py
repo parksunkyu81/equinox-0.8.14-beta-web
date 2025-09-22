@@ -10,6 +10,8 @@ import requests
 import cereal.messaging as messaging
 import datetime
 from datetime import datetime, timezone, timedelta
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 KST = timezone(timedelta(hours=9))
 
@@ -42,6 +44,24 @@ DEFAULTS = {
     "JerkLimit":           "2.50",  # m/s^3, >= 0
     "currentProfile":      "custom"
 }
+
+_worker_threads = {}
+
+def _start_worker(name, target):
+    t = threading.Thread(target=target, daemon=True, name=name)
+    t.start()
+    _worker_threads[name] = (t, target)
+
+def _thread_watchdog():
+    while True:
+        try:
+            for name, (t, target) in list(_worker_threads.items()):
+                if not t.is_alive():
+                    print(f"[WD] restarting thread: {name}")
+                    _start_worker(name, target)
+        except Exception as e:
+            print("[WD] error:", e)
+        time.sleep(5)
 
 def _clamp_float(val, lo, hi, digits=2):
     try:
@@ -160,12 +180,20 @@ def gps_listener():
         time.sleep(0.1)
 
 # ------------------ TMap Traffic ------------------
+# 전역 세션 하나 생성
+_http = requests.Session()
+_retry = Retry(total=3, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
+_adapter = HTTPAdapter(max_retries=_retry, pool_connections=10, pool_maxsize=10)
+_http.mount("http://", _adapter)
+_http.mount("https://", _adapter)
+
 def fetch_traffic(lat, lon):
     url = (f"https://apis.openapi.sk.com/tmap/traffic"
            f"?version=1&centerLat={lat}&centerLon={lon}"
            f"&trafficType=AUTO&radius=4&zoomLevel={ZOOM_LEVEL}")
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
-    r = requests.get(url, headers=headers, timeout=8)
+    # (연결 3초, 응답 8초)로 분리 타임아웃
+    r = _http.get(url, headers=headers, timeout=(3, 8))
     r.raise_for_status()
     return r.json()
 
@@ -589,6 +617,10 @@ def index(): return render_template("index.html")
 @app.route("/get_params",methods=["GET"])
 def get_params(): return jsonify(load_params())
 
+@app.route("/healthz")
+def healthz():
+    return jsonify({"status":"ok","ts": datetime.now(KST).isoformat()})
+
 @app.route("/update_params",methods=["POST"])
 def update_params():
     data = load_params()
@@ -660,7 +692,11 @@ def main():
     threading.Thread(target=gps_listener, daemon=True).start()
     threading.Thread(target=traffic_updater, daemon=True).start()
     threading.Thread(target=sm_updater, daemon=True).start()
-    app.run(host="0.0.0.0", port=8080, threaded=True)
+    threading.Thread(target=_thread_watchdog, daemon=True).start()
+
+    # Flask 개발서버는 reloader 끄고 쓰세요(중복 프로세스 방지)
+    app.run(host="0.0.0.0", port=8080, debug=False, use_reloader=False, threaded=True)
+
 
 if __name__=="__main__":
     main()
