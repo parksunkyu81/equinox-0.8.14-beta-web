@@ -34,6 +34,16 @@ MONITOR_SCRIPT   = "/data/openpilot/selfdrive/webui/webui_root_monitor.sh"
 HEALTH_MARKER    = "/data/openpilot/selfdrive/webui/.healthcheck.boot"
 SHELL_BIN        = "/system/bin/sh" if os.path.exists("/system/bin/sh") else "/bin/sh"
 
+# === Safety guardrails ===
+APPLY_RATE_LIMIT_S = 45         # 연속 적용 차단(과적용 방지)
+STALL_GUARD_WINDOW_S = 12       # 적용 후 n초 안에 차가 못 나가면 롤백
+STALL_GUARD_SPEED_KMH = 3.0     # "나가기"로 인정하는 속도
+ROLLBACK_FILE = "/data/openpilot/selfdrive/webui/last_apply.json"
+
+_last_apply_ts = 0.0            # 최근 적용 시각
+_last_apply_thread = None       # 스톨가드 쓰레드 핸들
+
+
 def _read_boot_id() -> str:
     # 리눅스/안드로이드 공통: 부팅마다 바뀌는 식별자
     p = "/proc/sys/kernel/random/boot_id"
@@ -167,6 +177,96 @@ def _compute_driver_feel():
             "brake_freq_score": brake_score,
         }
     }
+
+def _atomic_write_json(path, obj):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(obj, f)
+        os.replace(tmp, path)
+    except Exception as e:
+        print("[SAFE] atomic write fail:", e)
+
+def _snapshot_params_for(keys):
+    cur = load_params()
+    snap = {k: cur.get(k) for k in keys}
+    snap["_ts"] = time.time()
+    return snap
+
+def _restore_params(snap):
+    if not isinstance(snap, dict):
+        return False
+    data = load_params()
+    for k, v in snap.items():
+        if k.startswith("_"):
+            continue
+        # 파일+Params 동시 반영(가능한 키만)
+        data[k] = v
+        try:
+            params.put(k, str(v))
+        except Exception:
+            pass
+    save_params(data)
+    return True
+
+def _get_speed_kmh():
+    try:
+        return float(get_last_gps_copy().get("speed") or 0.0)
+    except Exception:
+        return 0.0
+
+def _boost_when_stopped(ped: dict) -> dict:
+    """정지/저속일 때 너무 보수적이면 최소 가속 여유를 확보."""
+    out = dict(ped or {})
+    # 최소 가속 부스트 확보
+    try:
+        if int(out.get("accelBoost", 0)) < 5:
+            out["accelBoost"] = 5
+    except Exception:
+        out["accelBoost"] = 5
+
+    # Jerk 너무 낮으면 올림(초기 출발성 보장)
+    try:
+        j = float(out.get("JerkLimit", 2.5))
+    except Exception:
+        j = 2.5
+    if j < 1.80:
+        out["JerkLimit"] = "1.80"
+    return out
+
+def _stall_guard_after_apply(start_ts, snapshot_keys):
+    """적용 후 일정 시간 내 속도가 안 오르면 자동 롤백."""
+    deadline = start_ts + STALL_GUARD_WINDOW_S
+    ever_moved = False
+    while time.time() < deadline:
+        v = _get_speed_kmh()
+        if v >= STALL_GUARD_SPEED_KMH:
+            ever_moved = True
+            break
+        time.sleep(0.5)
+
+    if ever_moved:
+        print("[SAFE] stall-guard: ok (vehicle moved)")
+        return
+
+    # 스톨로 간주 → 롤백
+    try:
+        with open(ROLLBACK_FILE, "r") as f:
+            snap = json.load(f)
+    except Exception:
+        snap = None
+
+    if snap:
+        print("[SAFE] stall-guard: rolling back to previous params")
+        _restore_params(snap)
+        try:
+            # 루프 방지: 프로파일을 custom으로 돌려놓기
+            params.put("currentProfile", "custom")
+        except Exception:
+            pass
+    else:
+        print("[SAFE] stall-guard: snapshot not found; nothing to rollback")
 
 def _write_marker():
     _ensure_dir(HEALTH_MARKER)
@@ -1104,6 +1204,12 @@ def decide_params_from_traffic(tr):
 
     dyn = _compute_dyntr_overrides(is_hw)
 
+    # --- 속도 기반 추가 가드/미세조정 (기존 블록 아래쪽에 덧붙이기) ---
+    # 아주 저속/정지 구간에서는 df/minTR 상한을 더 낮춰 출발성 보장
+    if speed_ok and speed < 8.0:
+        df    = min(df, 1.80)
+        minTR = min(minTR, 2.00 if not is_hw else 1.90)
+
     return {
         "minTR": f"{minTR:.1f}",
         "globalDfMod": f"{df:.1f}",
@@ -1209,6 +1315,8 @@ def traffic_decision():
 
 @app.route("/apply_traffic_decision", methods=["POST"])
 def apply_traffic_decision():
+    global _last_apply_ts, _last_apply_thread
+
     dec = decide_params_from_traffic(latest_traffic)
     if not dec.get("applyEnabled", False):
         return jsonify({
@@ -1217,12 +1325,40 @@ def apply_traffic_decision():
             "decision": dec
         }), 409
 
-    # 저장 값 구성
+    # [1] 연속 적용 차단(파라미터 튐 방지)
+    now = time.time()
+    if (now - _last_apply_ts) < APPLY_RATE_LIMIT_S:
+        return jsonify({
+            "status": "blocked",
+            "reason": "rate_limited",
+            "cooldown_s": int(APPLY_RATE_LIMIT_S - (now - _last_apply_ts)),
+            "decision": dec
+        }), 429
+
+    # [2] 적용 전 스냅샷 저장(롤백 대비)
+    snapshot_keys = [
+        "AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
+        "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
+        "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban"
+    ]
+    snap = _snapshot_params_for(snapshot_keys)
+    _atomic_write_json(ROLLBACK_FILE, snap)
+
+    # [3] 저속/정지 시 과보수 적용 완화(출발성 보장)
     acc = dec["accelProfile"]
     dist = dec["distanceProfile"]
     mintr = _clamp_float(dec["minTR"], 0.50, ABS_MINTR_MAX, digits=2)
     gdf   = _clamp_float(dec["globalDfMod"], 1.00, ABS_GDF_MAX, digits=2)
 
+    ped = dec.get("pedal", {}) or {}
+    v_now = _get_speed_kmh()
+    if v_now < 5.0:
+        # ECO/TRAFFIC로 꽉 조이지 않도록 최소 NORMAL 유지
+        if acc in ("ECO", "TRAFFIC"):
+            acc = "NORMAL"
+        ped = _boost_when_stopped(ped)
+
+    # [4] 파일/Params 반영
     data = load_params()
     data["AccelControl"]  = str(acc);  params.put("AccelControl", str(acc))
     data["DynamicTRGap"]  = str(dist); params.put("DynamicTRGap", str(dist))
@@ -1231,8 +1367,7 @@ def apply_traffic_decision():
     data["currentProfile"]= "tmap"     # 파일에만 저장 (Params.put 금지)
     save_params(data)
 
-    # --- 운전자 성향 기반 페달/부드러움 파라미터 적용(있을 때만) ---
-    ped = dec.get("pedal", {})
+    # --- 운전자 성향 기반 파라미터 ---
     if ped:
         if ped.get("AccelControl"):        params.put("AccelControl",  str(ped["AccelControl"]))
         if "accelBoost" in ped:            params.put("accelBoost",    str(int(ped["accelBoost"])))
@@ -1240,7 +1375,7 @@ def apply_traffic_decision():
         if "AgilityBump" in ped:           params.put("AgilityBump",   str(ped["AgilityBump"]))
         if "JerkLimit" in ped:             params.put("JerkLimit",     str(ped["JerkLimit"]))
 
-    # --- DynTR/TTC/THW/ΔTR 캡 적용 ---
+    # --- DynTR/TTC/THW/ΔTR 캡 ---
     dyn = dec.get("dyntr", {})
     if dyn:
         if "TTCGateS" in dyn:      params.put("DynTR_TTCGateS",      f"{dyn['TTCGateS']:.2f}")
@@ -1248,6 +1383,21 @@ def apply_traffic_decision():
         if "TTCGain" in dyn:       params.put("DynTR_TTCGain",       f"{dyn['TTCGain']:.2f}")
         if "MaxDeltaHW" in dyn:    params.put("DynTR_MaxDeltaHW",    f"{dyn['MaxDeltaHW']:.2f}")
         if "MaxDeltaUrban" in dyn: params.put("DynTR_MaxDeltaUrban", f"{dyn['MaxDeltaUrban']:.2f}")
+
+    # [5] 스톨가드 시작
+    _last_apply_ts = time.time()
+    try:
+        if _last_apply_thread and _last_apply_thread.is_alive():
+            # 이전 스톨가드는 둬도 되지만, 새로 한 번 더 건다(경합 無)
+            pass
+        _last_apply_thread = threading.Thread(
+            target=_stall_guard_after_apply,
+            args=(_last_apply_ts, snapshot_keys),
+            daemon=True
+        )
+        _last_apply_thread.start()
+    except Exception as e:
+        print("[SAFE] failed to start stall-guard:", e)
 
     return jsonify({
         "status": "ok",
@@ -1262,6 +1412,7 @@ def apply_traffic_decision():
         },
         "decision": dec
     })
+
 
 @app.route("/update_json", methods=["POST"])
 def update_json():
