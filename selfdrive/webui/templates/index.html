@@ -299,6 +299,9 @@ let lastDecision = null;
 let latestGpsData = null;
 let latestRoadNorm = null;
 
+// 프로파일 변경 감지용 시그니처
+let lastProfileSig = "";
+
 let selectionFreezeUntil = 0;
 let HYDRATING = true;
 const USER_CLICK_GRACE_MS = 1000;
@@ -324,8 +327,6 @@ let bootState = null;
 
 // ===== Persist Gate (하이드레이션 중 저장/POST 금지) =====
 let PERSIST_SUSPEND = 0;
-
-const DRIVER_FEEL_POLL_MS = 20000; // 20초마다 갱신
 
 let lastAppliedDecisionKey = null;   // 마지막으로 적용한 권고 스냅샷 키
 const TMAP_USER_SUPPRESS_MS = 15000; // 사용자가 수동 해제 시 자동적용 일시 정지 시간
@@ -445,6 +446,25 @@ function startGPSAutoUpdate(intervalMs = GPS_POLL_MS){
   startGpsSSE();
 }
 
+// 현재 화면의 '프로파일 내용'을 문자열 시그니처로 묶기
+function getProfileSignature(){
+  const state = getCurrentState(); // distanceProfile, accelProfile, minTR, globalDfMod
+  const boost = getAccelBoostPercent(); // accelBoost
+  const ag = document.getElementById("agility_select_adv")?.value ?? "-";
+  const gl = document.getElementById("glide_select_adv")?.value ?? "-";
+  const jk = document.getElementById("jerk_select_adv")?.value ?? "-";
+  const profKey = getSelectedProfileKey(); // city_free / tmap / custom 등
+  return `${profKey}|${state.distanceProfile}|${state.accelProfile}|${state.minTR}|${state.globalDfMod}|${boost}|${ag}|${gl}|${jk}`;
+}
+
+// 프로파일 내용이 바뀐 경우에만 /driver_feel 새로고침
+async function triggerDriverFeelIfProfileChanged(){
+  const sig = getProfileSignature();
+  if (sig !== lastProfileSig){
+    lastProfileSig = sig;
+    await loadDriverFeel();
+  }
+}
 
 function normalizeDriverFeel(j){
   // 안전한 정규화
@@ -790,6 +810,7 @@ async function saveCurrentState(profileName){
     try { await fetch("/update_json",  { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(jsonBody)  }); } catch(_) {}
     try { await postParamsMerge(paramsBody); } catch(_) {}
   }, 120);
+  triggerDriverFeelIfProfileChanged();
 }
 
 // ===== 프로파일 버튼 =====
@@ -1416,6 +1437,7 @@ function bindAccelBoost(){
 
     applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: shouldPersist() });
     updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
+    triggerDriverFeelIfProfileChanged();
   });
 }
 
@@ -1827,6 +1849,7 @@ async function adv_saveParams(){
   };
   try { await postParamsMerge(body); } catch(_){}
   refreshFilterBadges();
+  triggerDriverFeelIfProfileChanged();
 }
 
 // ===== select utils =====
@@ -2192,8 +2215,8 @@ async function onLoad(){
 
     initHealthCheckButton();
 
+    lastProfileSig = getProfileSignature();
     await loadDriverFeel();
-    setInterval(loadDriverFeel, DRIVER_FEEL_POLL_MS);
   } finally {
     // 하이드레이션 종료
     HYDRATING = false;
