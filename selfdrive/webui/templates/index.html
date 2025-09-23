@@ -95,6 +95,22 @@ input[type="range"][data-readonly] {
 }
 
 #btn_healthcheck { font-size:13px !important; padding:6px 10px !important; }
+
+/* === 운전 체감(UI) === */
+.driver-feel { margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.2); }
+.driver-feel-header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.driver-feel-header b { color:#4caf50; }
+.driver-feel-label { color:#fff; font-weight:700; }
+.driver-feel-tagline { color:#bbb; font-size:14px; }
+
+.df_rows { margin-top:6px; }
+.df_row { display:flex; align-items:center; gap:8px; margin:6px 0; }
+.df_name { width:88px; color:#ccc; font-size:14px; }
+.df_bar { flex:1; height:10px; background:#444; border-radius:6px; overflow:hidden; }
+.df_fill { height:100%; width:0%; background: linear-gradient(90deg,#f44336 0%, #fdd835 50%, #4caf50 100%); }
+.df_num { width:36px; text-align:right; font-variant-numeric: tabular-nums; color:#fff; }
+
+.df_error { color:#ffeb3b; font-size:13px; margin-top:6px; }
 </style>
 </head>
 <body>
@@ -105,6 +121,17 @@ input[type="range"][data-readonly] {
     <button id="btn_healthcheck" style="flex:0 0 auto; width:auto; padding:8px 12px;">헬스 체크</button>
   </div>
   <div id="profile_details" style="font-size:16px; color:#fff; margin-top:8px; line-height:1.4;"></div>
+  <div id="driver_feel" class="driver-feel" aria-live="polite">
+    <div class="driver-feel-header">
+      <b>운전 체감 :</b>
+      <span id="df_label" class="driver-feel-label">-</span>
+      <span id="df_tagline" class="driver-feel-tagline"></span>
+    </div>
+    <div id="df_rows" class="df_rows">
+      <!-- JS가 가속/제동/차간/부드러움 막대를 렌더링 -->
+    </div>
+    <div id="df_error" class="df_error" style="display:none;"></div>
+  </div>
 </div>
 
 <div class="section-box" id="tmap_section" style="display:none;">
@@ -298,6 +325,8 @@ let bootState = null;
 // ===== Persist Gate (하이드레이션 중 저장/POST 금지) =====
 let PERSIST_SUSPEND = 0;
 
+const DRIVER_FEEL_POLL_MS = 20000; // 20초마다 갱신
+
 let lastAppliedDecisionKey = null;   // 마지막으로 적용한 권고 스냅샷 키
 const TMAP_USER_SUPPRESS_MS = 15000; // 사용자가 수동 해제 시 자동적용 일시 정지 시간
 
@@ -416,6 +445,97 @@ function startGPSAutoUpdate(intervalMs = GPS_POLL_MS){
   startGpsSSE();
 }
 
+
+function normalizeDriverFeel(j){
+  // 안전한 정규화
+  if (!j || typeof j !== 'object') return null;
+  const label   = j.label ?? j.type ?? j.kind ?? '-';
+  const tagline = j.tagline ?? j.subtitle ?? j.desc ?? '';
+
+  const s = j.scores || j.score || {};
+  const to100 = (v)=> {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return null;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  };
+
+  return {
+    label: String(label || '-'),
+    tagline: String(tagline || ''),
+    scores: {
+      accel:      to100(s.accel),
+      brake:      to100(s.brake),
+      distance:   to100(s.distance),
+      smoothness: to100(s.smoothness),
+    }
+  };
+}
+
+function renderDriverFeel(df, errMsg=null){
+  const elRows = document.getElementById('df_rows');
+  const elLab  = document.getElementById('df_label');
+  const elTag  = document.getElementById('df_tagline');
+  const elErr  = document.getElementById('df_error');
+  if (!elRows || !elLab || !elTag || !elErr) return;
+
+  if (errMsg){
+    elErr.style.display = '';
+    elErr.textContent = errMsg;
+  } else {
+    elErr.style.display = 'none';
+    elErr.textContent = '';
+  }
+
+  if (!df){
+    elLab.textContent = '-';
+    elTag.textContent = '';
+    elRows.innerHTML = '';
+    return;
+  }
+
+  elLab.textContent = df.label || '-';
+  elTag.textContent = df.tagline || '';
+
+  const map = [
+    { key:'accel',      name:'가속' },
+    { key:'brake',      name:'제동' },
+    { key:'distance',   name:'차간' },
+    { key:'smoothness', name:'부드러움' },
+  ];
+  elRows.innerHTML = map.map(({key,name})=>{
+    const v = df.scores?.[key];
+    const pct = Number.isFinite(v) ? v : 0;
+    return `
+      <div class="df_row">
+        <div class="df_name">${name}</div>
+        <div class="df_bar"><div class="df_fill" style="width:${pct}%"></div></div>
+        <div class="df_num">${Number.isFinite(v) ? v : '-'}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function loadDriverFeel(){
+  let timer, ctrl;
+  try{
+    ctrl = new AbortController();
+    timer = setTimeout(()=>{ try{ ctrl.abort(); }catch(_){ } }, REQ_TIMEOUT_MS);
+
+    const r = await fetch('/driver_feel', { signal: ctrl.signal, cache:'no-store' });
+    if (!r.ok) throw new Error('HTTP '+r.status);
+    const j = await r.json();
+    const df = normalizeDriverFeel(j);
+    if (!df) {
+      renderDriverFeel(null, '데이터 형식을 해석할 수 없습니다.');
+    } else {
+      renderDriverFeel(df, null);
+    }
+  }catch(e){
+    renderDriverFeel(null, '운전 체감 정보를 불러오지 못했습니다.');
+  }finally{
+    if (timer) clearTimeout(timer);
+  }
+}
 
 // 폴링(기존 로직 정리)
 function startGPSPolling(intervalMs){
@@ -2071,6 +2191,9 @@ async function onLoad(){
     if (isTmapSelected()) { fetchDecision().finally(()=>tryAutoApplyIfPossible()); }
 
     initHealthCheckButton();
+
+    await loadDriverFeel();
+    setInterval(loadDriverFeel, DRIVER_FEEL_POLL_MS);
   } finally {
     // 하이드레이션 종료
     HYDRATING = false;
