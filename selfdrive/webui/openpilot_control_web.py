@@ -1396,18 +1396,7 @@ def apply_traffic_decision():
             "decision": dec
         }), 409
 
-    # [1] 연속 적용 차단(파라미터 튐 방지) - 저속/정체는 20초, 그 외 45초
-    now = time.time()
-    cooldown = _rate_limit_seconds()
-    if (now - _last_apply_ts) < cooldown:
-        return jsonify({
-            "status": "blocked",
-            "reason": "rate_limited",
-            "cooldown_s": int(cooldown - (now - _last_apply_ts)),
-            "decision": dec
-        }), 429
-
-    # [2] 적용할 목표값 산출 + 저속/정지 보정(출발성 보장)
+    # [1] 적용할 목표값 산출 + 저속/정지 보정(출발성 보장)
     acc  = dec["accelProfile"]
     dist = dec["distanceProfile"]
     mintr = _clamp_float(dec["minTR"],        0.50, ABS_MINTR_MAX, digits=2)
@@ -1421,35 +1410,108 @@ def apply_traffic_decision():
             acc = "NORMAL"
         ped = _boost_when_stopped(ped)
 
-    # [2.5] 변경량이 아주 작으면 스킵 (불필요한 재적용/스냅샷/스톨가드 방지)
+    # [1.5] 현재 파라미터와의 차이(스킵/쿨다운 판단용)
     cur = load_params()
-    EPS_TR = 0.03
-    EPS_DF = 0.03
 
-    try:
-        cur_tr = float(cur.get("minTR", 1.3))
-    except Exception:
-        cur_tr = 1.3
-    try:
-        cur_df = float(cur.get("globalDfMod", 1.0))
-    except Exception:
-        cur_df = 1.0
+    def _f(v, dflt=0.0):
+        try: return float(v)
+        except Exception: return float(dflt)
 
-    want_tr = float(mintr)  # _clamp_float 결과는 문자열이므로 float 변환
+    # 현재 값들
+    cur_tr  = _f(cur.get("minTR", 1.3), 1.3)
+    cur_df  = _f(cur.get("globalDfMod", 1.0), 1.0)
+    cur_acc = str(cur.get("AccelControl"))
+    cur_dist= str(cur.get("DynamicTRGap"))
+
+    cur_pedal = {
+        "AccelControl":        str(cur.get("AccelControl")),
+        "accelBoost":          int(_f(cur.get("accelBoost", 0), 0)),
+        "GlideAggressiveness": f"{_f(cur.get('GlideAggressiveness', 0.50), 0.50):.2f}",
+        "AgilityBump":         f"{_f(cur.get('AgilityBump', 0.02), 0.02):.2f}",
+        "JerkLimit":           f"{_f(cur.get('JerkLimit', 2.50), 2.50):.2f}",
+    }
+
+    want_tr = float(mintr)
     want_df = float(gdf)
 
-    small_change = (abs(want_tr - cur_tr) < EPS_TR) and (abs(want_df - cur_df) < EPS_DF) \
-                   and (acc == str(cur.get("AccelControl"))) and (dist == str(cur.get("DynamicTRGap")))
+    # 목표 pedal (문자/서식 맞추기)
+    want_pedal = {
+        "AccelControl":        str(ped.get("AccelControl", cur_pedal["AccelControl"])),
+        "accelBoost":          int(ped.get("accelBoost", cur_pedal["accelBoost"])),
+        "GlideAggressiveness": f"{_f(ped.get('GlideAggressiveness', cur_pedal['GlideAggressiveness']), cur_pedal['GlideAggressiveness']):.2f}",
+        "AgilityBump":         f"{_f(ped.get('AgilityBump', cur_pedal['AgilityBump']), cur_pedal['AgilityBump']):.2f}",
+        "JerkLimit":           f"{_f(ped.get('JerkLimit', cur_pedal['JerkLimit']), cur_pedal['JerkLimit']):.2f}",
+    }
 
-    if small_change:
+    # DynTR 목표/현재
+    dyn = dec.get("dyntr", {}) or {}
+    want_dyn = {
+        "DynTR_TTCGateS": f"{_f(dyn.get('TTCGateS', cur.get('DynTR_TTCGateS', 3.50)), 3.50):.2f}",
+        "DynTR_THWGain": f"{_f(dyn.get('THWGain', cur.get('DynTR_THWGain', 1.00)), 1.00):.2f}",
+        "DynTR_TTCGain": f"{_f(dyn.get('TTCGain', cur.get('DynTR_TTCGain', 1.00)), 1.00):.2f}",
+        "DynTR_MaxDeltaHW": f"{_f(dyn.get('MaxDeltaHW', cur.get('DynTR_MaxDeltaHW', 1.20)), 1.20):.2f}",
+        "DynTR_MaxDeltaUrban": f"{_f(dyn.get('MaxDeltaUrban', cur.get('DynTR_MaxDeltaUrban', 0.80)), 0.80):.2f}",
+    }
+    cur_dyn = {
+        "DynTR_TTCGateS":      f"{_f(cur.get('DynTR_TTCGateS', 3.50),3.50):.2f}",
+        "DynTR_THWGain":       f"{_f(cur.get('DynTR_THWGain', 1.00),1.00):.2f}",
+        "DynTR_TTCGain":       f"{_f(cur.get('DynTR_TTCGain', 1.00),1.00):.2f}",
+        "DynTR_MaxDeltaHW":    f"{_f(cur.get('DynTR_MaxDeltaHW', 1.20),1.20):.2f}",
+        "DynTR_MaxDeltaUrban": f"{_f(cur.get('DynTR_MaxDeltaUrban', 0.80),0.80):.2f}",
+    }
+
+    # 변화 감지
+    EPS_TR = 0.03
+    EPS_DF = 0.03
+    tr_changed  = abs(want_tr - cur_tr) >= EPS_TR
+    df_changed  = abs(want_df - cur_df) >= EPS_DF
+    prof_changed= (str(acc) != cur_acc) or (str(dist) != cur_dist)
+    pedal_changed = any([
+        want_pedal["AccelControl"]        != cur_pedal["AccelControl"],
+        want_pedal["accelBoost"]          != cur_pedal["accelBoost"],
+        want_pedal["GlideAggressiveness"] != cur_pedal["GlideAggressiveness"],
+        want_pedal["AgilityBump"]         != cur_pedal["AgilityBump"],
+        want_pedal["JerkLimit"]           != cur_pedal["JerkLimit"],
+    ])
+    dyn_changed = any([
+        want_dyn[k] != cur_dyn[k] for k in cur_dyn.keys()
+    ])
+
+    # [1.6] 저속 가속-킥 판단 (앞차 재획득/출발 가속 지연 완화)
+    # accelBoost 상승 또는 JerkLimit 상승/완화가 예정되어 있고 v<12 → 킥으로 간주
+    try:
+        ped_kick = (
+            v_now < 12.0 and (
+                want_pedal["accelBoost"] > cur_pedal["accelBoost"] or
+                _f(want_pedal["JerkLimit"]) > _f(cur_pedal["JerkLimit"]) - 1e-6
+            )
+        )
+    except Exception:
+        ped_kick = False
+
+    # [2] 연속 적용 차단(쿨다운) — 저속 킥이면 완화
+    now = time.time()
+    cooldown = _rate_limit_seconds()
+    if ped_kick and cooldown > 8:
+        cooldown = 8  # 저속 킥은 빠르게 반영
+
+    if (now - _last_apply_ts) < cooldown:
+        return jsonify({
+            "status": "blocked",
+            "reason": "rate_limited",
+            "cooldown_s": int(cooldown - (now - _last_apply_ts)),
+            "decision": dec
+        }), 429
+
+    # [3] 변경 없으면 스킵 (※ pedal/dyntr 변경도 체크!)
+    if not (tr_changed or df_changed or prof_changed or pedal_changed or dyn_changed):
         return jsonify({
             "status": "skipped",
-            "reason": "below_eps",
-            "eps": {"tr": EPS_TR, "df": EPS_DF},
+            "reason": "below_eps_or_no_change",
             "decision": dec
         }), 200
 
-    # [3] 적용 전 스냅샷 저장(롤백 대비)  ← 스킵 체크 뒤로 내림
+    # [4] 적용 전 스냅샷 저장(롤백 대비)
     snapshot_keys = [
         "AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
         "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
@@ -1458,33 +1520,32 @@ def apply_traffic_decision():
     snap = _snapshot_params_for(snapshot_keys)
     _atomic_write_json(ROLLBACK_FILE, snap)
 
-    # [4] 파일/Params 반영
+    # [5] 파일/Params 반영
     data = load_params()
     data["AccelControl"]   = str(acc);   params.put("AccelControl",  str(acc))
     data["DynamicTRGap"]   = str(dist);  params.put("DynamicTRGap",  str(dist))
     data["minTR"]          = mintr;      params.put("minTR",         mintr)
     data["globalDfMod"]    = gdf;        params.put("globalDfMod",   gdf)
-    data["currentProfile"] = "tmap"      # 파일에만 저장 (Params.put 금지)
+    data["currentProfile"] = "tmap"
     save_params(data)
 
-    # --- 운전자 성향 기반 파라미터 ---
-    if ped:
-        if ped.get("AccelControl"):        params.put("AccelControl",        str(ped["AccelControl"]))
-        if "accelBoost" in ped:            params.put("accelBoost",          str(int(ped["accelBoost"])))
-        if "GlideAggressiveness" in ped:   params.put("GlideAggressiveness", str(ped["GlideAggressiveness"]))
-        if "AgilityBump" in ped:           params.put("AgilityBump",         str(ped["AgilityBump"]))
-        if "JerkLimit" in ped:             params.put("JerkLimit",           str(ped["JerkLimit"]))
+    # --- pedal 반영 (변경 있을 때만)
+    if pedal_changed:
+        params.put("AccelControl",        want_pedal["AccelControl"])
+        params.put("accelBoost",          str(int(want_pedal["accelBoost"])))
+        params.put("GlideAggressiveness", want_pedal["GlideAggressiveness"])
+        params.put("AgilityBump",         want_pedal["AgilityBump"])
+        params.put("JerkLimit",           want_pedal["JerkLimit"])
 
-    # --- DynTR/TTC/THW/ΔTR 캡 ---
-    dyn = dec.get("dyntr", {})
-    if dyn:
-        if "TTCGateS" in dyn:      params.put("DynTR_TTCGateS",      f"{dyn['TTCGateS']:.2f}")
-        if "THWGain" in dyn:       params.put("DynTR_THWGain",       f"{dyn['THWGain']:.2f}")
-        if "TTCGain" in dyn:       params.put("DynTR_TTCGain",       f"{dyn['TTCGain']:.2f}")
-        if "MaxDeltaHW" in dyn:    params.put("DynTR_MaxDeltaHW",    f"{dyn['MaxDeltaHW']:.2f}")
-        if "MaxDeltaUrban" in dyn: params.put("DynTR_MaxDeltaUrban", f"{dyn['MaxDeltaUrban']:.2f}")
+    # --- DynTR/TTC/THW/ΔTR 캡 반영 (변경 있을 때만)
+    if dyn_changed:
+        params.put("DynTR_TTCGateS",      want_dyn["DynTR_TTCGateS"])
+        params.put("DynTR_THWGain",       want_dyn["DynTR_THWGain"])
+        params.put("DynTR_TTCGain",       want_dyn["DynTR_TTCGain"])
+        params.put("DynTR_MaxDeltaHW",    want_dyn["DynTR_MaxDeltaHW"])
+        params.put("DynTR_MaxDeltaUrban", want_dyn["DynTR_MaxDeltaUrban"])
 
-    # [5] 스톨가드 시작
+    # [6] 스톨가드 시작
     _last_apply_ts = time.time()
     try:
         if _last_apply_thread and _last_apply_thread.is_alive():
@@ -1506,11 +1567,12 @@ def apply_traffic_decision():
             "minTR":         mintr,
             "globalDfMod":   gdf,
             "currentProfile":"tmap",
-            "pedal":         ped,
-            "dyntr":         dyn,
+            "pedal":         want_pedal,
+            "dyntr":         want_dyn,
         },
         "decision": dec
     })
+
 
 
 @app.route("/update_json", methods=["POST"])
