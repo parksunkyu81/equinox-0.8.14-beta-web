@@ -321,7 +321,8 @@ def _seg_bearing_for_idx(seg, idx):
     # seg의 좌표는 [lon, lat]
     return bearing_between(a[1], a[0], b[1], b[0])
 
-LOCAL_NAMING_RANGE_M = 250  # 앞/뒤로 이 거리만큼 따라가 이름 산출
+# ★ 통합: 경계 넘김 완화(250→120)
+LOCAL_NAMING_RANGE_M = 120  # 앞/뒤로 이 거리만큼 따라가 이름 산출 (기존 250m)
 
 # ★ 추가: 폴리라인을 따라 앞/뒤로 limit_m까지 "걷기"
 def _walk_along_polyline(seg, start_idx, step, limit_m=250):
@@ -575,7 +576,7 @@ def _pick_node_names_from_props(props):
     )
     return startNodeName, endNodeName
 
-# ★ 추가: 역지오코딩(간단 캐시)
+# 기존: 간단 이름 캐시
 @lru_cache(maxsize=512)
 def _reverse_geocode_cached(lon_r, lat_r):
     try:
@@ -603,6 +604,54 @@ def reverse_geocode_name(lon, lat, round_digits=5):
         return None
     # 캐시 키로 반올림 사용
     return _reverse_geocode_cached(round(float(lon), round_digits), round(float(lat), round_digits))
+
+# ★ 통합: 역지오코딩 '풀정보' 캐시 + 동 추출/다수결 유틸
+@lru_cache(maxsize=1024)
+def _reverse_geocode_info_cached(lon_r, lat_r):
+    try:
+        headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
+        params = {
+            "coordType": "WGS84GEO",
+            "addressType": "A10",
+            "lon": lon_r,
+            "lat": lat_r,
+        }
+        r = _http.get(TMAP_RG_URL, headers=headers, params=params, timeout=(3, 3))
+        r.raise_for_status()
+        j = r.json() or {}
+        info = j.get("addressInfo") or {}
+        return {
+            "legalDong": info.get("legalDong"),
+            "adminDong": info.get("adminDong") or info.get("dong"),
+            "roadName":  info.get("roadName"),
+            "fullAddress": info.get("fullAddress"),
+        }
+    except Exception:
+        return {}
+
+def reverse_geocode_info(lon, lat, round_digits=6):
+    if lon is None or lat is None:
+        return {}
+    return _reverse_geocode_info_cached(round(float(lon), round_digits),
+                                        round(float(lat), round_digits))
+
+def _pick_best_dong(info_dict):
+    for k in ("legalDong", "adminDong"):
+        v = (info_dict or {}).get(k)
+        if v and isinstance(v, str) and v.strip():
+            return v.strip()
+    return None
+
+def _dominant_dong(*dongs):
+    cand = [d for d in dongs if d]
+    if not cand:
+        return None
+    best, cnt = None, 0
+    for d in set(cand):
+        c = cand.count(d)
+        if c > cnt:
+            best, cnt = d, c
+    return best or cand[0]
 
 def traffic_updater():
     global latest_traffic
@@ -683,12 +732,19 @@ def traffic_updater():
                 # === 이름/방향 결정 ===
                 start_name = None
                 end_name = None
+                b_dong = None   # ★ 통합: 스코프 밖에서 선언
+                f_dong = None
+                local_dong = None
+
+                # ★ 통합: 현위치 동 최우선 확보
+                here_info = reverse_geocode_info(lon, lat)
+                local_dong = _pick_best_dong(here_info)
 
                 if best_seg is not None and best_idx is not None:
                     gps_heading = last_gps_status.get("heading")
                     seg_brg = _seg_bearing_for_idx(best_seg, best_idx)
 
-                    # 2) '앞' 방향 판정: GPS heading 우선, 없으면 세그 방향
+                    # '앞' 방향 판정: GPS heading 우선, 없으면 세그 방향
                     forward_step = +1
                     if gps_heading is not None and seg_brg is not None:
                         diff = abs(seg_brg - float(gps_heading)) % 360.0
@@ -697,25 +753,37 @@ def traffic_updater():
                     elif seg_brg is not None:
                         forward_step = +1  # heading 없으면 세그 진행을 정방향으로
 
-                    # 3) 폴리라인을 따라 앞/뒤로 LOCAL_NAMING_RANGE_M 만큼 이동해 좌표 추출
-                    step_m = globals().get("LOCAL_NAMING_RANGE_M", 250)
+                    # 폴리라인을 따라 앞/뒤로 LOCAL_NAMING_RANGE_M 만큼 이동해 좌표 추출
+                    step_m = globals().get("LOCAL_NAMING_RANGE_M", 120)
                     f_idx, f_coord = _walk_along_polyline(best_seg, best_idx, forward_step, step_m)
                     b_idx, b_coord = _walk_along_polyline(best_seg, best_idx, -forward_step, step_m)
 
-                    # 4) props의 노드명 먼저 시도
+                    # props의 노드명 먼저 시도
                     prop_s, prop_e = (None, None)
                     if best_props:
                         prop_s, prop_e = _pick_node_names_from_props(best_props)
 
-                    # 5) 방향을 반영해서 'start=뒤쪽, end=앞쪽'
-                    start_name = prop_s or (reverse_geocode_name(b_coord[0], b_coord[1]) if b_coord else None)
-                    end_name = prop_e or (reverse_geocode_name(f_coord[0], f_coord[1]) if f_coord else None)
+                    # 앞/뒤 지점 동 추출
+                    if b_coord:
+                        b_info = reverse_geocode_info(b_coord[0], b_coord[1])
+                        b_dong = _pick_best_dong(b_info)
+                    if f_coord:
+                        f_info = reverse_geocode_info(f_coord[0], f_coord[1])
+                        f_dong = _pick_best_dong(f_info)
 
-                    # 6) 양쪽 다 비면 가까운 점 기준 보정(마지막 안전망)
-                    if not start_name and b_coord:
-                        start_name = reverse_geocode_name(b_coord[0], b_coord[1])
-                    if not end_name and f_coord:
-                        end_name = reverse_geocode_name(f_coord[0], f_coord[1])
+                    dominant = _dominant_dong(local_dong, b_dong, f_dong)
+
+                    # 출발 이름: 현위치 동(있으면 무조건 우선). 없으면 props→뒤 동→다수결
+                    start_name = (local_dong or prop_s or b_dong or dominant)
+
+                    # 방면 이름: props→앞 동→다수결→(없으면 현위치 동)
+                    end_name = (prop_e or f_dong or dominant or local_dong)
+
+                # 마지막 안전망
+                if not start_name:
+                    start_name = local_dong or (reverse_geocode_name(lon, lat)) or "-"
+                if not end_name:
+                    end_name = f_dong or b_dong or local_dong or "-"
 
                 latest_traffic = {
                     "features": [{
@@ -726,6 +794,7 @@ def traffic_updater():
                         "distance": None if global_min_dist == float('inf') else round(global_min_dist),
                         "startNodeName": start_name,
                         "endNodeName": end_name,
+                        "localDong": local_dong,  # ★ 통합: 현위치 동 포함
                     }]
                 }
                 print("latest_traffic ========== : ", latest_traffic)
@@ -938,7 +1007,7 @@ def decide_params_from_traffic(tr):
         "congestion_api": get_congestion_text(cong_api),
         "congestion_speed": get_congestion_text(cong_speed),
         "speed": float(speed) if speed_ok else None,
-        "speedSource": speed_src,
+        "speedSource": "tmap" if has_tmap_speed else "gps",
         "roadType": get_road_type_text(rtyp),
         "distance": dist,
         "distanceWeight": w_dist,
@@ -1061,6 +1130,7 @@ def current_road_status():
             "updateTime": f.get("updateTime"),
             "startNodeName": f.get("startNodeName"),
             "endNodeName": f.get("endNodeName"),
+            "localDong": f.get("localDong"),  # ★ 통합: 응답에 현위치 동 포함
         })
     return jsonify({"features": transformed})
 
