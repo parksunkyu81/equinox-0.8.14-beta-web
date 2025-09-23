@@ -834,6 +834,8 @@ function ensureDecisionBoxSkeleton(){
       <div id="tmap_roadline" style="margin-bottom:6px;">
         <div id="tmap_line1" style="margin-bottom:4px;"></div>
         <div id="tmap_line2" style="margin-bottom:4px;"></div>
+         <!-- 새 줄: 구간 거리 아래 교통 정보 -->
+        <div id="tmap_line2b" style="margin-bottom:6px;"></div>
         <div id="tmap_line3"
              style="margin-bottom:6px; padding-bottom:6px; border-bottom:1px solid rgba(255,255,255,0.25);"></div>
       </div>
@@ -907,10 +909,12 @@ function roadTypeToKo(rt){
   if (/ramp|link/.test(s))                                 return "램프";
   return rt;
 }
+
 function setDecisionRoadLine(basis){
   ensureDecisionBoxSkeleton();
   const l1 = document.getElementById("tmap_line1");
   const l2 = document.getElementById("tmap_line2");
+  const l2b = document.getElementById("tmap_line2b"); // 새 줄
   const l3 = document.getElementById("tmap_line3");
   if (!l1 || !l2 || !l3) return;
 
@@ -920,10 +924,27 @@ function setDecisionRoadLine(basis){
   const dist  = (basis && basis.distance!=null) ? `${Math.round(basis.distance)} m` : `-`;
   const stamp = formatUpdateTime(basis?.updateTime);
 
+  // 이름 이스케이프
+  const esc = (s)=> String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const sName = basis?.startNodeName ? esc(basis.startNodeName) : null;
+  const eName = basis?.endNodeName   ? esc(basis.endNodeName)   : null;
+
   l1.innerHTML = `<b style="color:orange">통행 속도 : </b> ${speed} &nbsp;&nbsp;&nbsp; <b style="color:orange">혼잡도 : </b> ${congBadge}`;
   l2.innerHTML = `<b style="color:orange">도로 유형 : </b> ${rtype} &nbsp;&nbsp;&nbsp; <b style="color:orange">구간 거리 : </b> ${dist}`;
+
+  // 새 줄: 교통 정보 (둘 중 하나라도 있으면 표출)
+  if (l2b){
+    if (sName || eName){
+      l2b.innerHTML =
+        `<b style="color:orange">교통 정보 :</b> ${sName || '-'} 에서 ${eName || '-'} 방면 ${congBadge} / ${speed}`;
+    }else{
+      l2b.innerHTML = ''; // 이름 없으면 숨김(빈 줄)
+    }
+  }
+
   l3.innerHTML = `<b style="color:orange">업데이트 시간 : </b> ${stamp}`;
 }
+
 function setDecisionValues(dec){
   const box = ensureDecisionBoxSkeleton(); if (!box) return;
   const el = document.getElementById("tmap_values"); if (!el) return;
@@ -1103,9 +1124,19 @@ function normalizeRoadData(data){
     p.updateTime ?? p.updated ?? p.updated_at ?? p.update_time ??
     p.timestamp ?? p.collected ?? p.time ?? p.ts ?? null;
 
+  // 새로 추가: 시작/종점 명 추출(여러 키 호환)
+  const startNodeName =
+    p.startNodeName ?? p.start_node_name ?? p.startNode ?? p.start_node ??
+    p.start ?? p.from ?? p.fromName ?? p.from_name ?? p.origin ?? null;
+
+  const endNodeName =
+    p.endNodeName ?? p.end_node_name ?? p.endNode ?? p.end_node ??
+    p.end ?? p.to ?? p.toName ?? p.to_name ?? p.destination ?? null;
+
   if ([speed,congestion,roadType,distance,updateTime].every(v=>v==null)) return null;
-  return { speed, congestion, roadType, distance, updateTime };
+  return { speed, congestion, roadType, distance, updateTime, startNodeName, endNodeName };
 }
+
 function renderRoadStatus(){
   if (!isTmapSelected()) return;
   setDecisionRoadLine(latestRoadNorm || null);
