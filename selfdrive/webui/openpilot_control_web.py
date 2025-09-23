@@ -64,6 +64,110 @@ def _already_ran_this_boot() -> bool:
     except Exception:
         return False
 
+def _scale_01(x, lo, hi):
+    """[lo, hi] 구간을 0~1로 정규화"""
+    try:
+        v = float(x)
+    except Exception:
+        return 0.0
+    if hi == lo:
+        return 0.0
+    t = (v - lo) / (hi - lo)
+    return max(0.0, min(1.0, t))
+
+def _pct01(x):
+    return int(round(100 * max(0.0, min(1.0, float(x)))))
+
+def _compute_driver_feel():
+    """
+    현재 Params + DRIVER_PROFILE + 최근 브레이크 빈도를 종합해
+    운전자 체감을 간단 라벨/점수로 요약.
+    반환:
+      {
+        "label": "스포티|균형형|차분/안전형",
+        "tagline": "...짧은 한 줄 설명...",
+        "scores": { "accel":0-100, "brake":0-100, "smoothness":0-100, "distance":0-100 },
+        "basis": {...원천 값들...}
+      }
+    """
+    p = load_params()
+
+    # ---- Params(문자열 섞여 있으니 안전 파싱) ----
+    accel_mode = str(p.get("AccelControl", "NORMAL")).upper()
+    try: accel_boost = int(str(p.get("accelBoost", 0)))
+    except Exception: accel_boost = 0
+    try: glide = float(p.get("GlideAggressiveness", 0.5))
+    except Exception: glide = 0.5
+    try: agility = float(p.get("AgilityBump", 0.02))
+    except Exception: agility = 0.02
+    try: jerk = float(p.get("JerkLimit", 2.5))
+    except Exception: jerk = 2.5
+    try: mintr = float(p.get("minTR", 1.3))
+    except Exception: mintr = 1.3
+    try: gdf = float(p.get("globalDfMod", 1.0))
+    except Exception: gdf = 1.0
+    dyn_gap = str(p.get("DynamicTRGap", "AUTO")).upper()
+
+    # ---- 운전자 프로필 & 실제 브레이크 빈도 ----
+    aS = _clamp01(DRIVER_PROFILE.get("accel_sens", 0.5))
+    bS = _clamp01(DRIVER_PROFILE.get("brake_sens", 0.5))
+    brake_score = _clamp01(BRAKE_METRICS.get("score", 0.0))
+
+    # ---- 지표 구성 (0~1) ----
+    accel_from_mode  = {"ECO":0.25, "NORMAL":0.50, "SPORT":0.80, "TRAFFIC":0.40}.get(accel_mode, 0.50)
+    accel_from_boost = _scale_01(accel_boost, 0, 15)
+    accel_index = (0.40*aS + 0.40*accel_from_mode + 0.20*accel_from_boost)
+
+    brake_from_gdf   = _scale_01(gdf, 1.00, ABS_GDF_MAX)        # 강한 제동 성향
+    brake_from_mintr = _scale_01(mintr, 1.00, ABS_MINTR_MAX)    # 넉넉한 차간 성향
+    brake_index = (0.35*bS + 0.35*brake_from_gdf + 0.20*brake_from_mintr + 0.10*brake_score)
+
+    smooth_from_glide = max(0.0, min(1.0, glide))                # 클수록 더 부드러움
+    smooth_from_jerk  = 1.0 - _scale_01(jerk, 1.20, 4.00)        # 작을수록 부드러움
+    smooth_index = 0.60*smooth_from_glide + 0.40*smooth_from_jerk
+
+    dist_from_profile = {"SHORT":0.20, "MEDIUM":0.50, "LONG":0.80, "AUTO":0.60}.get(dyn_gap, 0.60)
+    dist_from_mintr   = brake_from_mintr
+    distance_index    = 0.60*dist_from_mintr + 0.40*dist_from_profile
+
+    # ---- 라벨/태그라인 ----
+    if accel_index >= 0.70 and brake_index <= 0.40:
+        label = "스포티"
+        tagline = "가속은 빠르고 제동/차간은 덜 보수적인 성향"
+    elif accel_index <= 0.35 and brake_index >= 0.60:
+        label = "차분/안전형"
+        tagline = "가속은 부드럽고 제동·차간은 보수적으로 유지"
+    else:
+        label = "균형형"
+        tagline = "가속·제동·차간 유지가 균형적인 설정"
+
+    # 실제 브레이크 개입이 잦으면 코멘트 보강
+    if brake_score >= 0.70 and "보수" not in tagline:
+        tagline += " (실주행에서 제동 개입이 잦아 보수적 튜닝 권장)"
+
+    return {
+        "label": label,
+        "tagline": tagline,
+        "scores": {
+            "accel":      _pct01(accel_index),
+            "brake":      _pct01(brake_index),
+            "smoothness": _pct01(smooth_index),
+            "distance":   _pct01(distance_index),
+        },
+        "basis": {
+            "accel_mode": accel_mode,
+            "accel_boost": accel_boost,
+            "glide": glide,
+            "agility": agility,
+            "jerk": jerk,
+            "minTR": mintr,
+            "globalDfMod": gdf,
+            "dyn_gap": dyn_gap,
+            "profile": dict(DRIVER_PROFILE),
+            "brake_freq_score": brake_score,
+        }
+    }
+
 def _write_marker():
     _ensure_dir(HEALTH_MARKER)
     try:
@@ -1282,6 +1386,10 @@ def driving_metrics():
         "freq_per_min": BRAKE_METRICS["freq_per_min"],
         "score": BRAKE_METRICS["score"],
     })
+
+@app.route("/driver_feel", methods=["GET"])
+def driver_feel():
+    return jsonify(_compute_driver_feel())
 
 def load_params():
     data = {}
