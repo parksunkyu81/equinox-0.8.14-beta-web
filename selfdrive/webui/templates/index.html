@@ -1096,6 +1096,7 @@ function normalizeRoadData(data){
   if (data && data.type === 'Feature' && data.properties)   return normalizeRoadData(data.properties);
   const p = data.properties || data;
 
+  // ── 일반 필드들 ─────────────────────────────────────────────
   const speedRaw =
     p.speed ?? p.avg_speed ?? p.average_speed ?? p.spd ??
     p.speed_kph ?? p.speedKph ?? p.speed_kmh ?? p.speedKmh ??
@@ -1124,18 +1125,60 @@ function normalizeRoadData(data){
     p.updateTime ?? p.updated ?? p.updated_at ?? p.update_time ??
     p.timestamp ?? p.collected ?? p.time ?? p.ts ?? null;
 
-  // 새로 추가: 시작/종점 명 추출(여러 키 호환)
-  const startNodeName =
-    p.startNodeName ?? p.start_node_name ?? p.startNode ?? p.start_node ??
-    p.start ?? p.from ?? p.fromName ?? p.from_name ?? p.origin ?? null;
+  // ── 시작/종점 명(넓게 매핑: 낙타/스네이크/중첩/배열) ─────────────
+  const firstNonEmpty = (...vals) => {
+    for (const v of vals) {
+      if (v == null) continue;
+      const s = String(v).trim();
+      if (s) return s;
+    }
+    return null;
+  };
+  const firstNameInArr = (arr) => {
+    if (!Array.isArray(arr) || !arr.length) return null;
+    const o = arr[0];
+    return o?.name ?? o?.nodeName ?? o?.title ?? null;
+  };
+  const lastNameInArr = (arr) => {
+    if (!Array.isArray(arr) || !arr.length) return null;
+    const o = arr[arr.length - 1];
+    return o?.name ?? o?.nodeName ?? o?.title ?? null;
+  };
 
-  const endNodeName =
-    p.endNodeName ?? p.end_node_name ?? p.endNode ?? p.end_node ??
-    p.end ?? p.to ?? p.toName ?? p.to_name ?? p.destination ?? null;
+  const startNodeName = firstNonEmpty(
+    // 평면 키
+    p.startNodeName, p.start_node_name, p.start_name, p.startNm, p.start_nm,
+    p.fromNodeName,  p.from_node_name,  p.from_name,  p.fromName,
+    p.origin, p.origin_name, p.headName, p.head_name,
+    p.sName, p.s_name, p.sn,
+    // 중첩 객체
+    p?.startNode?.name, p?.start?.name, p?.fromNode?.name, p?.from?.name, p?.head?.name,
+    p?.section?.startName, p?.section?.start?.name,
+    p?.segment?.start?.name, p?.link?.startName, p?.link?.s_name,
+    // 배열(첫 요소)
+    firstNameInArr(p?.nodes), firstNameInArr(p?.points), firstNameInArr(p?.links), firstNameInArr(p?.segments)
+  );
 
-  if ([speed,congestion,roadType,distance,updateTime].every(v=>v==null)) return null;
+  const endNodeName = firstNonEmpty(
+    // 평면 키
+    p.endNodeName, p.end_node_name, p.end_name, p.endNm, p.end_nm,
+    p.toNodeName,  p.to_node_name,  p.to_name,  p.toName,
+    p.destination, p.destination_name, p.tailName, p.tail_name,
+    p.eName, p.e_name, p.en,
+    // 중첩 객체
+    p?.endNode?.name, p?.end?.name, p?.toNode?.name, p?.to?.name, p?.tail?.name,
+    p?.section?.endName, p?.section?.end?.name,
+    p?.segment?.end?.name, p?.link?.endName, p?.link?.e_name,
+    // 배열(마지막 요소)
+    lastNameInArr(p?.nodes), lastNameInArr(p?.points), lastNameInArr(p?.links), lastNameInArr(p?.segments)
+  );
+
+  // 아무 정보도 없으면 null
+  if ([speed, congestion, roadType, distance, updateTime, startNodeName, endNodeName].every(v => v == null)) return null;
+
   return { speed, congestion, roadType, distance, updateTime, startNodeName, endNodeName };
 }
+
 
 function renderRoadStatus(){
   if (!isTmapSelected()) return;
