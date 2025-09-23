@@ -110,7 +110,7 @@ _latest_is_highway = False  # 항상 boolean
 latest_traffic = {"features": []}
 # --- GPS 공유 상태 + 락 ---
 GPS_LOCK = threading.RLock()
-last_gps_status = {"lat": None, "lon": None, "speed": 0.0, "ts": 0.0}
+last_gps_status = {"lat": None, "lon": None, "speed": 0.0, "ts": 0.0, "heading": None}  # ★ heading 추가
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"
 TMAP_RG_URL  = "https://apis.openapi.sk.com/tmap/geo/reversegeocoding"  # ★ 추가: 역지오코딩
@@ -159,13 +159,18 @@ def _clamp_float(val, lo, hi, digits=2):
     fmt = "{:." + str(digits) + "f}"
     return fmt.format(v)
 
-def set_last_gps(lat, lon, speed):
+def set_last_gps(lat, lon, speed, heading=None):  # ★ heading 인자 추가
     """딕셔너리 '재할당' 대신 '키 갱신'만 수행(스레드 안전)."""
     with GPS_LOCK:
         last_gps_status["lat"] = lat
         last_gps_status["lon"] = lon
         last_gps_status["speed"] = speed
         last_gps_status["ts"] = time.time()
+        if heading is not None:  # ★ 전달됐을 때만 갱신
+            try:
+                last_gps_status["heading"] = float(heading) % 360.0
+            except Exception:
+                last_gps_status["heading"] = None
 
 def get_last_gps_copy():
     with GPS_LOCK:
@@ -199,6 +204,15 @@ def haversine(lat1, lon1, lat2, lon2):
     dphi, dlambda = math.radians(lat2-lat1), math.radians(lon2-lon1)
     a = math.sin(dphi/2)**2 + math.cos(phi1)*math.cos(phi2)*math.sin(dlambda/2)**2
     return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1-a))
+
+def bearing_between(lat1, lon1, lat2, lon2):  # ★ 추가: 방위 계산(0~360)
+    if None in (lat1, lon1, lat2, lon2): return None
+    φ1, φ2 = math.radians(lat1), math.radians(lat2)
+    λ1, λ2 = math.radians(lon1), math.radians(lon2)
+    y = math.sin(λ2-λ1) * math.cos(φ2)
+    x = math.cos(φ1)*math.sin(φ2) - math.sin(φ1)*math.cos(φ2)*math.cos(λ2-λ1)
+    θ = math.degrees(math.atan2(y, x))
+    return (θ + 360.0) % 360.0
 
 def nmea_to_decimal(coord, direction):
     if not coord or coord == "0": return None
@@ -259,6 +273,8 @@ def gps_listener():
     last_received_time = 0
     print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
+    prev_lat, prev_lon = None, None  # ★ 이전 좌표(heading 추정용)
+
     while True:
         try:
             data, _ = sock.recvfrom(1024)
@@ -270,20 +286,34 @@ def gps_listener():
                     lon = nmea_to_decimal(parts[5], parts[6])
                     speed_knots = float(parts[7]) if parts[7] else 0.0
                     speed_kmh = round(speed_knots * 1.852, 2)
+
+                    # ★ heading: NMEA 코스(부분 8) 우선, 없으면 이동벡터로 추정
+                    heading = None
+                    try:
+                        if parts[8]:
+                            heading = float(parts[8]) % 360.0
+                    except Exception:
+                        heading = None
+                    if heading is None and prev_lat is not None and prev_lon is not None and lat and lon:
+                        if meters_between(prev_lat, prev_lon, lat, lon) >= 2.0:
+                            heading = bearing_between(prev_lat, prev_lon, lat, lon)
+
                     set_last_gps(
                         round(lat, 6) if lat is not None else None,
                         round(lon, 6) if lon is not None else None,
-                        speed_kmh
+                        speed_kmh,
+                        heading  # ★
                     )
+                    prev_lat, prev_lon = lat, lon
                     last_received_time = time.time()
         except BlockingIOError:
             pass
         except Exception as e:
-            set_last_gps(None, None, 0.0)
+            set_last_gps(None, None, 0.0, None)  # ★ heading도 초기화
             print(f"[GPS] Error: {e}")
 
         if time.time() - last_received_time > 3:
-            set_last_gps(None, None, 0.0)
+            set_last_gps(None, None, 0.0, None)  # ★ heading도 초기화
 
         time.sleep(0.05)  # 20Hz
 
@@ -384,11 +414,11 @@ def traffic_updater():
             road_type_counts = {}
             total_weight = 0.0
 
-            # [추가] 전체 중 최단거리 및 해당 세그/props/좌표 추적
+            # [추가] 전체 중 최단거리 및 세그/인덱스/props 추적
             global_min_dist = float('inf')
             best_props = None
-            best_start_coord = None  # [lon, lat]
-            best_end_coord = None    # [lon, lat]
+            best_seg = None          # ★ 가장 가까웠던 세그 전체
+            best_idx = None          # ★ 그 세그에서 가장 가까운 점의 인덱스
 
             for f in features:
                 props = f.get("properties", {})
@@ -397,31 +427,25 @@ def traffic_updater():
 
                 min_dist = float('inf')
                 nearest_seg = None
+                nearest_idx = None
 
                 for seg in coords_list:
-                    for point in seg:
+                    for i, point in enumerate(seg):
                         # point = [lon, lat]
                         plat, plon = point[1], point[0]
                         dist = haversine(lat, lon, plat, plon)
                         if dist < min_dist:
                             min_dist = dist
                             nearest_seg = seg
+                            nearest_idx = i
 
                 if min_dist <= 1000:
-                    # [추가] 전체 최소거리 갱신 및 세그/좌표 기억
+                    # [추가] 전체 최소거리 갱신 및 세그/인덱스 기억
                     if min_dist < global_min_dist:
                         global_min_dist = min_dist
                         best_props = props
-                        if nearest_seg and len(nearest_seg) >= 2:
-                            best_start_coord = nearest_seg[0]
-                            best_end_coord   = nearest_seg[-1]
-                        else:
-                            coords = geom.get("coordinates") or []
-                            if isinstance(coords, list) and len(coords) >= 2 and isinstance(coords[0], list):
-                                best_start_coord = coords[0]
-                                best_end_coord   = coords[-1]
-                            else:
-                                best_start_coord = best_end_coord = None
+                        best_seg   = nearest_seg
+                        best_idx   = nearest_idx
 
                     weight = 1/(min_dist+1)
                     total_weight += weight
@@ -443,17 +467,54 @@ def traffic_updater():
                 max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
                 most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
 
-                # [추가] 노드명 결정 (props → 역지오코딩 보완)
+                # === 이름/방향 결정 ===
                 start_name = None
                 end_name   = None
+                start_coord = None  # [lon, lat]
+                end_coord   = None
+
+                # 1) 기본 좌표(start/end)
+                if isinstance(best_seg, list) and len(best_seg) >= 2:
+                    start_coord = best_seg[0]
+                    end_coord   = best_seg[-1]
+
+                # 2) 진행 방향 판정: 가장 가까운 점의 '이웃' 방향 vs GPS heading
+                gps_heading = last_gps_status.get("heading")
+                def _seg_bearing_for_idx(seg, idx):
+                    if not seg or idx is None: return None
+                    if len(seg) < 2: return None
+                    # 다음 점 우선, 없으면 이전 점
+                    if idx < len(seg) - 1:
+                        a, b = seg[idx], seg[idx+1]
+                    else:
+                        a, b = seg[idx-1], seg[idx]
+                    return bearing_between(a[1], a[0], b[1], b[0])
+
+                need_reverse = False
+                if gps_heading is not None and best_seg is not None and best_idx is not None:
+                    seg_brg = _seg_bearing_for_idx(best_seg, best_idx)
+                    if seg_brg is not None:
+                        diff = abs(seg_brg - float(gps_heading)) % 360.0
+                        diff = diff if diff <= 180.0 else 360.0 - diff
+                        if diff > 90.0:  # ★ 반대 방향이면 start/end 스왑 예정
+                            need_reverse = True
+
+                # 3) props에 노드명이 있으면 우선 사용
                 if best_props:
                     s_prop, e_prop = _pick_node_names_from_props(best_props)
                     start_name = s_prop or start_name
                     end_name   = e_prop or end_name
-                if not start_name and isinstance(best_start_coord, (list, tuple)) and len(best_start_coord) >= 2:
-                    start_name = reverse_geocode_name(best_start_coord[0], best_start_coord[1])
-                if not end_name and isinstance(best_end_coord, (list, tuple)) and len(best_end_coord) >= 2:
-                    end_name = reverse_geocode_name(best_end_coord[0], best_end_coord[1])
+
+                # 4) 방향 반대면 좌표/이름 모두 스왑
+                if need_reverse:
+                    start_coord, end_coord = end_coord, start_coord
+                    start_name,  end_name  = end_name,  start_name
+
+                # 5) 비어있는 이름은 역지오코딩으로 보완
+                if not start_name and isinstance(start_coord, (list, tuple)) and len(start_coord) >= 2:
+                    start_name = reverse_geocode_name(start_coord[0], start_coord[1])
+                if not end_name and isinstance(end_coord, (list, tuple)) and len(end_coord) >= 2:
+                    end_name = reverse_geocode_name(end_coord[0], end_coord[1])
 
                 latest_traffic = {
                     "features": [{
@@ -464,7 +525,7 @@ def traffic_updater():
                         "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
                         # 전체 최소거리 사용
                         "distance": None if global_min_dist == float('inf') else round(global_min_dist),
-                        # ★ 추가: 노드명
+                        # ★ 노드명
                         "startNodeName": start_name,
                         "endNodeName": end_name,
                     }]
