@@ -1191,17 +1191,38 @@ function isTmapSelected(){
   const key = selectedBtn ? profileKeyByLabel(selectedBtn.textContent.trim()) : null;
   return key === "tmap";
 }
+
 function extractBasis(dec){
-  if (!dec) return null;
-  if (dec.basis){
-    const b = normalizeRoadData(dec.basis);
-    if (b) return b;
+  // 1) 권고 본문에서 우선 추출
+  let base = null;
+  if (dec && dec.basis) base = normalizeRoadData(dec.basis);
+  if (!base && dec)     base = normalizeRoadData(dec);
+
+  // 2) 현재 도로 상태(있으면) 준비
+  //    - 완전 대체(fallback)는 T맵 선택 시에만 허용(기존 동작 유지)
+  const road = latestRoadNorm || null;
+
+  if (!base) {
+    return (isTmapSelected() && road) ? road : null;
   }
-  const flat = normalizeRoadData(dec);
-  if (flat) return flat;
-  if (isTmapSelected() && latestRoadNorm) return latestRoadNorm;
-  return null;
+
+  // 3) 권고에 비어 있는 필드는 최신 도로 상태로 보완(노드명/거리/혼잡도 등)
+  //    - 권고 쪽 값이 우선, 없으면 road 값 사용
+  const merged = {
+    speed:         (base.speed         != null ? base.speed         : road?.speed)         ?? null,
+    congestion:    (base.congestion    != null ? base.congestion    : road?.congestion)    ?? null,
+    roadType:      (base.roadType      != null ? base.roadType      : road?.roadType)      ?? null,
+    distance:      (base.distance      != null ? base.distance      : road?.distance)      ?? null,
+    updateTime:    (base.updateTime    != null ? base.updateTime    : road?.updateTime)    ?? null,
+    startNodeName: (base.startNodeName != null ? base.startNodeName : road?.startNodeName) ?? null,
+    endNodeName:   (base.endNodeName   != null ? base.endNodeName   : road?.endNodeName)   ?? null,
+  };
+
+  // 4) 모든 정보가 비어 있으면 null
+  const allEmpty = Object.values(merged).every(v => v == null || (typeof v === 'string' && v.trim() === ''));
+  return allEmpty ? null : merged;
 }
+
 function hasBasis(dec){
   const b = extractBasis(dec);
   return !!(b && (b.congestion!=null || b.speed!=null || b.roadType || b.distance!=null));
