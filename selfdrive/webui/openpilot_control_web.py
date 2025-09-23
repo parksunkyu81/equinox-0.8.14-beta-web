@@ -176,6 +176,47 @@ def get_last_gps_copy():
     with GPS_LOCK:
         return dict(last_gps_status)
 
+
+# ★ 추가: 세그먼트의 idx에서 국부 진행방위(0~360°, 북=0)
+def _seg_bearing_for_idx(seg, idx):
+    if not seg or idx is None or len(seg) < 2:
+        return None
+    if idx < len(seg) - 1:
+        a, b = seg[idx], seg[idx+1]
+    else:
+        a, b = seg[idx-1], seg[idx]
+    # seg의 좌표는 [lon, lat]
+    return bearing_between(a[1], a[0], b[1], b[0])
+
+LOCAL_NAMING_RANGE_M = 250  # 앞/뒤로 이 거리만큼 따라가 이름 산출
+
+# ★ 추가: 폴리라인을 따라 앞/뒤로 limit_m까지 "걷기"
+def _walk_along_polyline(seg, start_idx, step, limit_m=250):
+    """
+    seg: [[lon,lat], ...]
+    start_idx: 시작 정점 인덱스
+    step: +1(정방향), -1(역방향)
+    limit_m: 목표 거리 (m)
+    return: (마지막 인덱스, [lon,lat])
+    """
+    if not seg or start_idx is None:
+        return start_idx, None
+    i = max(0, min(len(seg)-1, int(start_idx)))
+    cur = seg[i]
+    acc = 0.0
+    while True:
+        j = i + step
+        if j < 0 or j >= len(seg):
+            return i, cur
+        nxt = seg[j]
+        d = haversine(cur[1], cur[0], nxt[1], nxt[0])  # haversine(lat1,lon1,lat2,lon2)
+        acc += d
+        i = j
+        cur = nxt
+        if acc >= float(limit_m):
+            return i, cur
+
+
 def meters_between(lat1, lon1, lat2, lon2):
     """짧은 구간 근사. 위경도 없으면 0m 반환(불필요한 전송 방지)."""
     if None in (lat1, lon1, lat2, lon2):
@@ -469,52 +510,44 @@ def traffic_updater():
 
                 # === 이름/방향 결정 ===
                 start_name = None
-                end_name   = None
-                start_coord = None  # [lon, lat]
-                end_coord   = None
+                end_name = None
 
-                # 1) 기본 좌표(start/end)
-                if isinstance(best_seg, list) and len(best_seg) >= 2:
-                    start_coord = best_seg[0]
-                    end_coord   = best_seg[-1]
+                # 세그/인덱스가 없으면 이름 계산 불가
+                if best_seg is not None and best_idx is not None:
+                    gps_heading = last_gps_status.get("heading")
 
-                # 2) 진행 방향 판정: 가장 가까운 점의 '이웃' 방향 vs GPS heading
-                gps_heading = last_gps_status.get("heading")
-                def _seg_bearing_for_idx(seg, idx):
-                    if not seg or idx is None: return None
-                    if len(seg) < 2: return None
-                    # 다음 점 우선, 없으면 이전 점
-                    if idx < len(seg) - 1:
-                        a, b = seg[idx], seg[idx+1]
-                    else:
-                        a, b = seg[idx-1], seg[idx]
-                    return bearing_between(a[1], a[0], b[1], b[0])
-
-                need_reverse = False
-                if gps_heading is not None and best_seg is not None and best_idx is not None:
+                    # 1) 국부 세그 진행방향
                     seg_brg = _seg_bearing_for_idx(best_seg, best_idx)
-                    if seg_brg is not None:
+
+                    # 2) '앞' 방향 판정: GPS heading 우선, 없으면 세그 방향
+                    forward_step = +1
+                    if gps_heading is not None and seg_brg is not None:
                         diff = abs(seg_brg - float(gps_heading)) % 360.0
                         diff = diff if diff <= 180.0 else 360.0 - diff
-                        if diff > 90.0:  # ★ 반대 방향이면 start/end 스왑 예정
-                            need_reverse = True
+                        forward_step = +1 if diff <= 90.0 else -1
+                    elif seg_brg is not None:
+                        forward_step = +1  # heading 없으면 세그 진행을 정방향으로
 
-                # 3) props에 노드명이 있으면 우선 사용
-                if best_props:
-                    s_prop, e_prop = _pick_node_names_from_props(best_props)
-                    start_name = s_prop or start_name
-                    end_name   = e_prop or end_name
+                    # 3) 폴리라인을 따라 앞/뒤로 LOCAL_NAMING_RANGE_M 만큼 이동해 좌표 추출
+                    step_m = globals().get("LOCAL_NAMING_RANGE_M", 250)
+                    f_idx, f_coord = _walk_along_polyline(best_seg, best_idx, forward_step, step_m)
+                    b_idx, b_coord = _walk_along_polyline(best_seg, best_idx, -forward_step, step_m)
 
-                # 4) 방향 반대면 좌표/이름 모두 스왑
-                if need_reverse:
-                    start_coord, end_coord = end_coord, start_coord
-                    start_name,  end_name  = end_name,  start_name
+                    # 4) props의 노드명 먼저 시도
+                    prop_s, prop_e = (None, None)
+                    if best_props:
+                        prop_s, prop_e = _pick_node_names_from_props(best_props)
 
-                # 5) 비어있는 이름은 역지오코딩으로 보완
-                if not start_name and isinstance(start_coord, (list, tuple)) and len(start_coord) >= 2:
-                    start_name = reverse_geocode_name(start_coord[0], start_coord[1])
-                if not end_name and isinstance(end_coord, (list, tuple)) and len(end_coord) >= 2:
-                    end_name = reverse_geocode_name(end_coord[0], end_coord[1])
+                    # 5) 방향을 반영해서 'start=뒤쪽, end=앞쪽'
+                    #    (props가 있으면 우선, 없으면 근거리 역지오코딩)
+                    start_name = prop_s or (reverse_geocode_name(b_coord[0], b_coord[1]) if b_coord else None)
+                    end_name = prop_e or (reverse_geocode_name(f_coord[0], f_coord[1]) if f_coord else None)
+
+                    # 6) 양쪽 다 비면 가까운 점 기준 보정(마지막 안전망)
+                    if not start_name and b_coord:
+                        start_name = reverse_geocode_name(b_coord[0], b_coord[1])
+                    if not end_name and f_coord:
+                        end_name = reverse_geocode_name(f_coord[0], f_coord[1])
 
                 latest_traffic = {
                     "features": [{
