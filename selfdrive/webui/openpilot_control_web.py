@@ -957,6 +957,7 @@ def traffic_updater():
                 latest_traffic = {
                     "features": [{
                         "speed": avg_speed,
+                        "nearestSpeed": best_props.get("speed") if best_props else None,  # 가장 가까운 세그먼트의 원시 속도
                         "congestion": max_congestion,
                         "roadType": most_common_road_type,
                         "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
@@ -994,6 +995,8 @@ def decide_params_from_traffic(tr):
       - dyntr: DynTR/TTC/THW/ΔTR 캡 추천
       - basis / applyEnabled
     """
+
+    # ---- helpers --------------------------------------------------------
     def _to_congestion_code(v):
         mapping = {"자료없음":0, "원활":1, "서행":2, "지체":3, "정체":4}
         if isinstance(v, (int, float)):
@@ -1027,7 +1030,6 @@ def decide_params_from_traffic(tr):
             "applyEnabled": False
         }
 
-    # --- 신규: 속도기반 혼잡도 추정(도로유형별 컷오프)
     def _speed_congestion(speed_kph, is_hw):
         if speed_kph is None: return 0  # 자료없음
         v = max(0.0, float(speed_kph))
@@ -1042,7 +1044,6 @@ def decide_params_from_traffic(tr):
             if v >= 15:  return 3
             return 4
 
-    # --- 신규: 거리 가중치(짧은 구간은 과반응 억제, 긴 구간은 소폭 강화)
     def _distance_weight(meters):
         if meters is None: return 1.00
         try: d = float(meters)
@@ -1050,19 +1051,20 @@ def decide_params_from_traffic(tr):
         if d < 150:   return 0.60
         if d < 400:   return 0.80
         if d < 1000:  return 1.00
-        return 1.10  # 아주 긴 구간은 소폭 강화(상한 1.10)
+        return 1.10  # 아주 긴 구간은 소폭 강화
 
+    # ---- input guard ----------------------------------------------------
     if not tr or not tr.get("features"):
         return _neutral({"reason": "no_traffic_data"})
 
-    f    = tr["features"][0]
+    f        = tr["features"][0]
     cong_raw = f.get("congestion", 0)
-    spd      = f.get("speed", None)
-    dist     = f.get("distance", None)  # meters 가정
+    spd      = f.get("nearestSpeed", None) or f.get("speed", None)
+    dist     = f.get("distance", None)
     rtyp     = f.get("roadType", None)
     ts       = f.get("updateTime", None)
-    sname    = f.get("startNodeName")   # ★ 추가
-    ename    = f.get("endNodeName")     # ★ 추가
+    sname    = f.get("startNodeName")
+    ename    = f.get("endNodeName")
 
     # 속도 소스: TMAP 없으면 GPS
     try:
@@ -1070,39 +1072,48 @@ def decide_params_from_traffic(tr):
     except Exception:
         gps_speed = 0.0
     has_tmap_speed = isinstance(spd, (int, float))
-    speed = float(spd) if has_tmap_speed else gps_speed
-    speed_src = "tmap" if has_tmap_speed else "gps"
+    speed   = float(spd) if has_tmap_speed else gps_speed
+    speed_ok = isinstance(speed, (int, float))
 
-    age_s   = _secs_since_update(ts)
-    # 거리/신선도/속도 신뢰도
-    close_ok   = (dist is None) or (isinstance(dist, (int, float)) and dist <= 250)
-    fresh_ok   = (age_s is None) or (age_s <= 300)
-    speed_ok   = isinstance(speed, (int, float)) and speed >= 0
+    age_s     = _secs_since_update(ts)
+    close_ok  = (dist is None) or (isinstance(dist, (int, float)) and dist <= 250)
+    fresh_ok  = (age_s is None) or (age_s <= 300)
     conf_score = int(bool(close_ok)) + int(bool(fresh_ok)) + int(bool(speed_ok))
     confidence = "high" if conf_score == 3 else ("mid" if conf_score == 2 else "low")
 
     is_hw = bool(get_is_highway())
 
-    # --- 표(기본 권고)
+    # ---- baseline table --------------------------------------------------------
+    # 효과: TR 약간 짧게, df 약간 낮게 → 추종/재가속 빨라짐. (브레이크는 직접 밟으시니 df 하향이 유리)
     URBAN_TABLE = {
-        1: dict(d="MEDIUM", a="NORMAL",  min=1.40, min_cap=1.60, df=1.30, df_cap=1.40),  # 원활
-        2: dict(d="LONG",   a="TRAFFIC", min=1.65, min_cap=1.80, df=1.55, df_cap=1.60),  # 서행
-        3: dict(d="LONG",   a="ECO",     min=1.95, min_cap=2.10, df=1.80, df_cap=1.90),  # 지체
-        4: dict(d="LONG",   a="ECO",     min=2.15, min_cap=2.30, df=2.00, df_cap=2.10),  # 정체
+        1: dict(d="MEDIUM", a="NORMAL", min=1.35, min_cap=1.55, df=1.25, df_cap=1.35),
+        2: dict(d="LONG", a="TRAFFIC", min=1.55, min_cap=1.75, df=1.45, df_cap=1.55),
+        3: dict(d="LONG", a="ECO", min=1.85, min_cap=2.05, df=1.70, df_cap=1.85),
+        4: dict(d="LONG", a="ECO", min=2.05, min_cap=2.25, df=1.90, df_cap=2.05),
     }
     HW_TABLE = {
-        1: dict(d="LONG", a="NORMAL",  min=1.65, min_cap=1.85, df=1.45, df_cap=1.50),  # 원활
-        2: dict(d="LONG", a="TRAFFIC", min=1.85, min_cap=2.00, df=1.65, df_cap=1.70),  # 서행
-        3: dict(d="LONG", a="ECO",     min=2.05, min_cap=2.20, df=1.85, df_cap=2.00),  # 지체
-        4: dict(d="LONG", a="ECO",     min=2.25, min_cap=2.40, df=2.05, df_cap=2.20),  # 정체
+        1: dict(d="LONG", a="NORMAL", min=1.60, min_cap=1.80, df=1.40, df_cap=1.45),
+        2: dict(d="LONG", a="TRAFFIC", min=1.80, min_cap=1.95, df=1.60, df_cap=1.65),
+        3: dict(d="LONG", a="ECO", min=2.00, min_cap=2.15, df=1.80, df_cap=1.95),
+        4: dict(d="LONG", a="ECO", min=2.20, min_cap=2.35, df=2.00, df_cap=2.15),
     }
 
-    # 혼잡도 결합(보수적): API vs 속도
-    cong_api   = _to_congestion_code(cong_raw)  # 0~4
+    # ---- congestion blending (완화) -------------------------------------
+    cong_api   = _to_congestion_code(cong_raw)        # 0~4
     cong_speed = _speed_congestion(speed if speed_ok else None, is_hw)
-    cong = max(cong_api, cong_speed) if cong_api != 0 or cong_speed != 0 else 0
 
-    # 기본선택(자료없음 포함)
+    if (cong_api >= 3 and cong_speed <= 2) and ((age_s is None) or age_s > 60 or not close_ok):
+        # API는 지체/정체인데 데이터가 낡았거나 구간이 멀고, GPS는 잘 가는 경우 → 과보수 방지
+        cong = max(1, cong_speed)
+    else:
+        cong = max(cong_api, cong_speed)
+
+    # 혼잡도 블렌딩: “내 속도 우선” 트리거 강화
+    if speed_ok and speed <= 20 and (age_s is None or age_s <= 90) and (
+            dist is None or (isinstance(dist, (int, float)) and dist <= 200)):
+        cong = max(cong, cong_speed)
+
+    # ---- choose baseline ------------------------------------------------
     if is_hw:
         choice = HW_TABLE.get(cong, dict(d="LONG", a="NORMAL",
                                          min=HW_MINTR_BASE, min_cap=1.85,
@@ -1119,83 +1130,128 @@ def decide_params_from_traffic(tr):
     aprof = choice["a"]
     df    = float(choice["df"])
 
-    # --- 속도 기반 추가 가드/미세조정
-    if speed_ok:
-        if speed < 12:
-            minTR = max(minTR, 2.10 if not is_hw else 2.00)
-            dprof = "LONG"
-            aprof = "ECO"
-            df   = max(df, 1.85)
-        elif speed < 20:
-            minTR = max(minTR, 2.00)
-            dprof = "LONG"
-            if cong <= 1:
-                aprof = "TRAFFIC"
-
-        if is_hw and speed >= 110 and cong <= 1:
-            minTR = max(minTR, 1.80)
-            dprof = "LONG"
-            aprof = "SPORT"
-            df = min(df, 1.55)
-
-        if speed < 10:
-            df += 0.10
-        elif speed < 20:
-            df += 0.05
-
-    # 혼잡도별 소프트 캡
+    # 혼잡도별 소프트 캡(최대값 제한)
     minTR = min(minTR, float(choice["min_cap"]))
     df    = min(df,    float(choice["df_cap"]))
 
-    # --- 신규: 거리 가중 + 기존 신선도 감쇠 결합
+    # ---- distance/time weighting ---------------------------------------
     w_dist = _distance_weight(dist)  # 0.60 ~ 1.10
     if age_s is not None and age_s > 60:
-        w_time = max(0.0, min(1.0, (120 - age_s) / 120.0))  # 60~120s: 1→0
+        w_time = max(0.0, min(1.0, (120 - age_s) / 120.0))  # 60~120s: 1 → 0
     else:
         w_time = 1.0
     w = w_dist * w_time
 
-    # 이동폭을 base에서 가중 이동(시간/거리 복합)
     minTR = base_min + (minTR - base_min) * w
     df    = 1.00    + (df - 1.00)       * w
 
-    # --- Personality & Brake 빈도 기반 bias ---
+    # ---- personality & brake-frequency bias ----------------------------
     ped = _compute_pedal_overrides()
-    df  = df + float(ped["df_bias"])
-    minTR = minTR + float(ped["mintr_bias"])
+    df     = df    + float(ped.get("df_bias", 0.0))
+    minTR  = minTR + float(ped.get("mintr_bias", 0.0))
 
-    # --- 절대 상한/하한 (서버 가드)
+    # 고속도로 쾌속 주행 시(고속/원활) 보수성 과도 상승 방지
+    if is_hw and speed_ok and speed >= 110 and cong <= 1:
+        minTR = max(minTR, 1.80)
+        dprof = "LONG"
+        aprof = "SPORT"
+        df = min(df, 1.55)
+
+    # 절대 상/하한
     try:
         minTR = max(0.50, min(ABS_MINTR_MAX, float(minTR)))
         df    = max(1.00,  min(ABS_GDF_MAX,   float(df)))
     except Exception:
         minTR, df = 1.30, 1.00
 
+    # ---- 저속/정체 추종성 강화 & 페달 킥 부스트 -------------------------
+    # decide_params_from_traffic 내부 저속 블록(교체)
+    if speed_ok and speed < 25.0:
+        ped = dict(ped or {})
+
+        if speed < 8.0:
+            # 더 바짝 붙고, 제동 성향 더 축소
+            minTR = min(minTR, 1.40 if not is_hw else 1.55)
+            df = min(df, 1.15)
+            dprof = "SHORT"
+            if aprof in ("ECO", "TRAFFIC"):
+                aprof = "NORMAL"
+
+            ped["accelBoost"] = max(int(ped.get("accelBoost", 0) or 0), 15)
+            try:
+                ga = float(ped.get("GlideAggressiveness", 0.5))
+            except Exception:
+                ga = 0.5
+            ped["GlideAggressiveness"] = f"{min(ga, 0.40):.2f}"
+            try:
+                jl = float(ped.get("JerkLimit", 2.5))
+            except Exception:
+                jl = 2.5
+            ped["JerkLimit"] = f"{max(jl, 2.40):.2f}"
+            try:
+                ab = float(ped.get("AgilityBump", 0.02))
+            except Exception:
+                ab = 0.02
+            ped["AgilityBump"] = f"{max(ab, 0.10):.2f}"
+
+        else:
+            # 8~25km/h: 한 단계만 완화
+            minTR = min(minTR, 1.55 if not is_hw else 1.65)
+            df = min(df, 1.25)
+            if dprof == "LONG":
+                dprof = "MEDIUM"
+            if aprof == "ECO":
+                aprof = "TRAFFIC"
+
+            ped["accelBoost"] = max(int(ped.get("accelBoost", 0) or 0), 10)
+            try:
+                ga = float(ped.get("GlideAggressiveness", 0.5))
+            except Exception:
+                ga = 0.5
+            ped["GlideAggressiveness"] = f"{min(ga, 0.50):.2f}"
+            try:
+                jl = float(ped.get("JerkLimit", 2.5))
+            except Exception:
+                jl = 2.5
+            ped["JerkLimit"] = f"{max(jl, 2.20):.2f}"
+            try:
+                ab = float(ped.get("AgilityBump", 0.02))
+            except Exception:
+                ab = 0.02
+            ped["AgilityBump"] = f"{max(ab, 0.08):.2f}"
+
+    # 최종 안전 클램프(감소 방향만 있었지만 한 번 더 보장)
+    try:
+        minTR = max(0.50, min(ABS_MINTR_MAX, float(minTR)))
+        df    = max(1.00,  min(ABS_GDF_MAX,   float(df)))
+    except Exception:
+        minTR, df = 1.30, 1.00
+
+    # ---- basis & enable -------------------------------------------------
     basis = {
-        "congestion": get_congestion_text(cong),
-        "congestion_api": get_congestion_text(cong_api),
-        "congestion_speed": get_congestion_text(cong_speed),
-        "speed": float(speed) if speed_ok else None,
-        "speedSource": "tmap" if has_tmap_speed else "gps",
-        "roadType": get_road_type_text(rtyp),
-        "distance": dist,
-        "distanceWeight": w_dist,
-        "ageSeconds": age_s,
-        "isHighway": is_hw,
-        "confidence": confidence,
-        "startNodeName": sname,
-        "endNodeName": ename,
+        "congestion":        get_congestion_text(cong),
+        "congestion_api":    get_congestion_text(cong_api),
+        "congestion_speed":  get_congestion_text(cong_speed),
+        "speed":             float(speed) if speed_ok else None,
+        "speedSource":       "tmap" if has_tmap_speed else "gps",
+        "roadType":          get_road_type_text(rtyp),
+        "distance":          dist,
+        "distanceWeight":    w_dist,
+        "ageSeconds":        age_s,
+        "isHighway":         is_hw,
+        "confidence":        confidence,
+        "startNodeName":     sname,
+        "endNodeName":       ename,
         "personality": {
             "brake_sens": DRIVER_PROFILE.get("brake_sens"),
             "accel_sens": DRIVER_PROFILE.get("accel_sens"),
         },
         "brakeMetrics": {
             "freq_per_min": BRAKE_METRICS["freq_per_min"],
-            "score": BRAKE_METRICS["score"],
+            "score":        BRAKE_METRICS["score"],
         }
     }
 
-    # 버튼 활성화: 근거 ≥1 + 신뢰 mid/high
     good_cong  = basis["congestion"] in ("원활","서행","지체","정체")
     good_speed = isinstance(basis["speed"], (int, float))
     good_road  = basis["roadType"] and basis["roadType"] != "-"
@@ -1204,23 +1260,38 @@ def decide_params_from_traffic(tr):
 
     dyn = _compute_dyntr_overrides(is_hw)
 
-    # --- 속도 기반 추가 가드/미세조정 (기존 블록 아래쪽에 덧붙이기) ---
-    # 아주 저속/정지 구간에서는 df/minTR 상한을 더 낮춰 출발성 보장
-    if speed_ok and speed < 8.0:
-        df    = min(df, 1.80)
-        minTR = min(minTR, 2.00 if not is_hw else 1.90)
-
     return {
-        "minTR": f"{minTR:.1f}",
-        "globalDfMod": f"{df:.1f}",
-        "accelProfile": aprof,
+        "minTR":         f"{minTR:.1f}",
+        "globalDfMod":   f"{df:.1f}",
+        "accelProfile":  aprof,
         "distanceProfile": dprof,
-        "basis": basis,
-        "applyEnabled": apply_enabled,
-        "profile": "tmap",
-        "pedal": ped,   # ★ 추가
-        "dyntr": dyn,   # ★ 추가
+        "basis":         basis,
+        "applyEnabled":  apply_enabled,
+        "profile":       "tmap",
+        "pedal":         ped,
+        "dyntr":         dyn,
     }
+
+def _rate_limit_seconds():
+    v = _get_speed_kmh()
+    cong = 0
+    try:
+        if latest_traffic.get("features"):
+            cong = int(latest_traffic["features"][0].get("congestion") or 0)
+    except Exception:
+        cong = 0
+
+    # 지체/정체 또는 저속이면 짧게, 그 외는 길게
+    # 효과: 막힐수록 빨리 재튜닝. 원활/고속에선 튐 방지.
+    if v < 10.0 or cong >= 4:   # 정체
+        return 15
+    if v < 25.0 or cong == 3:   # 지체
+        return 20
+    if cong == 2:               # 서행
+        return 35
+    return 45
+
+
 
 # --------- 운전자 성향 → 콤마페달/제동 파라미터 매핑 ---------
 def _compute_pedal_overrides():
@@ -1325,17 +1396,60 @@ def apply_traffic_decision():
             "decision": dec
         }), 409
 
-    # [1] 연속 적용 차단(파라미터 튐 방지)
+    # [1] 연속 적용 차단(파라미터 튐 방지) - 저속/정체는 20초, 그 외 45초
     now = time.time()
-    if (now - _last_apply_ts) < APPLY_RATE_LIMIT_S:
+    cooldown = _rate_limit_seconds()
+    if (now - _last_apply_ts) < cooldown:
         return jsonify({
             "status": "blocked",
             "reason": "rate_limited",
-            "cooldown_s": int(APPLY_RATE_LIMIT_S - (now - _last_apply_ts)),
+            "cooldown_s": int(cooldown - (now - _last_apply_ts)),
             "decision": dec
         }), 429
 
-    # [2] 적용 전 스냅샷 저장(롤백 대비)
+    # [2] 적용할 목표값 산출 + 저속/정지 보정(출발성 보장)
+    acc  = dec["accelProfile"]
+    dist = dec["distanceProfile"]
+    mintr = _clamp_float(dec["minTR"],        0.50, ABS_MINTR_MAX, digits=2)
+    gdf   = _clamp_float(dec["globalDfMod"],  1.00, ABS_GDF_MAX,   digits=2)
+
+    ped = dec.get("pedal", {}) or {}
+    v_now = _get_speed_kmh()
+    if v_now < 5.0:
+        # ECO/TRAFFIC로 너무 조이지 않게 최소 NORMAL 유지 + 킥 보강
+        if acc in ("ECO", "TRAFFIC"):
+            acc = "NORMAL"
+        ped = _boost_when_stopped(ped)
+
+    # [2.5] 변경량이 아주 작으면 스킵 (불필요한 재적용/스냅샷/스톨가드 방지)
+    cur = load_params()
+    EPS_TR = 0.03
+    EPS_DF = 0.03
+
+    try:
+        cur_tr = float(cur.get("minTR", 1.3))
+    except Exception:
+        cur_tr = 1.3
+    try:
+        cur_df = float(cur.get("globalDfMod", 1.0))
+    except Exception:
+        cur_df = 1.0
+
+    want_tr = float(mintr)  # _clamp_float 결과는 문자열이므로 float 변환
+    want_df = float(gdf)
+
+    small_change = (abs(want_tr - cur_tr) < EPS_TR) and (abs(want_df - cur_df) < EPS_DF) \
+                   and (acc == str(cur.get("AccelControl"))) and (dist == str(cur.get("DynamicTRGap")))
+
+    if small_change:
+        return jsonify({
+            "status": "skipped",
+            "reason": "below_eps",
+            "eps": {"tr": EPS_TR, "df": EPS_DF},
+            "decision": dec
+        }), 200
+
+    # [3] 적용 전 스냅샷 저장(롤백 대비)  ← 스킵 체크 뒤로 내림
     snapshot_keys = [
         "AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
         "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
@@ -1344,36 +1458,22 @@ def apply_traffic_decision():
     snap = _snapshot_params_for(snapshot_keys)
     _atomic_write_json(ROLLBACK_FILE, snap)
 
-    # [3] 저속/정지 시 과보수 적용 완화(출발성 보장)
-    acc = dec["accelProfile"]
-    dist = dec["distanceProfile"]
-    mintr = _clamp_float(dec["minTR"], 0.50, ABS_MINTR_MAX, digits=2)
-    gdf   = _clamp_float(dec["globalDfMod"], 1.00, ABS_GDF_MAX, digits=2)
-
-    ped = dec.get("pedal", {}) or {}
-    v_now = _get_speed_kmh()
-    if v_now < 5.0:
-        # ECO/TRAFFIC로 꽉 조이지 않도록 최소 NORMAL 유지
-        if acc in ("ECO", "TRAFFIC"):
-            acc = "NORMAL"
-        ped = _boost_when_stopped(ped)
-
     # [4] 파일/Params 반영
     data = load_params()
-    data["AccelControl"]  = str(acc);  params.put("AccelControl", str(acc))
-    data["DynamicTRGap"]  = str(dist); params.put("DynamicTRGap", str(dist))
-    data["minTR"]         = mintr;     params.put("minTR", mintr)
-    data["globalDfMod"]   = gdf;       params.put("globalDfMod", gdf)
-    data["currentProfile"]= "tmap"     # 파일에만 저장 (Params.put 금지)
+    data["AccelControl"]   = str(acc);   params.put("AccelControl",  str(acc))
+    data["DynamicTRGap"]   = str(dist);  params.put("DynamicTRGap",  str(dist))
+    data["minTR"]          = mintr;      params.put("minTR",         mintr)
+    data["globalDfMod"]    = gdf;        params.put("globalDfMod",   gdf)
+    data["currentProfile"] = "tmap"      # 파일에만 저장 (Params.put 금지)
     save_params(data)
 
     # --- 운전자 성향 기반 파라미터 ---
     if ped:
-        if ped.get("AccelControl"):        params.put("AccelControl",  str(ped["AccelControl"]))
-        if "accelBoost" in ped:            params.put("accelBoost",    str(int(ped["accelBoost"])))
+        if ped.get("AccelControl"):        params.put("AccelControl",        str(ped["AccelControl"]))
+        if "accelBoost" in ped:            params.put("accelBoost",          str(int(ped["accelBoost"])))
         if "GlideAggressiveness" in ped:   params.put("GlideAggressiveness", str(ped["GlideAggressiveness"]))
-        if "AgilityBump" in ped:           params.put("AgilityBump",   str(ped["AgilityBump"]))
-        if "JerkLimit" in ped:             params.put("JerkLimit",     str(ped["JerkLimit"]))
+        if "AgilityBump" in ped:           params.put("AgilityBump",         str(ped["AgilityBump"]))
+        if "JerkLimit" in ped:             params.put("JerkLimit",           str(ped["JerkLimit"]))
 
     # --- DynTR/TTC/THW/ΔTR 캡 ---
     dyn = dec.get("dyntr", {})
@@ -1388,7 +1488,6 @@ def apply_traffic_decision():
     _last_apply_ts = time.time()
     try:
         if _last_apply_thread and _last_apply_thread.is_alive():
-            # 이전 스톨가드는 둬도 되지만, 새로 한 번 더 건다(경합 無)
             pass
         _last_apply_thread = threading.Thread(
             target=_stall_guard_after_apply,
@@ -1402,13 +1501,13 @@ def apply_traffic_decision():
     return jsonify({
         "status": "ok",
         "applied": {
-            "AccelControl": acc,
-            "DynamicTRGap": dist,
-            "minTR": mintr,
-            "globalDfMod": gdf,
-            "currentProfile": "tmap",
-            "pedal": ped,
-            "dyntr": dyn,
+            "AccelControl":  acc,
+            "DynamicTRGap":  dist,
+            "minTR":         mintr,
+            "globalDfMod":   gdf,
+            "currentProfile":"tmap",
+            "pedal":         ped,
+            "dyntr":         dyn,
         },
         "decision": dec
     })
