@@ -220,7 +220,7 @@ const DECISION_POLL_MS   = 120000;
 const LOCAL_TIMEOUT_MS = 1200;
 const REMOTE_TIMEOUT_MS = 3000;
 const DECISION_POLL_MS_VISIBLE = DECISION_POLL_MS;
-const ROAD_POLL_MS_VISIBLE     = 10000;
+const ROAD_POLL_MS_VISIBLE     = ROAD_POLL_MS;
 
 // ===== 옵션/프로파일 정의 =====
 const DIST_OPTIONS = ["LONG","MEDIUM","SHORT","AUTO"];
@@ -801,7 +801,7 @@ function applyProfile(name, categoryHint=null){
 let lastDecisionAt = 0;
 const DECISION_MIN_GAP_MS = 120000; // 2분
 
-async function fetchDecision({ force = false } = {}){
+async function fetchDecisionThrottled({ force = false } = {}) {
   if (!trafficEnabled || !isTmapSelected()) return;
   const now = Date.now();
   if (!force && now - lastDecisionAt < DECISION_MIN_GAP_MS) return; // ✅ 쿨다운
@@ -809,13 +809,13 @@ async function fetchDecision({ force = false } = {}){
 
   if (fetchingDecision) return;
   fetchingDecision = true;
-  try{
+  try {
     const res = await fetchTrafficDecisionFast();
     lastDecision = res?.d || null;
     if (res?.fastUrl) { try{ localStorage.setItem('fastDecisionEp', res.fastUrl); }catch(_){} }
     if (lastDecision) cacheDecision(lastDecision);
     renderDecisionBoxContent(lastDecision);
-  }catch(e){
+  } catch(e) {
     renderDecisionBoxContent(lastDecision || null, "권고값 갱신 실패(네트워크/서버)");
   } finally {
     fetchingDecision = false;
@@ -1280,25 +1280,11 @@ async function fetchTrafficDecisionFast(){
   throw new Error('all endpoints failed');
 }
 
-async function fetchDecision(){
-  if (!trafficEnabled || !isTmapSelected()) return;
-  if (fetchingDecision) return;
-  fetchingDecision = true;
-  try{
-    const res = await fetchTrafficDecisionFast();
-    lastDecision = res?.d || null;
-    if (res?.fastUrl){
-      try{ localStorage.setItem('fastDecisionEp', res.fastUrl); }catch(_){}
-    }
-    if (lastDecision) cacheDecision(lastDecision);
-    renderDecisionBoxContent(lastDecision);
-  }catch(e){
-    renderDecisionBoxContent(lastDecision || null, "권고값 갱신 실패(네트워크/서버)");
-  } finally {
-    fetchingDecision = false;
-  }
-  tryAutoApplyIfPossible('decision');
+// 래퍼: 어디서 fetchDecision(...)을 불러도 쿨다운 버전을 타게 강제
+async function fetchDecision(opts){
+  return fetchDecisionThrottled(opts || {});
 }
+
 async function ensureDecision(){
   if (lastDecision) return true;
   await fetchDecision();
