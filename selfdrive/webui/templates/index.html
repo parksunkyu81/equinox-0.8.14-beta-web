@@ -912,38 +912,40 @@ function roadTypeToKo(rt){
 
 function setDecisionRoadLine(basis){
   ensureDecisionBoxSkeleton();
-  const l1 = document.getElementById("tmap_line1");
-  const l2 = document.getElementById("tmap_line2");
-  const l2b = document.getElementById("tmap_line2b"); // 새 줄
-  const l3 = document.getElementById("tmap_line3");
+  const l1  = document.getElementById("tmap_line1");
+  const l2  = document.getElementById("tmap_line2");
+  const l2b = document.getElementById("tmap_line2b");
+  const l3  = document.getElementById("tmap_line3");
   if (!l1 || !l2 || !l3) return;
 
-  const speed = (basis && basis.speed!=null) ? `${Math.round(basis.speed)} km/h` : `- km/h`;
-  const congBadge = congestionToBadge(basis?.congestion);
-  const rtype = roadTypeToKo(basis?.roadType);
-  const dist  = (basis && basis.distance!=null) ? `${Math.round(basis.distance)} m` : `-`;
-  const stamp = formatUpdateTime(basis?.updateTime);
+  // basis가 비어도 안전하게 기본값으로 처리
+  const b = basis || {};
+  const speed    = (b.speed != null) ? `${Math.round(b.speed)} km/h` : `- km/h`;
+  const congBadge= congestionToBadge(b.congestion);
+  const rtype    = roadTypeToKo(b.roadType);
+  const dist     = (b.distance != null) ? `${Math.round(b.distance)} m` : `-`;
+  const stamp    = formatUpdateTime(b.updateTime);
 
   // 이름 이스케이프
-  const esc = (s)=> String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-  const sName = basis?.startNodeName ? esc(basis.startNodeName) : null;
-  const eName = basis?.endNodeName   ? esc(basis.endNodeName)   : null;
+  const esc   = (s)=> String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const sName = b.startNodeName ? esc(b.startNodeName) : null;
+  const eName = b.endNodeName   ? esc(b.endNodeName)   : null;
 
+  // 상단 2줄
   l1.innerHTML = `<b style="color:orange">통행 속도 : </b> ${speed} &nbsp;&nbsp;&nbsp; <b style="color:orange">혼잡도 : </b> ${congBadge}`;
   l2.innerHTML = `<b style="color:orange">도로 유형 : </b> ${rtype} &nbsp;&nbsp;&nbsp; <b style="color:orange">구간 거리 : </b> ${dist}`;
 
-  // 새 줄: 교통 정보 (둘 중 하나라도 있으면 표출)
+  // ✅ 항상 노출: 이름이 없으면 '현 구간' + 대시로 표기
   if (l2b){
-    if (sName || eName){
-      l2b.innerHTML =
-        `<b style="color:orange">교통 정보 :</b> ${sName || '-'} 에서 ${eName || '-'} 방면 ${congBadge} / ${speed}`;
-    }else{
-      l2b.innerHTML = ''; // 이름 없으면 숨김(빈 줄)
-    }
+    const where = (sName || eName)
+      ? `${sName || '-'} 에서 ${eName || '-'} 방면`
+      : '현 구간';
+    l2b.innerHTML = `<b style="color:orange">교통 정보 :</b> ${where} ${congBadge} / ${speed}`;
   }
 
   l3.innerHTML = `<b style="color:orange">업데이트 시간 : </b> ${stamp}`;
 }
+
 
 function setDecisionValues(dec){
   const box = ensureDecisionBoxSkeleton(); if (!box) return;
@@ -1182,7 +1184,10 @@ function normalizeRoadData(data){
 
 function renderRoadStatus(){
   if (!isTmapSelected()) return;
-  setDecisionRoadLine(latestRoadNorm || null);
+  ensureDecisionBoxSkeleton();
+  // 권고에 근거가 있으면 그걸, 없으면 최신 도로상태, 그것도 없으면 빈 객체로 기본 라인 표기
+  const basis = extractBasis(lastDecision) || latestRoadNorm || {};
+  setDecisionRoadLine(basis);
 }
 
 // ===== 추천 박스 =====
