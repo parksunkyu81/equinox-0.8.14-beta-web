@@ -12,6 +12,7 @@ import datetime
 from datetime import datetime, timezone, timedelta
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from functools import lru_cache  # ★ 추가
 
 import logging
 
@@ -112,6 +113,7 @@ GPS_LOCK = threading.RLock()
 last_gps_status = {"lat": None, "lon": None, "speed": 0.0, "ts": 0.0}
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"
+TMAP_RG_URL  = "https://apis.openapi.sk.com/tmap/geo/reversegeocoding"  # ★ 추가: 역지오코딩
 TRAFFIC_UPDATE_INTERVAL = 120
 ZOOM_LEVEL = 14
 GPS_PORT = 11123
@@ -304,6 +306,59 @@ def fetch_traffic(lat, lon):
     r.raise_for_status()
     return r.json()
 
+# ★ 추가: 응답 properties에서 노드명 뽑기 (폭넓은 키 지원)
+def _pick_node_names_from_props(props):
+    def first_non_empty(*vals):
+        for v in vals:
+            if v is None:
+                continue
+            s = str(v).strip()
+            if s:
+                return s
+        return None
+    startNodeName = first_non_empty(
+        props.get("startNodeName"), props.get("start_node_name"), props.get("start_name"), props.get("startNm"),
+        props.get("fromNodeName"),  props.get("from_node_name"),  props.get("from_name"), props.get("fromName"),
+        (props.get("startNode") or {}).get("name"), (props.get("fromNode") or {}).get("name"),
+        props.get("s_name"), props.get("sName")
+    )
+    endNodeName = first_non_empty(
+        props.get("endNodeName"), props.get("end_node_name"), props.get("end_name"), props.get("endNm"),
+        props.get("toNodeName"),  props.get("to_node_name"),  props.get("to_name"), props.get("toName"),
+        (props.get("endNode") or {}).get("name"), (props.get("toNode") or {}).get("name"),
+        props.get("e_name"), props.get("eName")
+    )
+    return startNodeName, endNodeName
+
+# ★ 추가: 역지오코딩(간단 캐시)
+@lru_cache(maxsize=512)
+def _reverse_geocode_cached(lon_r, lat_r):
+    try:
+        headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
+        params = {
+            "coordType": "WGS84GEO",
+            "addressType": "A10",
+            "lon": lon_r,
+            "lat": lat_r,
+        }
+        r = _http.get(TMAP_RG_URL, headers=headers, params=params, timeout=(3, 3))
+        r.raise_for_status()
+        j = r.json()
+        info = j.get("addressInfo") or {}
+        # 선호 순서
+        return (info.get("legalDong")
+                or info.get("dong")
+                or info.get("roadName")
+                or info.get("fullAddress"))
+    except Exception:
+        return None
+
+def reverse_geocode_name(lon, lat, round_digits=5):
+    if lon is None or lat is None:
+        return None
+    # 캐시 키로 반올림 사용
+    return _reverse_geocode_cached(round(float(lon), round_digits), round(float(lat), round_digits))
+
 def traffic_updater():
     global latest_traffic
     while True:
@@ -312,8 +367,6 @@ def traffic_updater():
 
         #lat = 37.554678
         #lon = 126.970606
-        #print("lat : ", lat)
-        #print("lon : ", lon)
         if lat is None or lon is None:
             time.sleep(TRAFFIC_UPDATE_INTERVAL)
             continue
@@ -326,13 +379,16 @@ def traffic_updater():
                 time.sleep(TRAFFIC_UPDATE_INTERVAL)
                 continue
 
-            weighted_speed_sum = 0
+            weighted_speed_sum = 0.0
             congestion_counts = {0:0,1:0,2:0,3:0,4:0}
             road_type_counts = {}
-            total_weight = 0
+            total_weight = 0.0
 
-            # [추가] 전체 중 최단거리 추적
+            # [추가] 전체 중 최단거리 및 해당 세그/props/좌표 추적
             global_min_dist = float('inf')
+            best_props = None
+            best_start_coord = None  # [lon, lat]
+            best_end_coord = None    # [lon, lat]
 
             for f in features:
                 props = f.get("properties", {})
@@ -340,23 +396,41 @@ def traffic_updater():
                 coords_list = segments_from_coords(geom.get("coordinates", []))
 
                 min_dist = float('inf')
+                nearest_seg = None
+
                 for seg in coords_list:
                     for point in seg:
+                        # point = [lon, lat]
                         plat, plon = point[1], point[0]
                         dist = haversine(lat, lon, plat, plon)
                         if dist < min_dist:
                             min_dist = dist
+                            nearest_seg = seg
 
                 if min_dist <= 1000:
-                    # [추가] 전체 최소거리 반영
+                    # [추가] 전체 최소거리 갱신 및 세그/좌표 기억
                     if min_dist < global_min_dist:
                         global_min_dist = min_dist
+                        best_props = props
+                        if nearest_seg and len(nearest_seg) >= 2:
+                            best_start_coord = nearest_seg[0]
+                            best_end_coord   = nearest_seg[-1]
+                        else:
+                            coords = geom.get("coordinates") or []
+                            if isinstance(coords, list) and len(coords) >= 2 and isinstance(coords[0], list):
+                                best_start_coord = coords[0]
+                                best_end_coord   = coords[-1]
+                            else:
+                                best_start_coord = best_end_coord = None
 
                     weight = 1/(min_dist+1)
                     total_weight += weight
                     speed = props.get("speed")
                     if speed is not None:
-                        weighted_speed_sum += speed * weight
+                        try:
+                            weighted_speed_sum += float(speed) * weight
+                        except Exception:
+                            pass
                     congestion = props.get("congestion")
                     if congestion in congestion_counts:
                         congestion_counts[congestion] += weight
@@ -369,15 +443,30 @@ def traffic_updater():
                 max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
                 most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
 
+                # [추가] 노드명 결정 (props → 역지오코딩 보완)
+                start_name = None
+                end_name   = None
+                if best_props:
+                    s_prop, e_prop = _pick_node_names_from_props(best_props)
+                    start_name = s_prop or start_name
+                    end_name   = e_prop or end_name
+                if not start_name and isinstance(best_start_coord, (list, tuple)) and len(best_start_coord) >= 2:
+                    start_name = reverse_geocode_name(best_start_coord[0], best_start_coord[1])
+                if not end_name and isinstance(best_end_coord, (list, tuple)) and len(best_end_coord) >= 2:
+                    end_name = reverse_geocode_name(best_end_coord[0], best_end_coord[1])
+
                 latest_traffic = {
                     "features": [{
                         "speed": avg_speed,
                         "congestion": max_congestion,
                         "roadType": most_common_road_type,
-                        # [변경] KST 기준 업데이트 시각 저장
+                        # KST 기준 업데이트 시각 저장
                         "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                        # [변경] 전체 최소거리 사용
-                        "distance": None if global_min_dist == float('inf') else round(global_min_dist)
+                        # 전체 최소거리 사용
+                        "distance": None if global_min_dist == float('inf') else round(global_min_dist),
+                        # ★ 추가: 노드명
+                        "startNodeName": start_name,
+                        "endNodeName": end_name,
                     }]
                 }
                 print("latest_traffic ========== : ", latest_traffic)
@@ -472,6 +561,8 @@ def decide_params_from_traffic(tr):
     dist     = f.get("distance", None)  # meters 가정
     rtyp     = f.get("roadType", None)
     ts       = f.get("updateTime", None)
+    sname    = f.get("startNodeName")   # ★ 추가
+    ename    = f.get("endNodeName")     # ★ 추가
 
     # 속도 소스: TMAP 없으면 GPS
     try:
@@ -584,7 +675,9 @@ def decide_params_from_traffic(tr):
             "distanceWeight": w_dist,
             "ageSeconds": age_s,
             "isHighway": is_hw,
-            "confidence": confidence
+            "confidence": confidence,
+            "startNodeName": sname,  # ★ 추가
+            "endNodeName": ename,    # ★ 추가
         })
 
     # 절대 상한/하한 (서버 가드)
@@ -605,7 +698,9 @@ def decide_params_from_traffic(tr):
         "distanceWeight": w_dist,
         "ageSeconds": age_s,
         "isHighway": is_hw,
-        "confidence": confidence
+        "confidence": confidence,
+        "startNodeName": sname,  # ★ 추가
+        "endNodeName": ename,    # ★ 추가
     }
 
     # 버튼 활성화: 근거 ≥1 + 신뢰 mid/high
@@ -649,8 +744,10 @@ def current_road_status():
             "roadType": get_road_type_text(f.get("roadType")),
             "trafficIndex": f.get("trafficIndex"),
             "distance": f.get("distance"),
-            # [추가] 프론트로 그대로 전달
-            "updateTime": f.get("updateTime")
+            "updateTime": f.get("updateTime"),
+            # ★ 추가: 노드명 그대로 전달 (프론트 normalizeRoadData가 바로 씀)
+            "startNodeName": f.get("startNodeName"),
+            "endNodeName": f.get("endNodeName"),
         })
     return jsonify({"features": transformed})
 
