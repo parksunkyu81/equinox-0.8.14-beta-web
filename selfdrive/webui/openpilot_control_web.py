@@ -321,8 +321,38 @@ def _seg_bearing_for_idx(seg, idx):
     # seg의 좌표는 [lon, lat]
     return bearing_between(a[1], a[0], b[1], b[0])
 
-# ★ 통합: 경계 넘김 완화(250→120)
-LOCAL_NAMING_RANGE_M = 120  # 앞/뒤로 이 거리만큼 따라가 이름 산출 (기존 250m)
+# --- Dong label tuning ---
+LOCAL_NAMING_RANGE_M = 120  # 앞/뒤로 이 거리만큼 따라가 이름 산출 (경계 흔들림 완화)
+
+DONG_OVERRIDE_FILE = "/data/openpilot/selfdrive/webui/dong_overrides.json"
+_DONG_OVERRIDES = None
+
+def _load_dong_overrides():
+    global _DONG_OVERRIDES
+    if _DONG_OVERRIDES is not None:
+        return _DONG_OVERRIDES
+    try:
+        with open(DONG_OVERRIDE_FILE, "r") as f:
+            _DONG_OVERRIDES = json.load(f) or []
+    except Exception:
+        _DONG_OVERRIDES = []
+    return _DONG_OVERRIDES
+
+def _override_name(lon, lat):
+    """bbox 매칭시 name 강제 반환. 없으면 None"""
+    try:
+        for o in _load_dong_overrides():
+            bbox = o.get("bbox")
+            if not bbox or len(bbox) != 4:
+                continue
+            minlon, minlat, maxlon, maxlat = map(float, bbox)
+            if minlon <= lon <= maxlon and minlat <= lat <= maxlat:
+                nm = (o.get("name") or "").strip()
+                if nm:
+                    return nm
+    except Exception:
+        pass
+    return None
 
 # ★ 추가: 폴리라인을 따라 앞/뒤로 limit_m까지 "걷기"
 def _walk_along_polyline(seg, start_idx, step, limit_m=250):
@@ -629,18 +659,67 @@ def _reverse_geocode_info_cached(lon_r, lat_r):
     except Exception:
         return {}
 
-def reverse_geocode_info(lon, lat, round_digits=6):
+def reverse_geocode_info(lon, lat, round_digits=5):
     if lon is None or lat is None:
         return {}
     return _reverse_geocode_info_cached(round(float(lon), round_digits),
                                         round(float(lat), round_digits))
 
 def _pick_best_dong(info_dict):
-    for k in ("legalDong", "adminDong"):
-        v = (info_dict or {}).get(k)
+    # ★ 행정동 우선(그다음 법정동)
+    a = (info_dict or {}).get("adminDong")
+    l = (info_dict or {}).get("legalDong")
+    for v in (a, l):
         if v and isinstance(v, str) and v.strip():
             return v.strip()
     return None
+
+def _dong_at(lon, lat):
+    """오버라이드 우선 적용 뒤 역지오코딩."""
+    if lon is None or lat is None:
+        return None
+    ov = _override_name(float(lon), float(lat))
+    if ov:
+        return ov
+    info = reverse_geocode_info(lon, lat)
+    return _pick_best_dong(info)
+
+def _dong_majority_along(seg, base_idx, forward_step, base_lon, base_lat):
+    """
+    폴리라인을 따라 -120, -60, 0, +60, +120 m 지점의 '동'을 수집해 다수결.
+    """
+    # 0m는 현위치
+    coords = [(base_lon, base_lat)]
+
+    # ±60m, ±120m
+    for d in (60, 120):
+        # 앞쪽
+        _, f = _walk_along_polyline(seg, base_idx, forward_step, d)
+        # 뒤쪽
+        _, b = _walk_along_polyline(seg, base_idx, -forward_step, d)
+        if b: coords.append((b[0], b[1]))
+        if f: coords.append((f[0], f[1]))
+
+    votes = []
+    for lo, la in coords:
+        nm = _dong_at(lo, la)
+        if nm: votes.append(nm)
+
+    if not votes:
+        return None
+
+    # 다수결
+    best, cnt = None, 0
+    for v in set(votes):
+        c = votes.count(v)
+        if c > cnt:
+            best, cnt = v, c
+
+    # 동률이면 현위치 동 우선
+    here = _dong_at(base_lon, base_lat)
+    if here and votes.count(here) == cnt:
+        return here
+    return best
 
 def _dominant_dong(*dongs):
     cand = [d for d in dongs if d]
@@ -732,13 +811,10 @@ def traffic_updater():
                 # === 이름/방향 결정 ===
                 start_name = None
                 end_name = None
-                b_dong = None   # ★ 통합: 스코프 밖에서 선언
-                f_dong = None
                 local_dong = None
 
-                # ★ 통합: 현위치 동 최우선 확보
-                here_info = reverse_geocode_info(lon, lat)
-                local_dong = _pick_best_dong(here_info)
+                # 현위치 동(오버라이드 포함) 최우선 확보
+                local_dong = _dong_at(lon, lat)
 
                 if best_seg is not None and best_idx is not None:
                     gps_heading = last_gps_status.get("heading")
@@ -763,27 +839,20 @@ def traffic_updater():
                     if best_props:
                         prop_s, prop_e = _pick_node_names_from_props(best_props)
 
-                    # 앞/뒤 지점 동 추출
-                    if b_coord:
-                        b_info = reverse_geocode_info(b_coord[0], b_coord[1])
-                        b_dong = _pick_best_dong(b_info)
-                    if f_coord:
-                        f_info = reverse_geocode_info(f_coord[0], f_coord[1])
-                        f_dong = _pick_best_dong(f_info)
+                    # 다수결로 대표 동 산출
+                    dominant = _dong_majority_along(best_seg, best_idx, forward_step, lon, lat)
 
-                    dominant = _dominant_dong(local_dong, b_dong, f_dong)
+                    # 출발 이름: 현위치 동 > prop_s > 다수결
+                    start_name = (local_dong or prop_s or dominant)
 
-                    # 출발 이름: 현위치 동(있으면 무조건 우선). 없으면 props→뒤 동→다수결
-                    start_name = (local_dong or prop_s or b_dong or dominant)
+                    # 방면 이름: prop_e > 다수결 > 현위치 동
+                    end_name = (prop_e or dominant or local_dong)
 
-                    # 방면 이름: props→앞 동→다수결→(없으면 현위치 동)
-                    end_name = (prop_e or f_dong or dominant or local_dong)
-
-                # 마지막 안전망
+                # 최종 안전망
                 if not start_name:
-                    start_name = local_dong or (reverse_geocode_name(lon, lat)) or "-"
+                    start_name = local_dong or reverse_geocode_name(lon, lat) or "-"
                 if not end_name:
-                    end_name = f_dong or b_dong or local_dong or "-"
+                    end_name = local_dong or "-"
 
                 latest_traffic = {
                     "features": [{
@@ -794,7 +863,7 @@ def traffic_updater():
                         "distance": None if global_min_dist == float('inf') else round(global_min_dist),
                         "startNodeName": start_name,
                         "endNodeName": end_name,
-                        "localDong": local_dong,  # ★ 통합: 현위치 동 포함
+                        "localDong": local_dong,  # ★ 현위치 동 포함
                     }]
                 }
                 print("latest_traffic ========== : ", latest_traffic)
@@ -1130,7 +1199,7 @@ def current_road_status():
             "updateTime": f.get("updateTime"),
             "startNodeName": f.get("startNodeName"),
             "endNodeName": f.get("endNodeName"),
-            "localDong": f.get("localDong"),  # ★ 통합: 응답에 현위치 동 포함
+            "localDong": f.get("localDong"),  # ★ 응답에 현위치 동 포함
         })
     return jsonify({"features": transformed})
 
