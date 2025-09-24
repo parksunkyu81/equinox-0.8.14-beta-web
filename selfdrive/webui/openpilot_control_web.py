@@ -833,320 +833,147 @@ def _dominant_dong(*dongs):
     return best or cand[0]
 
 def traffic_updater():
-    """
-    정확도 우선 + 저부하:
-      1) Coarse: 평면근사 거리 + stride 샘플로 feature별 최근접 점 계산
-      2) Refine: 후보 TOP_K만 점→선분 직교거리로 재정렬(정밀)
-      3) Heading 일치도/도로유형 보정 가중치
-      4) 후보/가중치 0이면 props 기반 안전 Fallback
-    주기: 모노토닉 기반으로 정확히 TRAFFIC_UPDATE_INTERVAL 간격 유지
-    """
-    import math, time, heapq
-    from datetime import datetime
-
     global latest_traffic
-
-    # ---- 튜닝 파라미터 -------------------------------------------------
-    FEATURE_MAX   = 300     # TMAP features 상한
-    TOP_K         = 16      # 정밀 단계에 올릴 후보 수
-    TARGET_SAMPLES_PER_SEG = 40  # 세그먼트당 coarse 샘플 목표
-    NEAR_EARLY_HIT_M = 60.0      # 이하면 샘플링 조기 종료
-    CAND_CUT_DIST_M  = 5000.0    # 후보 최대 거리 컷(5km)
-    REFINE_WINDOW    = 24        # 정밀 단계에서 ±N 포인트만 탐색
-    ALIGN_MIN_WEIGHT = 0.50      # heading 불일치 페널티 하한
-    HW_BONUS         = 1.10      # 고속도로로 판단될 때 roadType(001/002) 가중치 보너스
-
-    next_at = time.monotonic()
-
-    # ---- 빠른 평면근사 거리 (삼각함수 1회만) ---------------------------
-    def _mk_fastdist(lat_ref):
-        m_per_deg_lat = 111_320.0
-        m_per_deg_lon = 111_320.0 * math.cos(math.radians(lat_ref if lat_ref is not None else 0.0))
-        def dist(lat1, lon1, lat2, lon2):
-            dx = (lon2 - lon1) * m_per_deg_lon
-            dy = (lat2 - lat1) * m_per_deg_lat
-            return math.hypot(dx, dy)
-        return dist
-
-    # 좌표가 [lon,lat]/[lat,lon] 섞여도 안전하게 거리 계산
-    def _dist_point_auto(lat, lon, p, fastdist):
-        try:
-            a = float(p[0]); b = float(p[1])
-        except Exception:
-            return float('inf'), (None, None)
-        # 두 가정 중 가까운 쪽 사용
-        d1 = fastdist(lat, lon, b, a)  # [lon,lat] 가정
-        d2 = fastdist(lat, lon, a, b)  # [lat,lon] 가정
-        if d1 <= d2:
-            return d1, (b, a)  # (lat,lon)
-        else:
-            return d2, (a, b)
-
-    def _valid_seg(seg):
-        return bool(seg) and isinstance(seg[0], (list, tuple)) and len(seg[0]) >= 2
-
-    # 점→선분 직교거리 (국소 평면 투영)
-    def _point_to_segment_dist(lat, lon, a_lat, a_lon, b_lat, b_lon, fastdist):
-        # 로컬 XY로 투영
-        def xy(lat_, lon_):
-            # fastdist의 스케일과 동일한 근사 좌표계
-            # (lon2-lon1)*m_per_deg_lon, (lat2-lat1)*m_per_deg_lat와 동치가 되도록 구성
-            return (
-                (lon_ - lon) * 111_320.0 * math.cos(math.radians(lat)),
-                (lat_ - lat) * 111_320.0
-            )
-        ax, ay = xy(a_lat, a_lon)
-        bx, by = xy(b_lat, b_lon)
-        px, py = 0.0, 0.0  # 기준점(lat,lon)은 (0,0)
-
-        vx, vy = (bx - ax), (by - ay)
-        wx, wy = (px - ax), (py - ay)
-        vv = vx*vx + vy*vy
-        if vv <= 1e-9:
-            # 퇴화: a==b
-            return math.hypot(wx, wy), 0.0
-        t = max(0.0, min(1.0, (wx*vx + wy*vy) / vv))
-        projx, projy = (ax + t*vx), (ay + t*vy)
-        return math.hypot(px - projx, py - projy), t
-
-    # 세그 인덱스 주변에서 가장 가까운 선분 재탐색(정밀)
-    def _refine_on_segment(seg, idx_hint, lat, lon, fastdist):
-        if not _valid_seg(seg):
-            return float('inf'), idx_hint
-        L = len(seg)
-        if L == 1:
-            d, _ = _dist_point_auto(lat, lon, seg[0], fastdist)
-            return d, 0
-
-        i0 = max(0, min(L - 1, int(idx_hint if idx_hint is not None else 0)))
-        lo = max(0, i0 - REFINE_WINDOW)
-        hi = min(L - 1, i0 + REFINE_WINDOW)
-
-        best_d = float('inf'); best_i = i0
-        for i in range(lo, hi):
-            try:
-                # 각 점을 (lat,lon)로 정규화
-                _, (a_lat, a_lon) = _dist_point_auto(lat, lon, seg[i], fastdist)
-                _, (b_lat, b_lon) = _dist_point_auto(lat, lon, seg[min(i+1, L-1)], fastdist)
-                d, _ = _point_to_segment_dist(lat, lon, a_lat, a_lon, b_lat, b_lon, fastdist)
-                if d < best_d:
-                    best_d = d; best_i = i
-            except Exception:
-                continue
-            if best_d <= NEAR_EARLY_HIT_M:
-                break
-        return best_d, best_i
-
-    # 두 방위(0~360) 차이(도) → 0~1 가중치
-    def _heading_weight(seg_bearing, gps_heading):
-        if seg_bearing is None or gps_heading is None:
-            return 1.0
-        diff = abs((seg_bearing - gps_heading) % 360.0)
-        if diff > 180.0: diff = 360.0 - diff
-        # 0도=1.0, 90도=약 0.5, 180도=ALIGN_MIN_WEIGHT
-        c = math.cos(math.radians(diff))
-        w = max(ALIGN_MIN_WEIGHT, (c + 1.0) / 2.0)  # 0~1을 0.5~1.0로 압축
-        return w
-
-    # 세그 국소 방위(베어링)
-    def _seg_bearing(seg, idx, fastdist):
-        try:
-            _, (a_lat, a_lon) = _dist_point_auto(None, None, seg[idx], fastdist)
-            _, (b_lat, b_lon) = _dist_point_auto(None, None, seg[min(idx+1, len(seg)-1)], fastdist)
-        except Exception:
-            return None
-        φ1, φ2 = math.radians(a_lat), math.radians(b_lat)
-        λ1, λ2 = math.radians(a_lon), math.radians(b_lon)
-        y = math.sin(λ2-λ1) * math.cos(φ2)
-        x = math.cos(φ1)*math.sin(φ2) - math.sin(φ1)*math.cos(φ2)*math.cos(λ2-λ1)
-        θ = math.degrees(math.atan2(y, x))
-        return (θ + 360.0) % 360.0
-
     while True:
-        now = time.monotonic()
-        if now < next_at:
-            time.sleep(min(1.0, next_at - now))
-            continue
 
         lat, lon = get_current_gps()
-        if lat is None or lon is None:
-            latest_traffic = {"features": []}
-            next_at += TRAFFIC_UPDATE_INTERVAL
-            continue
 
-        fastdist = _mk_fastdist(lat)
-        gps_heading = None
-        try:
-            gps_heading = float(get_last_gps_copy().get("heading") or 0.0)
-        except Exception:
-            gps_heading = None
+        if lat is None or lon is None:
+            time.sleep(TRAFFIC_UPDATE_INTERVAL)
+            continue
 
         try:
             data = fetch_traffic(lat, lon)
-            feats = (data.get("features") or [])[:FEATURE_MAX]
-            if not feats:
+            features = data.get("features", [])
+            if not features:
                 latest_traffic = {"features": []}
-                next_at += TRAFFIC_UPDATE_INTERVAL
+                time.sleep(TRAFFIC_UPDATE_INTERVAL)
                 continue
 
-            # -------- 1) COARSE 후보 수집 --------------------------------
-            candidates = []  # (coarse_min_dist, props, seg, idx)
-            global_min = float('inf'); best_props = None; best_seg = None; best_idx = None
+            weighted_speed_sum = 0.0
+            congestion_counts = {0:0,1:0,2:0,3:0,4:0}
+            road_type_counts = {}
+            total_weight = 0.0
 
-            for f in feats:
-                props = f.get("properties") or {}
-                geom  = f.get("geometry") or {}
+            # [추가] 전체 중 최단거리 및 세그/인덱스/props 추적
+            global_min_dist = float('inf')
+            best_props = None
+            best_seg = None
+            best_idx = None
+
+            for f in features:
+                props = f.get("properties", {})
+                geom = f.get("geometry", {})
                 coords_list = segments_from_coords(geom.get("coordinates", []))
-                if not coords_list:
-                    continue
 
-                feat_min = float('inf'); feat_seg = None; feat_idx = None
+                min_dist = float('inf')
+                nearest_seg = None
+                nearest_idx = None
 
                 for seg in coords_list:
-                    if not _valid_seg(seg):
-                        continue
-                    L = len(seg)
-                    stride = max(1, L // TARGET_SAMPLES_PER_SEG)
-                    local_min = float('inf'); local_idx = 0
+                    for i, point in enumerate(seg):
+                        # point = [lon, lat]
+                        plat, plon = point[1], point[0]
+                        dist = haversine(lat, lon, plat, plon)
+                        if dist < min_dist:
+                            min_dist = dist
+                            nearest_seg = seg
+                            nearest_idx = i
 
-                    for i in range(0, L, stride):
-                        d, _ = _dist_point_auto(lat, lon, seg[i], fastdist)
-                        if d < local_min:
-                            local_min = d; local_idx = i
-                            if d <= NEAR_EARLY_HIT_M:
-                                break
-                    if local_min < feat_min:
-                        feat_min = local_min; feat_seg = seg; feat_idx = local_idx
-                    if feat_min <= NEAR_EARLY_HIT_M:
-                        break
+                if min_dist <= 1000:
+                    # [추가] 전체 최소거리 갱신 및 세그/인덱스 기억
+                    if min_dist < global_min_dist:
+                        global_min_dist = min_dist
+                        best_props = props
+                        best_seg   = nearest_seg
+                        best_idx   = nearest_idx
 
-                if not math.isfinite(feat_min):
-                    continue
+                    weight = 1/(min_dist+1)
+                    total_weight += weight
+                    speed = props.get("speed")
+                    if speed is not None:
+                        try:
+                            weighted_speed_sum += float(speed) * weight
+                        except Exception:
+                            pass
+                    congestion = props.get("congestion")
+                    if congestion in congestion_counts:
+                        congestion_counts[congestion] += weight
+                    road_type = props.get("roadType")
+                    if road_type:
+                        road_type_counts[road_type] = road_type_counts.get(road_type, 0) + weight
 
-                if feat_min < global_min:
-                    global_min = feat_min; best_props = props; best_seg = feat_seg; best_idx = feat_idx
+            if total_weight > 0:
+                avg_speed = round(weighted_speed_sum / total_weight, 2)
+                max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
+                most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
 
-                if feat_min <= CAND_CUT_DIST_M:
-                    candidates.append((feat_min, props, feat_seg, feat_idx))
+                # === 이름/방향 결정 ===
+                start_name = None
+                end_name = None
+                local_dong = None
 
-            # 후보가 없으면 props 기반 안전 Fallback
-            if not candidates:
-                p0 = (feats[0].get("properties") or {})
+                # 현위치 동(오버라이드 포함) 최우선 확보
                 local_dong = _dong_at(lon, lat)
+
+                if best_seg is not None and best_idx is not None:
+                    gps_heading = last_gps_status.get("heading")
+                    seg_brg = _seg_bearing_for_idx(best_seg, best_idx)
+
+                    # '앞' 방향 판정: GPS heading 우선, 없으면 세그 방향
+                    forward_step = +1
+                    if gps_heading is not None and seg_brg is not None:
+                        diff = abs(seg_brg - float(gps_heading)) % 360.0
+                        diff = diff if diff <= 180.0 else 360.0 - diff
+                        forward_step = +1 if diff <= 90.0 else -1
+                    elif seg_brg is not None:
+                        forward_step = +1  # heading 없으면 세그 진행을 정방향으로
+
+                    # 폴리라인을 따라 앞/뒤로 LOCAL_NAMING_RANGE_M 만큼 이동해 좌표 추출
+                    step_m = globals().get("LOCAL_NAMING_RANGE_M", 120)
+                    f_idx, f_coord = _walk_along_polyline(best_seg, best_idx, forward_step, step_m)
+                    b_idx, b_coord = _walk_along_polyline(best_seg, best_idx, -forward_step, step_m)
+
+                    # props의 노드명 먼저 시도
+                    prop_s, prop_e = (None, None)
+                    if best_props:
+                        prop_s, prop_e = _pick_node_names_from_props(best_props)
+
+                    # 다수결로 대표 동 산출
+                    dominant = _dong_majority_along(best_seg, best_idx, forward_step, lon, lat)
+
+                    # 출발 이름: 현위치 동 > prop_s > 다수결
+                    start_name = (local_dong or prop_s or dominant)
+
+                    # 방면 이름: prop_e > 다수결 > 현위치 동
+                    end_name = (prop_e or dominant or local_dong)
+
+                # 최종 안전망
+                if not start_name:
+                    start_name = local_dong or reverse_geocode_name(lon, lat) or "-"
+                if not end_name:
+                    end_name = local_dong or "-"
+
                 latest_traffic = {
                     "features": [{
-                        "speed": None,
-                        "nearestSpeed": p0.get("speed"),
-                        "congestion": _coerce_congestion(p0.get("congestion"), 0),
-                        "roadType": p0.get("roadType"),
+                        "speed": avg_speed,
+                        "nearestSpeed": best_props.get("speed") if best_props else None,  # 가장 가까운 세그먼트의 원시 속도
+                        "congestion": max_congestion,
+                        "roadType": most_common_road_type,
                         "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                        "distance": None,
-                        "startNodeName": local_dong or reverse_geocode_name(lon, lat) or "-",
-                        "endNodeName": local_dong or "-",
-                        "localDong": local_dong,
+                        "distance": None if global_min_dist == float('inf') else round(global_min_dist),
+                        "startNodeName": start_name,
+                        "endNodeName": end_name,
+                        "localDong": local_dong,  # ★ 현위치 동 포함
                     }]
                 }
-                next_at += TRAFFIC_UPDATE_INTERVAL
-                continue
-
-            # -------- 2) REFINE 상위 TOP_K만 정밀 거리 --------------------
-            top = heapq.nsmallest(min(TOP_K, len(candidates)), candidates, key=lambda x: x[0])
-
-            refined = []  # (refined_dist, props, seg, idx)
-            for d0, props, seg, i0 in top:
-                d1, j = _refine_on_segment(seg, i0, lat, lon, fastdist)
-                refined.append((d1, props, seg, j))
-                if d1 < global_min:
-                    global_min = d1; best_props = props; best_seg = seg; best_idx = j
-
-            # -------- 3) 가중치 집계(거리+방위+도로급 보정) ---------------
-            total_w = 0.0
-            wspeed  = 0.0
-            cong_counts = {0:0,1:0,2:0,3:0,4:0}
-            road_counts = {}
-
-            is_hw = bool(get_is_highway())
-            for dist_m, props, seg, j in refined:
-                # 거리 가중치
-                w = 1.0 / (dist_m + 1.0)
-
-                # 방위 가중치
-                brg = _seg_bearing(seg, j, fastdist)
-                w *= _heading_weight(brg, gps_heading)
-
-                # 도로급 보정(고속도로 상황에서 001/002면 보너스)
-                rt = props.get("roadType")
-                if is_hw and rt in ("001", "002"):
-                    w *= HW_BONUS
-
-                total_w += w
-
-                sp = props.get("speed")
-                if sp is not None:
-                    try:
-                        wspeed += float(sp) * w
-                    except Exception:
-                        pass
-
-                cg = _coerce_congestion(props.get("congestion"), 0)
-                cong_counts[cg] += w
-
-                if rt:
-                    road_counts[rt] = road_counts.get(rt, 0.0) + w
-
-            # 가중합이 0이면 안전 Fallback
-            if total_w <= 0.0:
-                p0 = (feats[0].get("properties") or {})
-                local_dong = _dong_at(lon, lat)
-                latest_traffic = {
-                    "features": [{
-                        "speed": None,
-                        "nearestSpeed": p0.get("speed"),
-                        "congestion": _coerce_congestion(p0.get("congestion"), 0),
-                        "roadType": p0.get("roadType"),
-                        "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                        "distance": None,
-                        "startNodeName": local_dong or reverse_geocode_name(lon, lat) or "-",
-                        "endNodeName": local_dong or "-",
-                        "localDong": local_dong,
-                    }]
-                }
-                next_at += TRAFFIC_UPDATE_INTERVAL
-                continue
-
-            avg_speed = round(wspeed / total_w, 2)
-            max_cong = max(cong_counts.items(), key=lambda x: x[1])[0] if any(cong_counts.values()) else 0
-            top_rt   = max(road_counts.items(), key=lambda x: x[1])[0] if road_counts else (best_props.get("roadType") if best_props else None)
-
-            # 노드명/라벨(비용 낮게)
-            local_dong = _dong_at(lon, lat)
-            sname, ename = (None, None)
-            if best_props:
-                sname, ename = _pick_node_names_from_props(best_props)
-            start_name = local_dong or sname or reverse_geocode_name(lon, lat) or "-"
-            end_name   = ename or local_dong or "-"
-
-            latest_traffic = {
-                "features": [{
-                    "speed": avg_speed,                                        # 가중 평균(정밀)
-                    "nearestSpeed": (best_props.get("speed") if best_props else None),
-                    "congestion": max_cong,
-                    "roadType": top_rt,
-                    "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                    "distance": int(round(global_min)) if math.isfinite(global_min) else None,
-                    "startNodeName": start_name,
-                    "endNodeName": end_name,
-                    "localDong": local_dong,
-                }]
-            }
-
+                print("latest_traffic ========== : ", latest_traffic)
+            else:
+                latest_traffic = {"features": []}
         except Exception as e:
             print("[Traffic update error]", e)
-            latest_traffic = {"features": []}
 
-        next_at += TRAFFIC_UPDATE_INTERVAL
-
-
+        time.sleep(TRAFFIC_UPDATE_INTERVAL)
 
 # ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
 # === TMAP 표/규칙 적용용 하드 캡(절대상한) ===
