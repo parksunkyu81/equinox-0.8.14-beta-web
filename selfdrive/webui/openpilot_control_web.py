@@ -1026,11 +1026,14 @@ def traffic_updater():
 
         # 여기서부터가 "한 틱"
         lat, lon = get_current_gps()
+
+        print("lat1 : ", lat)
+        print("lon1 : ", lon)
         if lat is None or lon is None:
             # GPS 없으면 데이터만 비우고, 틱은 그대로 유지(= 정확히 2분 간격)
             latest_traffic = {"features": []}
-            print("lat : ", lat)
-            print("lon : ", lon)
+            print("lat2 : ", lat)
+            print("lon2 : ", lon)
         else:
             try:
                 data = fetch_traffic(lat, lon)
