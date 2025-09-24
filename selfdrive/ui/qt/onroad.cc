@@ -832,44 +832,37 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     // 2. Engine brake
     x = radius / 2 + (bdr_s * 2) + ((radius + 50) * 1);
 
+    // EB 상태
     bool forceAccelZero = controls_state.getForceAccelZero();
     int commaPedalPercent = (int)controls_state.getCommaPedalPercent();
     float accel = car_control.getActuators().getAccel();
 
-    QString str3;
-    QColor engineBrakeColor;
-    float textSize1 = 40.f;
-
-    str3 = QString("EB:ON");
-    engineBrakeColor = QColor(120, 255, 120, 200); // 녹색
-
-    // 원 색상도 EB 상태에 따라 변경
+    // ===== EB 아이콘(원) 색상 =====
+    // ON: 강한 초록(#00C853), OFF: 검정(#000000)
     p.setPen(Qt::NoPen);
     if (forceAccelZero) {
-      p.setBrush(QColor(254, 32, 32, 180));      // 빨강
+      p.setBrush(QColor(0, 200, 83, 235));      // EB ON - green
     } else {
-      p.setBrush(blackColor(200));              // 기본 검정 투명
+      p.setBrush(QColor(0, 0, 0, 235));         // EB OFF - black
     }
     p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
 
-    // EB 텍스트 표시
-    configFont(p, "Open Sans", textSize1, "Bold");
-    drawTextWithColor(p, x, y2 - 20, str3, engineBrakeColor);
+    // ===== EB 텍스트 =====
+    // ON/OFF 모두 흰색
+    QString ebText = forceAccelZero ? "EB: ON" : "EB: OFF";
+    QColor ebColor = QColor(255, 255, 255, 255);   // White
+    configFont(p, "Open Sans", 40.f, "Bold");
+    drawTextWithColor(p, x, y2 - 20, ebText, ebColor);
 
-    // === 콤마 페달 퍼센트 표시 ===
+    // ===== 콤마 페달 퍼센트 =====
     QString str4;
+    if (accel > 0.0f)      str4 = QString("%1%").arg(commaPedalPercent);
+    else if (accel == 0.0f) str4 = "0%";
 
-    if(accel > 0) {
-        str4 = QString("%1%").arg(commaPedalPercent);
-    } else if(accel == 0.0) {
-        str4 = "-";
-    }
     configFont(p, "Open Sans", textSize, "Bold");
 
-    QColor pedalColor = QColor(155, 255, 155, 200);   // 연두
-    //if (commaPedalPercent == 0) {
-    //  pedalColor = QColor(0, 0, 0, 150);             // 페달 0일 때도 검정 투명
-    //}
+    // ★ 항상 녹색으로 표시 (가독성 높은 연두톤)
+    QColor pedalColor = QColor(155, 255, 155, 230);   // light green
     drawTextWithColor(p, x, y2 + 50, str4, pedalColor);
 
     p.setOpacity(1.0);

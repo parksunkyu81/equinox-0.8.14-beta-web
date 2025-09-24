@@ -518,10 +518,9 @@ class Controls:
             self.events.add(EventName.highCpuUsage)
 
         # EB 장치 활성화, Accel 신호값 = 0, 또는 EB 장치 활성화한 경우
-
-        if CS.vEgo > 0.0 and (bool(self.sm['dynamicFollowData'].forceAccelZero) or
-                            bool(self.sm['dynamicFollowData'].engineBrake)):
-            self.events.add(EventName.slowingDownSpeed)
+        #if CS.vEgo > 0.0 and (bool(self.sm['dynamicFollowData'].forceAccelZero) or
+        #                    bool(self.sm['dynamicFollowData'].engineBrake)):
+        #    self.events.add(EventName.slowingDownSpeed)
 
         # Alert if fan isn't spinning for 5 seconds
         if self.sm['peripheralState'].pandaType in (PandaType.uno, PandaType.dos):
@@ -883,9 +882,11 @@ class Controls:
             actuators.accel = clip(actuators.accel, -3.0, 2.0)"""
 
             # 엔진브레이크 적용 accel = 0.0 (20250908)
-            if bool(self.sm['dynamicFollowData'].forceAccelZero):
+            if CS.vEgo > 0.0 and (bool(self.sm['dynamicFollowData'].forceAccelZero) or
+                                  bool(self.sm['dynamicFollowData'].engineBrake)):
                 actuators.accel = 0.0  # 차량 제어 명령 차단
                 self.comma_pedal = 0.0  # 표시도 0으로 맞춤
+                self.events.add(EventName.engineBrake)
 
             # ======================================================================================= #
 
