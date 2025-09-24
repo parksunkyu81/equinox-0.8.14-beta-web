@@ -36,6 +36,11 @@ HEALTH_MARKER    = "/data/openpilot/selfdrive/webui/.healthcheck.boot"
 SHELL_BIN        = "/system/bin/sh" if os.path.exists("/system/bin/sh") else "/bin/sh"
 
 # === Safety guardrails ===
+
+# GPS 수신 가용성 판정용
+GPS_STALE_S = 8      # 이 시간 이상 RMC 미수신 => 구데이터(stale)로 간주 (하지만 503은 아님)
+GPS_DEAD_S  = 30     # 이 시간 이상 UDP 바이트 자체가 없으면 정말 끊긴 것으로 보고 clear(None)
+
 APPLY_RATE_LIMIT_S = 45         # 연속 적용 차단(과적용 방지)
 STALL_GUARD_WINDOW_S = 12       # 적용 후 n초 안에 차가 못 나가면 롤백
 STALL_GUARD_SPEED_KMH = 3.0     # "나가기"로 인정하는 속도
@@ -666,67 +671,63 @@ def _should_update(prev, lat, lon, spd):
 # ---- 고성능 GPS 리스너 ---------------------------------------------------
 def gps_listener():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    # 큰 버퍼로 커널 복사/깨어남 횟수 감소
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 256 * 1024)
     except Exception:
         pass
     sock.bind(("", GPS_PORT))
-    sock.settimeout(1.2)           # 블로킹 recv + 타임아웃
+    sock.settimeout(1.2)
     print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
     buf = bytearray()
-    last_received_time = 0.0
 
-    # heading 추정용 마지막 점(필요할 때만 사용)
-    prev_fix = None   # dict(lat, lon, speed, ts)
+    # ★ 추가: 두 가지 타임스탬프
+    last_bytes_time = time.time()     # 최근 '아무 바이트'라도 받은 시각
+    last_valid_rmc_time = 0.0         # 최근 '유효 RMC' 본 시각
+    last_received_time = 0.0          # 기존 변수(상태 실제 갱신 시각)도 그대로 유지
 
+    prev_fix = None
     TALKERS = (b"$GPRMC", b"$GNRMC", b"$GARMC", b"$GLRMC")
 
     while True:
         try:
             try:
-                data, _ = sock.recvfrom(4096)  # 블로킹, 타임아웃 있음
+                data, _ = sock.recvfrom(4096)
                 if not data:
                     continue
                 buf.extend(data)
+                last_bytes_time = time.time()   # ★ 어떤 바이트든 받았으면 갱신
             except socket.timeout:
-                # 일정 시간 미수신 시 상태 클리어
-                if time.time() - last_received_time > 3.0:
+                now = time.time()
+                # ★ DEAD: 바이트 자체가 오래 안 오면 정말 끊긴 것
+                if (now - last_bytes_time) > GPS_DEAD_S:
                     set_last_gps(None, None, 0.0, None)
+                # ★ STALE: 유효 RMC가 오래 안 와도 여기서 clear 하지 않음(503 방지)
+                #   - stale 여부는 엔드포인트에서 판단하도록 둠
                 continue
 
-            # 줄 단위로 처리하되, 첫 유효 RMC만 소비
-            processed_one = False
             while True:
                 nl = buf.find(b"\n")
                 if nl < 0:
-                    # 줄이 아직 완결되지 않음
+                    # 줄이 아직 완결되지 않음: 길이 비정상만 방어
                     if len(buf) > 8192:
-                        # 비정상 장비 대비: 오래 못 자르는 경우 버림
                         buf.clear()
                     break
 
                 line = bytes(memoryview(buf)[:nl]).strip(b"\r\n")
                 del buf[:nl+1]
 
-                # 빈 줄/비NMEA 건너뜀
                 if not line or line[0] != 36:  # '$'
                     continue
-
-                # 필요한 talker만 검사
                 if not line.startswith(TALKERS):
                     continue
-
                 if not _nmea_cksum_ok_b(line):
                     continue
 
-                # 빠른 CSV split (bytes)
-                # $GxRMC,UTC,status,lat,NS,lon,EW,speed(knots),course,...
                 parts = line.split(b",")
                 if len(parts) < 12:
                     continue
-                if parts[2] != b"A":     # 유효하지 않음
+                if parts[2] != b"A":
                     continue
 
                 lat = _nmea_ddmm_to_decimal_bytes(parts[3], parts[4])
@@ -740,7 +741,6 @@ def gps_listener():
                     spd_knots = 0.0
                 spd_kmh = spd_knots * 1.852
 
-                # course(heading)
                 heading = None
                 if parts[8]:
                     try:
@@ -748,40 +748,41 @@ def gps_listener():
                     except Exception:
                         heading = None
 
-                # 소수점 과도 연산 줄이기(양자화)
                 lat_q = float(f"{lat:.6f}")
                 lon_q = float(f"{lon:.6f}")
                 spd_q = float(f"{spd_kmh:.2f}")
 
-                # 자잘한 변화/과도 빈도 제한
+                # ★ 유효 RMC는 '봤다' 시간 무조건 갱신 (상태 갱신 여부와 무관)
+                last_valid_rmc_time = time.time()
+
                 if _token_bucket_ok() and _should_update(prev_fix, lat_q, lon_q, spd_q):
-                    # heading 비어있으면 이동벡터로 추정(2m 이상 이동시에만)
                     if heading is None and prev_fix and meters_between(prev_fix["lat"], prev_fix["lon"], lat_q, lon_q) >= 2.0:
                         heading = bearing_between(prev_fix["lat"], prev_fix["lon"], lat_q, lon_q)
 
                     set_last_gps(lat_q, lon_q, spd_q, heading)
-                    # --- backlog flush: 유효 RMC 하나 처리했으면 버퍼 비워 과적체 방지
-                    tail_nl = buf.rfind(b"\n")
-                    if tail_nl != -1 and tail_nl + 1 < len(buf):
-                        buf[:] = buf[tail_nl + 1:]  # 마지막 개행 뒤의 미완성 꼬리만 보존
-                    else:
-                        buf.clear()
-                    prev_fix = {"lat": lat_q, "lon": lon_q, "speed": spd_q, "ts": time.time()}
-                    last_received_time = prev_fix["ts"]
 
-                processed_one = True
-                # 한 패킷에서 첫 유효 RMC만 처리하고 종료(잔여 라인은 다음 루프로)
+                    # ★ backlog flush(수정): 마지막 개행 이후 꼬리만 보존.
+                    #    개행이 없다면 '미완성 꼬리'이므로 절대 지우지 말 것!
+                    tail_nl = buf.rfind(b"\n")
+                    if tail_nl >= 0:
+                        # 마지막 개행까지는 버리고 그 뒤 꼬리만 남김
+                        del buf[:tail_nl+1]
+                    # else: 개행이 없는 상태면 그대로 둔다(미완성 꼬리).
+
+                    prev_fix = {"lat": lat_q, "lon": lon_q, "speed": spd_q, "ts": last_valid_rmc_time}
+                    last_received_time = last_valid_rmc_time
+
+                # 한 패킷에서 첫 유효 RMC만 처리
                 break
 
-            # 다음 패킷으로
             continue
 
         except Exception as e:
-            # 드문 에러만 로그, 상태는 안전 초기화
-            set_last_gps(None, None, 0.0, None)
-            # 지나친 로그도 CPU 먹으니 rate-limit 필요하다면 여기 카운터 붙이세요.
+            # 예외 시에도 '바이트가 계속 들어오면' DEAD 판정은 나지 않도록 함
             print(f"[GPS] Error: {e}")
-
+            # 완전 끊김일 때만 None으로 리셋(위 timeout 분기에서 처리)
+            # 여기서는 굳이 set_last_gps(None,...) 하지 않음
+            time.sleep(0.05)
 
 
 # ------------------ TMap Traffic ------------------
@@ -1788,16 +1789,77 @@ def gps_stream():
             time.sleep(LOOP_SLEEP_S)
 
     headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    return Response(stream_with_context(event_stream()), mimetype="text/event-stream", headers=headers)@app.route("/gps_stream")
+def gps_stream():
+    THRESH_SPEED_KMH = 0.5
+    THRESH_MOVE_M    = 8.0
+    FORCE_INTERVAL_S = 1.0
+    LOOP_SLEEP_S     = 0.20
+
+    def event_stream():
+        prev = None
+        last_sent_t = 0.0
+        hb_t0 = time.time()
+
+        while True:
+            cur = get_last_gps_copy()
+            stale = (time.time() - float(cur.get("ts") or 0.0)) > GPS_STALE_S
+            out = {
+                "lat": round(cur["lat"], 6) if cur["lat"] is not None else None,
+                "lon": round(cur["lon"], 6) if cur["lon"] is not None else None,
+                "speed": round(float(cur["speed"] or 0.0), 2),
+                "isHighway": bool(get_is_highway()),
+                "ts": cur.get("ts"),
+                "stale": stale,   # ★ 추가
+            }
+
+            need_send = False
+            now = time.time()
+
+            if prev is None:
+                need_send = True
+            else:
+                # ★ 신호 유실 전환 또는 복구 전환은 즉시 송신
+                if (prev["lat"] is not None) != (out["lat"] is not None):
+                    need_send = True
+                else:
+                    d_spd = abs((out["speed"] or 0.0) - (prev["speed"] or 0.0))
+                    d_m = meters_between(prev["lat"], prev["lon"], out["lat"], out["lon"])
+                    if d_spd >= THRESH_SPEED_KMH or d_m >= THRESH_MOVE_M:
+                        need_send = True
+                    elif (now - last_sent_t) >= FORCE_INTERVAL_S:
+                        need_send = True
+
+            if need_send:
+                yield f"data: {json.dumps(out, ensure_ascii=False)}\n\n"
+                prev = out
+                last_sent_t = now
+
+            if now - hb_t0 >= 20:
+                yield ": ping\n\n"
+                hb_t0 = now
+
+            time.sleep(LOOP_SLEEP_S)
+
+    headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     return Response(stream_with_context(event_stream()), mimetype="text/event-stream", headers=headers)
+
 
 
 @app.route("/gps_status")
 def gps_status():
-    if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
-        response = last_gps_status.copy()
+    # stale 판단은 마지막 상태의 ts 기준
+    cur = get_last_gps_copy()
+    ts = float(cur.get("ts") or 0.0)
+    is_stale = (time.time() - ts) > GPS_STALE_S
+
+    if cur["lat"] is not None and cur["lon"] is not None:
+        response = cur.copy()
         response["isHighway"] = get_is_highway()
+        response["stale"] = bool(is_stale)
         return jsonify(response)
-    return jsonify({"error":"No GPS data"}),503
+    # 여기까지 왔다는 건 DEAD 로직으로 clear(None)된 상태
+    return jsonify({"error":"No GPS data"}), 503
 
 @app.route("/")
 def index(): return render_template("index.html")
