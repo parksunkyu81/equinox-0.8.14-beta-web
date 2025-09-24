@@ -1037,7 +1037,7 @@ def traffic_updater():
         else:
             try:
                 data = fetch_traffic(lat, lon)
-                print("fetch_traffic : ", data)
+                #print("fetch_traffic : ", data)
                 raw_features = (data.get("features") or [])[:FEATURE_MAX]
 
                 if not raw_features:
@@ -1105,6 +1105,7 @@ def traffic_updater():
                                 "localDong": local_dong,
                             }]
                         }
+                        print("latest_traffic : ", latest_traffic)
                     else:
                         latest_traffic = {"features": []}
 
