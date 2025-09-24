@@ -760,6 +760,12 @@ def gps_listener():
                         heading = bearing_between(prev_fix["lat"], prev_fix["lon"], lat_q, lon_q)
 
                     set_last_gps(lat_q, lon_q, spd_q, heading)
+                    # --- backlog flush: 유효 RMC 하나 처리했으면 버퍼 비워 과적체 방지
+                    tail_nl = buf.rfind(b"\n")
+                    if tail_nl != -1 and tail_nl + 1 < len(buf):
+                        buf[:] = buf[tail_nl + 1:]  # 마지막 개행 뒤의 미완성 꼬리만 보존
+                    else:
+                        buf.clear()
                     prev_fix = {"lat": lat_q, "lon": lon_q, "speed": spd_q, "ts": time.time()}
                     last_received_time = prev_fix["ts"]
 
