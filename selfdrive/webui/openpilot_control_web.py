@@ -1385,7 +1385,6 @@ def traffic_decision():
     return jsonify(decide_params_from_traffic(latest_traffic))
 
 @app.route("/apply_traffic_decision", methods=["POST"])
-@app.route("/apply_traffic_decision", methods=["POST"])
 def apply_traffic_decision():
     """교통/상황 기반 파라미터를 안전하게 적용.
     - 숫자/문자 혼합을 한 번만 정규화(_f, _fmt2)
