@@ -598,107 +598,183 @@ def get_is_highway():
     return False
 
 # ------------------ GPS Listener ------------------
-# --- NMEA 유틸 보강: 체크섬(optional)
-def _nmea_checksum_ok(nmea_line: str) -> bool:
+# ---- 고성능 NMEA 보조 (bytes 기반) -------------------------------------
+def _nmea_cksum_ok_b(line_b: bytes) -> bool:
     try:
-        if "*" not in nmea_line:
-            return True  # 체크섬 없으면 통과(장비에 따라 생략)
-        body, cks = nmea_line.strip()[1:].split("*", 1)  # 앞의 '$' 제외
-        cks = cks[:2]
+        if b"*" not in line_b:
+            return True
+        # "$"~"*" 사이 XOR
         s = 0
-        for ch in body:
-            s ^= ord(ch)
-        return f"{s:02X}" == cks.upper()
+        start = 1 if line_b and line_b[0] == 36 else 0  # '$' = 36
+        star = line_b.rfind(b"*")
+        for bch in line_b[start:star]:
+            s ^= bch
+        cks = line_b[star+1:star+3]
+        # 대문자 비교
+        return f"{s:02X}".encode("ascii") == cks.upper()
     except Exception:
         return True
 
-def _parse_gprmc(line: str):
-    """
-    RMC 필드:
-    0 $GPRMC, 1 UTC, 2 Status(A/V), 3 lat,4 N/S, 5 lon,6 E/W, 7 speed(knots),
-    8 course(heading), 9 date, ...
-    return: (lat, lon, speed_kmh, heading) or None
-    """
+def _nmea_ddmm_to_decimal_bytes(val_b: bytes, hemi_b: bytes):
+    # ddmm.mmmm or dddmm.mmmm
+    if not val_b or b"." not in val_b:
+        return None
     try:
-        parts = line.split(",")
-        if len(parts) < 12:
-            return None
-        if parts[2] != "A":               # 유효하지 않으면 무시
-            return None
-        lat = nmea_to_decimal(parts[3], parts[4])
-        lon = nmea_to_decimal(parts[5], parts[6])
-        if lat is None or lon is None:
-            return None
-        speed_knots = float(parts[7]) if parts[7] else 0.0
-        speed_kmh = round(speed_knots * 1.852, 2)
-        heading = None
-        if parts[8]:
-            try:
-                heading = float(parts[8]) % 360.0
-            except Exception:
-                heading = None
-        return (round(lat, 6), round(lon, 6), speed_kmh, heading)
+        dot = val_b.find(b".")
+        deg_len = 2 if dot <= 4 else 3
+        deg = float(val_b[:deg_len].decode("ascii"))
+        minutes = float(val_b[deg_len:].decode("ascii"))
+        dec = deg + minutes / 60.0
+        if hemi_b in (b"S", b"W"):
+            dec = -dec
+        return dec
     except Exception:
         return None
 
+# ---- 저비용 변경 필터(자잘한 갱신은 버리기) -----------------------------
+_LATLON_EPS_M = 0.7          # 0.7m 미만 이동은 무시
+_SPEED_EPS_KMH = 0.2         # 0.2 km/h 미만 변화 무시
+_MAX_UPDATE_HZ = 10.0        # 위치 갱신 상한(토큰버킷)
+_token = 0.0
+_last_fill = 0.0
+
+def _token_bucket_ok():
+    # 최대 10Hz로만 set_last_gps 허용
+    global _token, _last_fill
+    now = time.time()
+    if _last_fill == 0.0:
+        _last_fill = now
+    _token = min(1.5, _token + (now - _last_fill) * (_MAX_UPDATE_HZ / 1.0))
+    _last_fill = now
+    if _token >= 1.0:
+        _token -= 1.0
+        return True
+    return False
+
+def _should_update(prev, lat, lon, spd):
+    if prev is None:
+        return True
+    try:
+        # 거리
+        d = meters_between(prev["lat"], prev["lon"], lat, lon)
+    except Exception:
+        d = 999.0
+    if d < _LATLON_EPS_M and abs(spd - (prev.get("speed") or 0.0)) < _SPEED_EPS_KMH:
+        return False
+    return True
+
+# ---- 고성능 GPS 리스너 ---------------------------------------------------
 def gps_listener():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    # 큰 버퍼로 커널 복사/깨어남 횟수 감소
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 256 * 1024)
+    except Exception:
+        pass
     sock.bind(("", GPS_PORT))
-    sock.setblocking(False)
+    sock.settimeout(1.2)           # 블로킹 recv + 타임아웃
     print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
+    buf = bytearray()
     last_received_time = 0.0
 
-    # 이동벡터로 heading 추정할 때 이전 점 보관
-    prev_lat, prev_lon = None, None
+    # heading 추정용 마지막 점(필요할 때만 사용)
+    prev_fix = None   # dict(lat, lon, speed, ts)
+
+    TALKERS = (b"$GPRMC", b"$GNRMC", b"$GARMC", b"$GLRMC")
 
     while True:
         try:
-            r, _, _ = select.select([sock], [], [], 0.5)  # 0.5s 타임아웃
-            if r:
-                data, _ = sock.recvfrom(4096)  # 넉넉히
-                payload = data.decode("utf-8", errors="ignore")
-                # 한 패킷에 여러 줄이 들어올 수 있음
-                for raw in payload.splitlines():
-                    line = raw.strip()
-                    if not line or not line.startswith("$"):
-                        continue
-                    if not _nmea_checksum_ok(line):
-                        continue
-
-                    if line.startswith("$GPRMC"):
-                        parsed = _parse_gprmc(line)
-                        if parsed is None:
-                            continue
-
-                        lat, lon, speed_kmh, heading = parsed
-
-                        # heading이 비었으면 이동벡터로 보정
-                        if heading is None and prev_lat is not None and prev_lon is not None:
-                            # 최소 이동거리(노이즈 방지)
-                            if meters_between(prev_lat, prev_lon, lat, lon) >= 2.0:
-                                heading = bearing_between(prev_lat, prev_lon, lat, lon)
-
-                        set_last_gps(lat, lon, speed_kmh, heading)
-                        prev_lat, prev_lon = lat, lon
-                        last_received_time = time.time()
-                        # RMC 하나 처리했으면 다음 줄로
-                        continue
-
-                    # 필요시 여기서 $GPGGA 등 다른 문장도 처리 가능
-                    # elif line.startswith("$GPGGA"):
-                    #     pass
-
-            else:
-                # 수신 없음: 오래 끊기면 상태 초기화
-                if time.time() - last_received_time > 3:
+            try:
+                data, _ = sock.recvfrom(4096)  # 블로킹, 타임아웃 있음
+                if not data:
+                    continue
+                buf.extend(data)
+            except socket.timeout:
+                # 일정 시간 미수신 시 상태 클리어
+                if time.time() - last_received_time > 3.0:
                     set_last_gps(None, None, 0.0, None)
+                continue
+
+            # 줄 단위로 처리하되, 첫 유효 RMC만 소비
+            processed_one = False
+            while True:
+                nl = buf.find(b"\n")
+                if nl < 0:
+                    # 줄이 아직 완결되지 않음
+                    if len(buf) > 8192:
+                        # 비정상 장비 대비: 오래 못 자르는 경우 버림
+                        buf.clear()
+                    break
+
+                line = bytes(memoryview(buf)[:nl]).strip(b"\r\n")
+                del buf[:nl+1]
+
+                # 빈 줄/비NMEA 건너뜀
+                if not line or line[0] != 36:  # '$'
+                    continue
+
+                # 필요한 talker만 검사
+                if not line.startswith(TALKERS):
+                    continue
+
+                if not _nmea_cksum_ok_b(line):
+                    continue
+
+                # 빠른 CSV split (bytes)
+                # $GxRMC,UTC,status,lat,NS,lon,EW,speed(knots),course,...
+                parts = line.split(b",")
+                if len(parts) < 12:
+                    continue
+                if parts[2] != b"A":     # 유효하지 않음
+                    continue
+
+                lat = _nmea_ddmm_to_decimal_bytes(parts[3], parts[4])
+                lon = _nmea_ddmm_to_decimal_bytes(parts[5], parts[6])
+                if lat is None or lon is None:
+                    continue
+
+                try:
+                    spd_knots = float(parts[7].decode("ascii")) if parts[7] else 0.0
+                except Exception:
+                    spd_knots = 0.0
+                spd_kmh = spd_knots * 1.852
+
+                # course(heading)
+                heading = None
+                if parts[8]:
+                    try:
+                        heading = float(parts[8].decode("ascii")) % 360.0
+                    except Exception:
+                        heading = None
+
+                # 소수점 과도 연산 줄이기(양자화)
+                lat_q = float(f"{lat:.6f}")
+                lon_q = float(f"{lon:.6f}")
+                spd_q = float(f"{spd_kmh:.2f}")
+
+                # 자잘한 변화/과도 빈도 제한
+                if _token_bucket_ok() and _should_update(prev_fix, lat_q, lon_q, spd_q):
+                    # heading 비어있으면 이동벡터로 추정(2m 이상 이동시에만)
+                    if heading is None and prev_fix and meters_between(prev_fix["lat"], prev_fix["lon"], lat_q, lon_q) >= 2.0:
+                        heading = bearing_between(prev_fix["lat"], prev_fix["lon"], lat_q, lon_q)
+
+                    set_last_gps(lat_q, lon_q, spd_q, heading)
+                    prev_fix = {"lat": lat_q, "lon": lon_q, "speed": spd_q, "ts": time.time()}
+                    last_received_time = prev_fix["ts"]
+
+                processed_one = True
+                # 한 패킷에서 첫 유효 RMC만 처리하고 종료(잔여 라인은 다음 루프로)
+                break
+
+            # 다음 패킷으로
+            continue
 
         except Exception as e:
-            # 파서/소켓 에러 시 안전 초기화 후 계속
+            # 드문 에러만 로그, 상태는 안전 초기화
             set_last_gps(None, None, 0.0, None)
+            # 지나친 로그도 CPU 먹으니 rate-limit 필요하다면 여기 카운터 붙이세요.
             print(f"[GPS] Error: {e}")
-
 
 
 
