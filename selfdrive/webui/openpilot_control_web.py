@@ -1883,7 +1883,7 @@ def save_params(data):
 # ------------------ 서버 실행 ------------------
 def main():
     threading.Thread(target=gps_listener, daemon=True).start()
-    threading.Thread(target=traffic_updater, daemon=True).start()
+    #threading.Thread(target=traffic_updater, daemon=True).start()
     threading.Thread(target=sm_updater, daemon=True).start()
     threading.Thread(target=_heartbeat_writer, daemon=True).start()   # ★ 추가
     threading.Thread(target=driving_metrics_updater, daemon=True).start()  # ★ 추가
