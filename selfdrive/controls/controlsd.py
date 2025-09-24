@@ -886,7 +886,7 @@ class Controls:
                                   bool(self.sm['dynamicFollowData'].engineBrake)):
                 actuators.accel = 0.0  # 차량 제어 명령 차단
                 self.comma_pedal = 0.0  # 표시도 0으로 맞춤
-                self.events.add(EventName.engineBrake)
+                self.events.add(EventName.slowingDownSpeed)
 
             # ======================================================================================= #
 
