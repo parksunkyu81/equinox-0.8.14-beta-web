@@ -598,32 +598,107 @@ def get_is_highway():
     return False
 
 # ------------------ GPS Listener ------------------
+# --- NMEA 유틸 보강: 체크섬(optional)
+def _nmea_checksum_ok(nmea_line: str) -> bool:
+    try:
+        if "*" not in nmea_line:
+            return True  # 체크섬 없으면 통과(장비에 따라 생략)
+        body, cks = nmea_line.strip()[1:].split("*", 1)  # 앞의 '$' 제외
+        cks = cks[:2]
+        s = 0
+        for ch in body:
+            s ^= ord(ch)
+        return f"{s:02X}" == cks.upper()
+    except Exception:
+        return True
+
+def _parse_gprmc(line: str):
+    """
+    RMC 필드:
+    0 $GPRMC, 1 UTC, 2 Status(A/V), 3 lat,4 N/S, 5 lon,6 E/W, 7 speed(knots),
+    8 course(heading), 9 date, ...
+    return: (lat, lon, speed_kmh, heading) or None
+    """
+    try:
+        parts = line.split(",")
+        if len(parts) < 12:
+            return None
+        if parts[2] != "A":               # 유효하지 않으면 무시
+            return None
+        lat = nmea_to_decimal(parts[3], parts[4])
+        lon = nmea_to_decimal(parts[5], parts[6])
+        if lat is None or lon is None:
+            return None
+        speed_knots = float(parts[7]) if parts[7] else 0.0
+        speed_kmh = round(speed_knots * 1.852, 2)
+        heading = None
+        if parts[8]:
+            try:
+                heading = float(parts[8]) % 360.0
+            except Exception:
+                heading = None
+        return (round(lat, 6), round(lon, 6), speed_kmh, heading)
+    except Exception:
+        return None
+
 def gps_listener():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("", GPS_PORT))
     sock.setblocking(False)
     print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
-    prev_lat, prev_lon = None, None
     last_received_time = 0.0
+
+    # 이동벡터로 heading 추정할 때 이전 점 보관
+    prev_lat, prev_lon = None, None
 
     while True:
         try:
             r, _, _ = select.select([sock], [], [], 0.5)  # 0.5s 타임아웃
             if r:
-                data, _ = sock.recvfrom(1024)
-                line = data.decode("utf-8", errors="ignore").strip()
-                if line.startswith("$GPRMC"):
-                    # ... (기존 파싱 동일)
-                    # set_last_gps(...) 호출
-                    last_received_time = time.time()
+                data, _ = sock.recvfrom(4096)  # 넉넉히
+                payload = data.decode("utf-8", errors="ignore")
+                # 한 패킷에 여러 줄이 들어올 수 있음
+                for raw in payload.splitlines():
+                    line = raw.strip()
+                    if not line or not line.startswith("$"):
+                        continue
+                    if not _nmea_checksum_ok(line):
+                        continue
+
+                    if line.startswith("$GPRMC"):
+                        parsed = _parse_gprmc(line)
+                        if parsed is None:
+                            continue
+
+                        lat, lon, speed_kmh, heading = parsed
+
+                        # heading이 비었으면 이동벡터로 보정
+                        if heading is None and prev_lat is not None and prev_lon is not None:
+                            # 최소 이동거리(노이즈 방지)
+                            if meters_between(prev_lat, prev_lon, lat, lon) >= 2.0:
+                                heading = bearing_between(prev_lat, prev_lon, lat, lon)
+
+                        set_last_gps(lat, lon, speed_kmh, heading)
+                        prev_lat, prev_lon = lat, lon
+                        last_received_time = time.time()
+                        # RMC 하나 처리했으면 다음 줄로
+                        continue
+
+                    # 필요시 여기서 $GPGGA 등 다른 문장도 처리 가능
+                    # elif line.startswith("$GPGGA"):
+                    #     pass
+
             else:
-                # timeout 시 idle 처리
+                # 수신 없음: 오래 끊기면 상태 초기화
                 if time.time() - last_received_time > 3:
                     set_last_gps(None, None, 0.0, None)
+
         except Exception as e:
+            # 파서/소켓 에러 시 안전 초기화 후 계속
             set_last_gps(None, None, 0.0, None)
             print(f"[GPS] Error: {e}")
+
 
 
 
