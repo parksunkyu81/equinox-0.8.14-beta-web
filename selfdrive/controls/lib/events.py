@@ -545,7 +545,7 @@ EVENTS: Dict[int, Dict[str, Union[Alert, AlertCallbackType]]] = {
       Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
   },
 
-  EventName.engineBrakeㄱ: {
+  EventName.engineBrake: {
     ET.WARNING: Alert(
       #"Changing Lanes",
       #"",
