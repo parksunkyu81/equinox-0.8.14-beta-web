@@ -1037,6 +1037,7 @@ def traffic_updater():
         else:
             try:
                 data = fetch_traffic(lat, lon)
+                print("fetch_traffic : ", data)
                 raw_features = (data.get("features") or [])[:FEATURE_MAX]
 
                 if not raw_features:
