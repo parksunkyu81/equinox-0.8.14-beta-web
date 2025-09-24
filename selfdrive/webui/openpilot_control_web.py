@@ -9,22 +9,22 @@ import math
 import requests
 import cereal.messaging as messaging
 import datetime
-import select
 from datetime import datetime, timezone, timedelta
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from functools import lru_cache  # ★ 추가
 from collections import deque     # ★ 추가
+
 import logging
 
 # Flask/Werkzeug access log 끄기(200 OK 줄들 제거)
-"""logging.getLogger("werkzeug").setLevel(logging.ERROR)   # 또는 CRITICAL
+logging.getLogger("werkzeug").setLevel(logging.ERROR)   # 또는 CRITICAL
 logging.getLogger("werkzeug").propagate = False
 
 # 혹시 외부 HTTP 클라이언트 로그까지 잠그고 싶으면(대부분 기본은 안 찍힘)
 for noisy in ("urllib3", "urllib3.connectionpool", "requests"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
-    logging.getLogger(noisy).propagate = False"""
+    logging.getLogger(noisy).propagate = False
 
 # ===================================================================== #
 # --- Healthcheck (once-per-boot) runner ---------------------------------
@@ -35,17 +35,11 @@ HEALTH_MARKER    = "/data/openpilot/selfdrive/webui/.healthcheck.boot"
 SHELL_BIN        = "/system/bin/sh" if os.path.exists("/system/bin/sh") else "/bin/sh"
 
 # === Safety guardrails ===
-
-# GPS 수신 가용성 판정용
-GPS_STALE_S = 8      # 이 시간 이상 RMC 미수신 => 구데이터(stale)로 간주 (하지만 503은 아님)
-GPS_DEAD_S  = 30     # 이 시간 이상 UDP 바이트 자체가 없으면 정말 끊긴 것으로 보고 clear(None)
-
 APPLY_RATE_LIMIT_S = 45         # 연속 적용 차단(과적용 방지)
 STALL_GUARD_WINDOW_S = 12       # 적용 후 n초 안에 차가 못 나가면 롤백
 STALL_GUARD_SPEED_KMH = 3.0     # "나가기"로 인정하는 속도
 ROLLBACK_FILE = "/data/openpilot/selfdrive/webui/last_apply.json"
 
-# 전역 세션(역지오코딩 등)은 기존 _http 유지
 _last_apply_ts = 0.0            # 최근 적용 시각
 _last_apply_thread = None       # 스톨가드 쓰레드 핸들
 
@@ -554,42 +548,15 @@ def sm_updater():
     global _latest_is_highway
     while True:
         try:
-            sm.update(0)
+            sm.update(0)  # 논블록킹
             if sm.alive.get('controlsState'):
-                _latest_is_highway = bool(getattr(sm['controlsState'], 'isHighway', False))
+                try:
+                    _latest_is_highway = bool(sm['controlsState'].isHighway)
+                except Exception:
+                    _latest_is_highway = False
         except Exception as e:
             print("[SM Error]", e)
-        time.sleep(0.10)   # 0.05 -> 0.10 (10Hz)
-
-def driving_metrics_updater():
-    last_v = None; last_t = None; cooldown_until = 0.0
-    A_THRESH = -1.8; COOLDOWN = 1.5; WINDOW_S = 300.0
-
-    while True:
-        cur = get_last_gps_copy()
-        v_ms = float(cur.get("speed") or 0.0) / 3.6
-        now  = time.time()
-
-        if last_v is not None and last_t is not None:
-            dt = max(0.1, now - last_t)        # 최소 0.1s(샘플 주기 다운)
-            a  = (v_ms - last_v) / dt
-            if (a <= A_THRESH) and (now >= cooldown_until) and v_ms > 0.5:
-                BRAKE_METRICS["events_5m"].append(now)
-                cooldown_until = now + COOLDOWN
-
-        # purge & 지표 계산 동일...
-        last_v = v_ms; last_t = now
-
-        # 정지/저속 시 샘플링 주기 늘리기
-        time.sleep(0.20 if v_ms < 0.5 else 0.12)  # 평균 5~8Hz
-
-def _safe_put_if_changed(k, new_v):
-    try:
-        old = params.get(k)
-        if old is None or str(old) != str(new_v):
-            params.put(k, str(new_v))
-    except Exception as e:
-        print("[Params.put error]", k, e)
+        time.sleep(0.05)  # 20Hz 정도
 
 def get_is_highway():
     # 1순위: SubMaster 최신 값
@@ -603,248 +570,115 @@ def get_is_highway():
     return False
 
 # ------------------ GPS Listener ------------------
-# ---- 고성능 NMEA 보조 (bytes 기반) -------------------------------------
-def _nmea_cksum_ok_b(line_b: bytes) -> bool:
-    try:
-        if b"*" not in line_b:
-            return True
-        # "$"~"*" 사이 XOR
-        s = 0
-        start = 1 if line_b and line_b[0] == 36 else 0  # '$' = 36
-        star = line_b.rfind(b"*")
-        for bch in line_b[start:star]:
-            s ^= bch
-        cks = line_b[star+1:star+3]
-        # 대문자 비교
-        return f"{s:02X}".encode("ascii") == cks.upper()
-    except Exception:
-        return True
-
-def _nmea_ddmm_to_decimal_bytes(val_b: bytes, hemi_b: bytes):
-    # ddmm.mmmm or dddmm.mmmm
-    if not val_b or b"." not in val_b:
-        return None
-    try:
-        dot = val_b.find(b".")
-        deg_len = 2 if dot <= 4 else 3
-        deg = float(val_b[:deg_len].decode("ascii"))
-        minutes = float(val_b[deg_len:].decode("ascii"))
-        dec = deg + minutes / 60.0
-        if hemi_b in (b"S", b"W"):
-            dec = -dec
-        return dec
-    except Exception:
-        return None
-
-# ---- 저비용 변경 필터(자잘한 갱신은 버리기) -----------------------------
-_LATLON_EPS_M = 0.7          # 0.7m 미만 이동은 무시
-_SPEED_EPS_KMH = 0.2         # 0.2 km/h 미만 변화 무시
-_MAX_UPDATE_HZ = 10.0        # 위치 갱신 상한(토큰버킷)
-_token = 0.0
-_last_fill = 0.0
-
-def _token_bucket_ok():
-    # 최대 10Hz로만 set_last_gps 허용
-    global _token, _last_fill
-    now = time.time()
-    if _last_fill == 0.0:
-        _last_fill = now
-    _token = min(1.5, _token + (now - _last_fill) * (_MAX_UPDATE_HZ / 1.0))
-    _last_fill = now
-    if _token >= 1.0:
-        _token -= 1.0
-        return True
-    return False
-
-def _should_update(prev, lat, lon, spd):
-    if prev is None:
-        return True
-    try:
-        # 거리
-        d = meters_between(prev["lat"], prev["lon"], lat, lon)
-    except Exception:
-        d = 999.0
-    if d < _LATLON_EPS_M and abs(spd - (prev.get("speed") or 0.0)) < _SPEED_EPS_KMH:
-        return False
-    return True
-
-# ---- 고성능 GPS 리스너 ---------------------------------------------------
 def gps_listener():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 256 * 1024)
-    except Exception:
-        pass
     sock.bind(("", GPS_PORT))
-    sock.settimeout(1.2)
+    sock.setblocking(False)
+    last_received_time = 0
     print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
-    buf = bytearray()
-
-    # ★ 추가: 두 가지 타임스탬프
-    last_bytes_time = time.time()     # 최근 '아무 바이트'라도 받은 시각
-    last_valid_rmc_time = 0.0         # 최근 '유효 RMC' 본 시각
-    last_received_time = 0.0          # 기존 변수(상태 실제 갱신 시각)도 그대로 유지
-
-    prev_fix = None
-    TALKERS = (b"$GPRMC", b"$GNRMC", b"$GARMC", b"$GLRMC")
+    prev_lat, prev_lon = None, None  # ★ 이전 좌표(heading 추정용)
+    prev_speed = None
 
     while True:
         try:
-            try:
-                data, _ = sock.recvfrom(4096)
-                if not data:
-                    continue
-                buf.extend(data)
-                last_bytes_time = time.time()   # ★ 어떤 바이트든 받았으면 갱신
-            except socket.timeout:
-                now = time.time()
-                # ★ DEAD: 바이트 자체가 오래 안 오면 정말 끊긴 것
-                if (now - last_bytes_time) > GPS_DEAD_S:
-                    set_last_gps(None, None, 0.0, None)
-                # ★ STALE: 유효 RMC가 오래 안 와도 여기서 clear 하지 않음(503 방지)
-                #   - stale 여부는 엔드포인트에서 판단하도록 둠
-                continue
+            data, _ = sock.recvfrom(1024)
+            line = data.decode("utf-8", errors="ignore").strip()
+            if line.startswith("$GPRMC"):
+                parts = line.split(",")
+                if len(parts) >= 12 and parts[2] == "A":
+                    lat = nmea_to_decimal(parts[3], parts[4])
+                    lon = nmea_to_decimal(parts[5], parts[6])
+                    speed_knots = float(parts[7]) if parts[7] else 0.0
+                    speed_kmh = round(speed_knots * 1.852, 2)
 
-            while True:
-                nl = buf.find(b"\n")
-                if nl < 0:
-                    # 줄이 아직 완결되지 않음: 길이 비정상만 방어
-                    if len(buf) > 8192:
-                        buf.clear()
-                    break
-
-                line = bytes(memoryview(buf)[:nl]).strip(b"\r\n")
-                del buf[:nl+1]
-
-                if not line or line[0] != 36:  # '$'
-                    continue
-                if not line.startswith(TALKERS):
-                    continue
-                if not _nmea_cksum_ok_b(line):
-                    continue
-
-                parts = line.split(b",")
-                if len(parts) < 12:
-                    continue
-                if parts[2] != b"A":
-                    continue
-
-                lat = _nmea_ddmm_to_decimal_bytes(parts[3], parts[4])
-                lon = _nmea_ddmm_to_decimal_bytes(parts[5], parts[6])
-                if lat is None or lon is None:
-                    continue
-
-                try:
-                    spd_knots = float(parts[7].decode("ascii")) if parts[7] else 0.0
-                except Exception:
-                    spd_knots = 0.0
-                spd_kmh = spd_knots * 1.852
-
-                heading = None
-                if parts[8]:
+                    # ★ heading: NMEA 코스(부분 8) 우선, 없으면 이동벡터로 추정
+                    heading = None
                     try:
-                        heading = float(parts[8].decode("ascii")) % 360.0
+                        if parts[8]:
+                            heading = float(parts[8]) % 360.0
                     except Exception:
                         heading = None
+                    if heading is None and prev_lat is not None and prev_lon is not None and lat and lon:
+                        if meters_between(prev_lat, prev_lon, lat, lon) >= 2.0:
+                            heading = bearing_between(prev_lat, prev_lon, lat, lon)
 
-                lat_q = float(f"{lat:.6f}")
-                lon_q = float(f"{lon:.6f}")
-                spd_q = float(f"{spd_kmh:.2f}")
-
-                # ★ 유효 RMC는 '봤다' 시간 무조건 갱신 (상태 갱신 여부와 무관)
-                last_valid_rmc_time = time.time()
-
-                if _token_bucket_ok() and _should_update(prev_fix, lat_q, lon_q, spd_q):
-                    if heading is None and prev_fix and meters_between(prev_fix["lat"], prev_fix["lon"], lat_q, lon_q) >= 2.0:
-                        heading = bearing_between(prev_fix["lat"], prev_fix["lon"], lat_q, lon_q)
-
-                    set_last_gps(lat_q, lon_q, spd_q, heading)
-
-                    # ★ backlog flush(수정): 마지막 개행 이후 꼬리만 보존.
-                    #    개행이 없다면 '미완성 꼬리'이므로 절대 지우지 말 것!
-                    tail_nl = buf.rfind(b"\n")
-                    if tail_nl >= 0:
-                        # 마지막 개행까지는 버리고 그 뒤 꼬리만 남김
-                        del buf[:tail_nl+1]
-                    # else: 개행이 없는 상태면 그대로 둔다(미완성 꼬리).
-
-                    prev_fix = {"lat": lat_q, "lon": lon_q, "speed": spd_q, "ts": last_valid_rmc_time}
-                    last_received_time = last_valid_rmc_time
-
-                # 한 패킷에서 첫 유효 RMC만 처리
-                break
-
-            continue
-
+                    set_last_gps(
+                        round(lat, 6) if lat is not None else None,
+                        round(lon, 6) if lon is not None else None,
+                        speed_kmh,
+                        heading  # ★
+                    )
+                    prev_lat, prev_lon = lat, lon
+                    last_received_time = time.time()
+                    prev_speed = speed_kmh
+        except BlockingIOError:
+            pass
         except Exception as e:
-            # 예외 시에도 '바이트가 계속 들어오면' DEAD 판정은 나지 않도록 함
+            set_last_gps(None, None, 0.0, None)  # ★ heading도 초기화
             print(f"[GPS] Error: {e}")
-            # 완전 끊김일 때만 None으로 리셋(위 timeout 분기에서 처리)
-            # 여기서는 굳이 set_last_gps(None,...) 하지 않음
-            time.sleep(0.05)
 
+        if time.time() - last_received_time > 3:
+            set_last_gps(None, None, 0.0, None)  # ★ heading도 초기화
+
+        time.sleep(0.05)  # 20Hz
+
+# ------------------ 주행 메트릭(브레이크 빈도) ------------------
+def driving_metrics_updater():
+    """
+    GPS 속도 기반으로 급감속 이벤트(≈ 운전자 브레이크 개입 추정)를 탐지.
+    - a_thresh = -1.8 m/s^2 이하를 급감속으로 간주
+    - 쿨다운 1.5 s
+    - 5분 윈도우에서 분당 빈도 환산
+    """
+    last_v = None
+    last_t = None
+    cooldown_until = 0.0
+    A_THRESH = -1.8  # m/s^2
+    COOLDOWN = 1.5   # s
+    WINDOW_S = 300.0 # 5 min
+
+    while True:
+        cur = get_last_gps_copy()
+        v_ms = float(cur.get("speed") or 0.0) / 3.6
+        now  = time.time()
+
+        if last_v is not None and last_t is not None:
+            dt = max(0.05, now - last_t)
+            a  = (v_ms - last_v) / dt
+            if (a <= A_THRESH) and (now >= cooldown_until) and v_ms > 0.5:
+                BRAKE_METRICS["events_5m"].append(now)
+                cooldown_until = now + COOLDOWN
+
+        # purge old
+        while BRAKE_METRICS["events_5m"] and (now - BRAKE_METRICS["events_5m"][0] > WINDOW_S):
+            BRAKE_METRICS["events_5m"].popleft()
+
+        # 빈도(분당)
+        freq_per_min = (len(BRAKE_METRICS["events_5m"]) / (WINDOW_S / 60.0))
+        BRAKE_METRICS["freq_per_min"] = round(freq_per_min, 3)
+        # 스코어 정규화: 분당 1회 이상이면 1.0에 수렴
+        BRAKE_METRICS["score"] = max(0.0, min(1.0, freq_per_min / 1.0))
+
+        last_v = v_ms
+        last_t = now
+        time.sleep(0.10)  # 10Hz
 
 # ------------------ TMap Traffic ------------------
 # 전역 세션 하나 생성
-# 트래픽 폴링 전용 세션(스레드 안전)
-
-# --- TMap Traffic poller 튜닝 ---
-TRAFFIC_UPDATE_INTERVAL = 120   # 그대로 2분
-TRAFFIC_GPS_WAIT_S      = 5     # GPS 없을 때 짧게 재확인
-TRAFFIC_FAIL_RETRY_S    = 10    # 통신 실패 시 짧게 재시도
-
-# --- 공용 GET용 Retry (urllib3 v1/v2 호환) ---
-def _make_retry_for_get():
-    try:
-        return Retry(
-            total=3, connect=3, read=3,
-            backoff_factor=0.5,
-            status_forcelist=(429, 500, 502, 503, 504),
-            allowed_methods=frozenset(["GET", "HEAD"]),
-        )
-    except TypeError:  # urllib3 v1.x
-        return Retry(
-            total=3, connect=3, read=3,
-            backoff_factor=0.5,
-            status_forcelist=(429, 500, 502, 503, 504),
-            method_whitelist=frozenset(["GET", "HEAD"]),
-        )
-
-# ---- 역지오코딩/기타용 공용 세션 (_http) ----
 _http = requests.Session()
-_adapter_common = HTTPAdapter(max_retries=_make_retry_for_get(),
-                              pool_connections=5, pool_maxsize=5)
-_http.mount("http://",  _adapter_common)
-_http.mount("https://", _adapter_common)
-
-# ---- TMap 트래픽 전용 세션 (_http_traffic) ----
-_http_traffic = requests.Session()
-_adapter_traffic = HTTPAdapter(max_retries=_make_retry_for_get(),
-                               pool_connections=10, pool_maxsize=10)
-_http_traffic.mount("http://",  _adapter_traffic)
-_http_traffic.mount("https://", _adapter_traffic)
-
-def _coerce_congestion(v, default=0):
-    # 숫자, 숫자문자열, 한글(원활/서행/지체/정체) 모두 허용
-    if isinstance(v, (int, float)):
-        try: return int(v)
-        except: return default
-    if isinstance(v, str):
-        s = v.strip()
-        if s.isdigit():
-            return int(s)
-        mapping = {"자료없음":0, "원활":1, "서행":2, "지체":3, "정체":4}
-        return mapping.get(s, default)
-    return default
-
+_retry = Retry(total=3, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
+_adapter = HTTPAdapter(max_retries=_retry, pool_connections=10, pool_maxsize=10)
+_http.mount("http://", _adapter)
+_http.mount("https://", _adapter)
 
 def fetch_traffic(lat, lon):
     url = (f"https://apis.openapi.sk.com/tmap/traffic"
            f"?version=1&centerLat={lat}&centerLon={lon}"
            f"&trafficType=AUTO&radius=4&zoomLevel={ZOOM_LEVEL}")
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
-    r = _http_traffic.get(url, headers=headers, timeout=(3, 8))
+    # (연결 3초, 응답 8초)로 분리 타임아웃
+    r = _http.get(url, headers=headers, timeout=(3, 8))
     r.raise_for_status()
     return r.json()
 
@@ -998,146 +832,148 @@ def _dominant_dong(*dongs):
             best, cnt = d, c
     return best or cand[0]
 
-# traffic_updater 상단 근처에 추가: 빠른 거리근사 (위경도 -> 미터)
-def _meters_fast(lat1, lon1, lat2, lon2):
-    if None in (lat1, lon1, lat2, lon2): return 0.0
-    m_per_deg_lat = 111_320.0
-    m_per_deg_lon = 111_320.0 * math.cos(math.radians((lat1 + lat2) / 2.0))
-    dx = (lon2 - lon1) * m_per_deg_lon
-    dy = (lat2 - lat1) * m_per_deg_lat
-    return (dx*dx + dy*dy) ** 0.5
-
-def _dist_to_point_auto(lat, lon, p):
-    """p가 [lon,lat] 또는 [lat,lon]일 수 있으므로 두 케이스를 모두 시도."""
-    try:
-        x = float(p[0]); y = float(p[1])
-    except Exception:
-        return float('inf')
-    # Case 1: GeoJSON 표준 [lon, lat] → (lat=y, lon=x)
-    d_geojson = _meters_fast(lat, lon, y, x)
-    # Case 2: [lat, lon]
-    d_latlon  = _meters_fast(lat, lon, x, y)
-    return d_geojson if d_geojson <= d_latlon else d_latlon
-
 def traffic_updater():
     global latest_traffic
-
-    FEATURE_MAX = 250
-    PTS_STRIDE  = 5
-    EARLY_HIT_M = 60.0
-
-    # 다음 실행시각(모노토닉) — 이 틱을 절대 깎지 않음
-    next_at = time.monotonic()
-
     while True:
-        now = time.monotonic()
-        # 아직 틱이 안 됐으면 남은 시간만큼 잔다
-        if now < next_at:
-            time.sleep(min(1.0, next_at - now))
-            continue
 
-        # 여기서부터가 "한 틱"
         lat, lon = get_current_gps()
 
-        print("lat1 : ", lat)
-        print("lon1 : ", lon)
         if lat is None or lon is None:
-            # GPS 없으면 데이터만 비우고, 틱은 그대로 유지(= 정확히 2분 간격)
-            latest_traffic = {"features": []}
-            print("lat2 : ", lat)
-            print("lon2 : ", lon)
-        else:
-            try:
-                data = fetch_traffic(lat, lon)
-                #print("fetch_traffic : ", data)
-                raw_features = (data.get("features") or [])[:FEATURE_MAX]
+            time.sleep(TRAFFIC_UPDATE_INTERVAL)
+            continue
 
-                if not raw_features:
-                    latest_traffic = {"features": []}
-                else:
-                    weighted_speed_sum = 0.0
-                    total_weight = 0.0
-                    global_min_dist = float('inf')
-                    best_props = None
-                    best_seg = None
-                    best_idx = None
-
-                    for f in raw_features:
-                        props = f.get("properties") or {}
-                        geom  = f.get("geometry") or {}
-                        coords_list = segments_from_coords(geom.get("coordinates", []))
-
-                        min_dist = float('inf'); nearest_seg = None; nearest_idx = None
-                        for seg in coords_list:
-                            # 작은 세그먼트는 전수, 큰 세그먼트는 스트라이드
-                            step = 1 if len(seg) <= 30 else max(1, PTS_STRIDE)
-                            for i in range(0, len(seg), step):
-                                p = seg[i]
-                                dist = _dist_to_point_auto(lat, lon, p)
-                                if dist < min_dist:
-                                    min_dist = dist;
-                                    nearest_seg = seg;
-                                    nearest_idx = i
-                                    if dist <= EARLY_HIT_M:  # 60m 이내면 조기 종료
-                                        break
-                            if min_dist <= EARLY_HIT_M:
-                                break
-
-                        if min_dist <= 3000.0:   # 기존 1000.0 → 3000.0 권장
-                            if min_dist < global_min_dist:
-                                global_min_dist = min_dist
-                                best_props = props
-                                best_seg   = nearest_seg
-                                best_idx   = nearest_idx
-
-                            w = 1.0 / (min_dist + 1.0)
-                            total_weight += w
-
-                            sp = props.get("speed")
-                            if sp is not None:
-                                try: weighted_speed_sum += float(sp) * w
-                                except: pass
-
-                    print("total_weight : ", total_weight)
-                    print("best_props : ", best_props)
-
-                    if total_weight > 0 and best_props is not None:
-                        avg_speed = round(weighted_speed_sum / total_weight, 2)
-                        sname, ename = _pick_node_names_from_props(best_props)
-                        local_dong = _dong_at(lon, lat)
-
-                        latest_traffic = {
-                            "features": [{
-                                # ← 여기서 **절대 int(...)로 바로 캐스팅하지 않음**
-                                "congestion": _coerce_congestion(best_props.get("congestion"), 0),
-                                "speed": (float(best_props["speed"])
-                                          if best_props.get("speed") is not None else None),
-                                "nearestSpeed": avg_speed,
-                                "roadType": best_props.get("roadType"),
-                                "trafficIndex": best_props.get("trafficIndex"),
-                                "distance": round(global_min_dist, 1) if math.isfinite(global_min_dist) else None,
-                                "updateTime": (best_props.get("updateTime")
-                                               or best_props.get("update_time")
-                                               or best_props.get("updatetime")),
-                                "startNodeName": sname,
-                                "endNodeName": ename,
-                                "localDong": local_dong,
-                            }]
-                        }
-                        print("latest_traffic : ", latest_traffic)
-                    else:
-                        latest_traffic = {"features": []}
-
-            except Exception as e:
-                # 실패해도 "해당 틱"은 소진하고 넘어감 (추가 재시도 없음)
-                print("[Traffic update error]", e)
+        try:
+            data = fetch_traffic(lat, lon)
+            features = data.get("features", [])
+            if not features:
                 latest_traffic = {"features": []}
+                time.sleep(TRAFFIC_UPDATE_INTERVAL)
+                continue
 
-        # 다음 틱 예약: 정확히 2분 간격(드리프트 없음)
-        next_at += TRAFFIC_UPDATE_INTERVAL
+            weighted_speed_sum = 0.0
+            congestion_counts = {0:0,1:0,2:0,3:0,4:0}
+            road_type_counts = {}
+            total_weight = 0.0
 
+            # [추가] 전체 중 최단거리 및 세그/인덱스/props 추적
+            global_min_dist = float('inf')
+            best_props = None
+            best_seg = None
+            best_idx = None
 
+            for f in features:
+                props = f.get("properties", {})
+                geom = f.get("geometry", {})
+                coords_list = segments_from_coords(geom.get("coordinates", []))
 
+                min_dist = float('inf')
+                nearest_seg = None
+                nearest_idx = None
+
+                for seg in coords_list:
+                    for i, point in enumerate(seg):
+                        # point = [lon, lat]
+                        plat, plon = point[1], point[0]
+                        dist = haversine(lat, lon, plat, plon)
+                        if dist < min_dist:
+                            min_dist = dist
+                            nearest_seg = seg
+                            nearest_idx = i
+
+                if min_dist <= 1000:
+                    # [추가] 전체 최소거리 갱신 및 세그/인덱스 기억
+                    if min_dist < global_min_dist:
+                        global_min_dist = min_dist
+                        best_props = props
+                        best_seg   = nearest_seg
+                        best_idx   = nearest_idx
+
+                    weight = 1/(min_dist+1)
+                    total_weight += weight
+                    speed = props.get("speed")
+                    if speed is not None:
+                        try:
+                            weighted_speed_sum += float(speed) * weight
+                        except Exception:
+                            pass
+                    congestion = props.get("congestion")
+                    if congestion in congestion_counts:
+                        congestion_counts[congestion] += weight
+                    road_type = props.get("roadType")
+                    if road_type:
+                        road_type_counts[road_type] = road_type_counts.get(road_type, 0) + weight
+
+            if total_weight > 0:
+                avg_speed = round(weighted_speed_sum / total_weight, 2)
+                max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
+                most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
+
+                # === 이름/방향 결정 ===
+                start_name = None
+                end_name = None
+                local_dong = None
+
+                # 현위치 동(오버라이드 포함) 최우선 확보
+                local_dong = _dong_at(lon, lat)
+
+                if best_seg is not None and best_idx is not None:
+                    gps_heading = last_gps_status.get("heading")
+                    seg_brg = _seg_bearing_for_idx(best_seg, best_idx)
+
+                    # '앞' 방향 판정: GPS heading 우선, 없으면 세그 방향
+                    forward_step = +1
+                    if gps_heading is not None and seg_brg is not None:
+                        diff = abs(seg_brg - float(gps_heading)) % 360.0
+                        diff = diff if diff <= 180.0 else 360.0 - diff
+                        forward_step = +1 if diff <= 90.0 else -1
+                    elif seg_brg is not None:
+                        forward_step = +1  # heading 없으면 세그 진행을 정방향으로
+
+                    # 폴리라인을 따라 앞/뒤로 LOCAL_NAMING_RANGE_M 만큼 이동해 좌표 추출
+                    step_m = globals().get("LOCAL_NAMING_RANGE_M", 120)
+                    f_idx, f_coord = _walk_along_polyline(best_seg, best_idx, forward_step, step_m)
+                    b_idx, b_coord = _walk_along_polyline(best_seg, best_idx, -forward_step, step_m)
+
+                    # props의 노드명 먼저 시도
+                    prop_s, prop_e = (None, None)
+                    if best_props:
+                        prop_s, prop_e = _pick_node_names_from_props(best_props)
+
+                    # 다수결로 대표 동 산출
+                    dominant = _dong_majority_along(best_seg, best_idx, forward_step, lon, lat)
+
+                    # 출발 이름: 현위치 동 > prop_s > 다수결
+                    start_name = (local_dong or prop_s or dominant)
+
+                    # 방면 이름: prop_e > 다수결 > 현위치 동
+                    end_name = (prop_e or dominant or local_dong)
+
+                # 최종 안전망
+                if not start_name:
+                    start_name = local_dong or reverse_geocode_name(lon, lat) or "-"
+                if not end_name:
+                    end_name = local_dong or "-"
+
+                latest_traffic = {
+                    "features": [{
+                        "speed": avg_speed,
+                        "nearestSpeed": best_props.get("speed") if best_props else None,  # 가장 가까운 세그먼트의 원시 속도
+                        "congestion": max_congestion,
+                        "roadType": most_common_road_type,
+                        "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                        "distance": None if global_min_dist == float('inf') else round(global_min_dist),
+                        "startNodeName": start_name,
+                        "endNodeName": end_name,
+                        "localDong": local_dong,  # ★ 현위치 동 포함
+                    }]
+                }
+                print("latest_traffic ========== : ", latest_traffic)
+            else:
+                latest_traffic = {"features": []}
+        except Exception as e:
+            print("[Traffic update error]", e)
+
+        time.sleep(TRAFFIC_UPDATE_INTERVAL)
 
 # ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
 # === TMAP 표/규칙 적용용 하드 캡(절대상한) ===
@@ -1705,22 +1541,27 @@ def apply_traffic_decision():
     data["currentProfile"] = "tmap"
     save_params(data)
 
+    def _safe_put(k, v):
+        try:
+            params.put(k, str(v))
+        except Exception as e:
+            print("[Params.put error]", k, e)
 
     # pedal
     if pedal_changed:
-        _safe_put_if_changed("AccelControl",        want_pedal["AccelControl"])
-        _safe_put_if_changed("accelBoost",          int(want_pedal["accelBoost"]))
-        _safe_put_if_changed("GlideAggressiveness", want_pedal["GlideAggressiveness"])
-        _safe_put_if_changed("AgilityBump",         want_pedal["AgilityBump"])
-        _safe_put_if_changed("JerkLimit",           want_pedal["JerkLimit"])
+        _safe_put("AccelControl",        want_pedal["AccelControl"])
+        _safe_put("accelBoost",          int(want_pedal["accelBoost"]))
+        _safe_put("GlideAggressiveness", want_pedal["GlideAggressiveness"])
+        _safe_put("AgilityBump",         want_pedal["AgilityBump"])
+        _safe_put("JerkLimit",           want_pedal["JerkLimit"])
 
     # DynTR/TTC/THW/ΔTR
     if dyn_changed:
-        _safe_put_if_changed("DynTR_TTCGateS",      want_dyn["DynTR_TTCGateS"])
-        _safe_put_if_changed("DynTR_THWGain",       want_dyn["DynTR_THWGain"])
-        _safe_put_if_changed("DynTR_TTCGain",       want_dyn["DynTR_TTCGain"])
-        _safe_put_if_changed("DynTR_MaxDeltaHW",    want_dyn["DynTR_MaxDeltaHW"])
-        _safe_put_if_changed("DynTR_MaxDeltaUrban", want_dyn["DynTR_MaxDeltaUrban"])
+        _safe_put("DynTR_TTCGateS",      want_dyn["DynTR_TTCGateS"])
+        _safe_put("DynTR_THWGain",       want_dyn["DynTR_THWGain"])
+        _safe_put("DynTR_TTCGain",       want_dyn["DynTR_TTCGain"])
+        _safe_put("DynTR_MaxDeltaHW",    want_dyn["DynTR_MaxDeltaHW"])
+        _safe_put("DynTR_MaxDeltaUrban", want_dyn["DynTR_MaxDeltaUrban"])
 
     # --- 스톨가드 시작(차가 못 움직이면 자동 롤백)
     _last_apply_ts = time.time()
@@ -1833,10 +1674,11 @@ def update_json():
 
 @app.route("/gps_stream")
 def gps_stream():
-    THRESH_SPEED_KMH = 0.5
-    THRESH_MOVE_M    = 8.0
-    FORCE_INTERVAL_S = 1.0
-    LOOP_SLEEP_S     = 0.20
+    # 튜닝 파라미터
+    THRESH_SPEED_KMH = 0.2     # 속도 변화 임계
+    THRESH_MOVE_M    = 5.0     # 위치 변화 임계
+    FORCE_INTERVAL_S = 0.25    # 강제 전송 주기 상한
+    LOOP_SLEEP_S     = 0.10    # 10Hz
 
     def event_stream():
         prev = None
@@ -1845,14 +1687,12 @@ def gps_stream():
 
         while True:
             cur = get_last_gps_copy()
-            stale = (time.time() - float(cur.get("ts") or 0.0)) > GPS_STALE_S
             out = {
                 "lat": round(cur["lat"], 6) if cur["lat"] is not None else None,
                 "lon": round(cur["lon"], 6) if cur["lon"] is not None else None,
                 "speed": round(float(cur["speed"] or 0.0), 2),
                 "isHighway": bool(get_is_highway()),
                 "ts": cur.get("ts"),
-                "stale": stale,   # ★ 추가
             }
 
             need_send = False
@@ -1861,48 +1701,39 @@ def gps_stream():
             if prev is None:
                 need_send = True
             else:
-                # ★ 신호 유실 전환 또는 복구 전환은 즉시 송신
-                if (prev["lat"] is not None) != (out["lat"] is not None):
+                d_spd = abs((out["speed"] or 0.0) - (prev["speed"] or 0.0))
+                d_m = meters_between(prev["lat"], prev["lon"], out["lat"], out["lon"])
+                if d_spd >= THRESH_SPEED_KMH or d_m >= THRESH_MOVE_M:
                     need_send = True
-                else:
-                    d_spd = abs((out["speed"] or 0.0) - (prev["speed"] or 0.0))
-                    d_m = meters_between(prev["lat"], prev["lon"], out["lat"], out["lon"])
-                    if d_spd >= THRESH_SPEED_KMH or d_m >= THRESH_MOVE_M:
-                        need_send = True
-                    elif (now - last_sent_t) >= FORCE_INTERVAL_S:
-                        need_send = True
+                elif (now - last_sent_t) >= FORCE_INTERVAL_S:
+                    need_send = True
 
             if need_send:
                 yield f"data: {json.dumps(out, ensure_ascii=False)}\n\n"
                 prev = out
                 last_sent_t = now
 
-            if now - hb_t0 >= 20:
+            # 15초마다 하트비트(중간 프록시 타임아웃 방지)
+            if now - hb_t0 >= 15:
                 yield ": ping\n\n"
                 hb_t0 = now
 
             time.sleep(LOOP_SLEEP_S)
 
-    headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
-    return Response(stream_with_context(event_stream()), mimetype="text/event-stream", headers=headers)
-
-
-
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+    }
+    return Response(stream_with_context(event_stream()),
+                    mimetype="text/event-stream", headers=headers)
 
 @app.route("/gps_status")
 def gps_status():
-    # stale 판단은 마지막 상태의 ts 기준
-    cur = get_last_gps_copy()
-    ts = float(cur.get("ts") or 0.0)
-    is_stale = (time.time() - ts) > GPS_STALE_S
-
-    if cur["lat"] is not None and cur["lon"] is not None:
-        response = cur.copy()
+    if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
+        response = last_gps_status.copy()
         response["isHighway"] = get_is_highway()
-        response["stale"] = bool(is_stale)
         return jsonify(response)
-    # 여기까지 왔다는 건 DEAD 로직으로 clear(None)된 상태
-    return jsonify({"error":"No GPS data"}), 503
+    return jsonify({"error":"No GPS data"}),503
 
 @app.route("/")
 def index(): return render_template("index.html")
