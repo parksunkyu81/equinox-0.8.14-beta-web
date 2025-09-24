@@ -967,7 +967,6 @@ def traffic_updater():
                         "localDong": local_dong,  # ★ 현위치 동 포함
                     }]
                 }
-                print("latest_traffic ========== : ", latest_traffic)
             else:
                 latest_traffic = {"features": []}
         except Exception as e:
