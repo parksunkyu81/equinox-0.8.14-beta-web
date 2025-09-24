@@ -1082,6 +1082,9 @@ def traffic_updater():
                                 try: weighted_speed_sum += float(sp) * w
                                 except: pass
 
+                    print("total_weight : ", total_weight)
+                    print("best_props : ", best_props)
+
                     if total_weight > 0 and best_props is not None:
                         avg_speed = round(weighted_speed_sum / total_weight, 2)
                         sname, ename = _pick_node_names_from_props(best_props)
