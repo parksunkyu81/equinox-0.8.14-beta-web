@@ -1007,6 +1007,18 @@ def _meters_fast(lat1, lon1, lat2, lon2):
     dy = (lat2 - lat1) * m_per_deg_lat
     return (dx*dx + dy*dy) ** 0.5
 
+def _dist_to_point_auto(lat, lon, p):
+    """p가 [lon,lat] 또는 [lat,lon]일 수 있으므로 두 케이스를 모두 시도."""
+    try:
+        x = float(p[0]); y = float(p[1])
+    except Exception:
+        return float('inf')
+    # Case 1: GeoJSON 표준 [lon, lat] → (lat=y, lon=x)
+    d_geojson = _meters_fast(lat, lon, y, x)
+    # Case 2: [lat, lon]
+    d_latlon  = _meters_fast(lat, lon, x, y)
+    return d_geojson if d_geojson <= d_latlon else d_latlon
+
 def traffic_updater():
     global latest_traffic
 
@@ -1057,17 +1069,21 @@ def traffic_updater():
 
                         min_dist = float('inf'); nearest_seg = None; nearest_idx = None
                         for seg in coords_list:
-                            for i in range(0, len(seg), max(1, PTS_STRIDE)):
-                                p = seg[i]            # [lon, lat]
-                                dist = _meters_fast(lat, lon, p[1], p[0])
+                            # 작은 세그먼트는 전수, 큰 세그먼트는 스트라이드
+                            step = 1 if len(seg) <= 30 else max(1, PTS_STRIDE)
+                            for i in range(0, len(seg), step):
+                                p = seg[i]
+                                dist = _dist_to_point_auto(lat, lon, p)
                                 if dist < min_dist:
-                                    min_dist = dist; nearest_seg = seg; nearest_idx = i
-                                    if dist <= EARLY_HIT_M:
+                                    min_dist = dist;
+                                    nearest_seg = seg;
+                                    nearest_idx = i
+                                    if dist <= EARLY_HIT_M:  # 60m 이내면 조기 종료
                                         break
                             if min_dist <= EARLY_HIT_M:
                                 break
 
-                        if min_dist <= 1000.0:
+                        if min_dist <= 3000.0:   # 기존 1000.0 → 3000.0 권장
                             if min_dist < global_min_dist:
                                 global_min_dist = min_dist
                                 best_props = props
