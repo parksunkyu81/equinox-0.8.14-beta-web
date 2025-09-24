@@ -61,64 +61,6 @@ Y_DIST_TABLE = {
                2.5, 2.7, 2.8]
 }
 
-# ======= EB Minimal Tuning Knobs (user-facing) =======
-# [기본]
-#EB_MASTER_DEFAULT       = 0.0    # -10 ~ +10 : 전반 민감도(거리/TTC/닫힘/히스테리시스 동시 조정)
-#EB_CITY_AGGR_DEFAULT    = 1.0    # 0.0 ~ 2.0 : 시내에서 '가속 중 급닫힘' 상황에만 추가 공격성
-#EB_DWELL_MS_DEFAULT     = 150.0  # 40 ~ 200  : 엑셀 off dwell(짧을수록 빨리 EB 인정)
-
-# [시내,적극-추천]
-EB_MASTER_DEFAULT       = 4.0    # -10 ~ +10 : 전반 민감도(거리/TTC/닫힘/히스테리시스 동시 조정)
-EB_CITY_AGGR_DEFAULT    = 1.6    # 0.0 ~ 2.0 : 시내에서 '가속 중 급닫힘' 상황에만 추가 공격성
-EB_DWELL_MS_DEFAULT     = 110.0  # 40 ~ 200  : 엑셀 off dwell(짧을수록 빨리 EB 인정)
-
-# [혼합, 출퇴근]
-#EB_MASTER_DEFAULT       = 2.0    # -10 ~ +10 : 전반 민감도(거리/TTC/닫힘/히스테리시스 동시 조정)
-#EB_CITY_AGGR_DEFAULT    = 1.2    # 0.0 ~ 2.0 : 시내에서 '가속 중 급닫힘' 상황에만 추가 공격성
-#EB_DWELL_MS_DEFAULT     = 130.0  # 40 ~ 200  : 엑셀 off dwell(짧을수록 빨리 EB 인정)
-
-# [고속, 차분]
-#EB_MASTER_DEFAULT       = 1.0    # -10 ~ +10 : 전반 민감도(거리/TTC/닫힘/히스테리시스 동시 조정)
-#EB_CITY_AGGR_DEFAULT    = 0.8    # 0.0 ~ 2.0 : 시내에서 '가속 중 급닫힘' 상황에만 추가 공격성
-#EB_DWELL_MS_DEFAULT     = 160.0  # 40 ~ 200  : 엑셀 off dwell(짧을수록 빨리 EB 인정)
-
-EB_EMERG_ON_GAS_DEFAULT = True   # 급박 시 가속 약간 밟아도 EB 허용
-
-# ======= Internal safe bounds (no need to touch) =======
-_EB_FZ_BASE             = 1.30   # 기본 거리 스케일(=eb_forcezero_dist_scale 대체)
-_EB_FZ_K_PER_MASTER     = 0.015  # master 1단계당 +1.5% 거리스케일
-_EB_TTC_K_PER_MASTER    = 0.030  # master 1단계당 +3.0% TTC 임계
-_EB_REL_K_PER_MASTER    = 0.020  # master 1단계당 -2.0% REL_CLOSE(닫힘 더 쉽게)
-_EB_TR_HOLD_BASE_URBAN  = 1.10   # s
-_EB_TR_HOLD_BASE_HW     = 1.00   # s
-_EB_COOLDOWN_BASE       = 0.70   # s
-_EB_HOLD_K_PER_MASTER   = 0.02   # hold +2%/step
-_EB_COOL_K_PER_MASTER   = 0.02   # cooldown +2%/step
-_EB_LEAD_CONF_BASE      = 1.10   # 리드 신뢰 거리 스케일 기본
-_EB_LEAD_CONF_K         = 0.005  # master 1단계당 +0.5%
-
-# city dynamic adders (도심 급박 상황에서만 추가 가중)
-_EB_CITY_FZ_ADD_BASE    = 0.10   # +10%
-_EB_CITY_FZ_ADD_PER_AGG = 0.02   # aggr*2% 추가
-_EB_CITY_TTC_ADD_BASE   = 0.08   # +8%
-_EB_CITY_TTC_ADD_PER_AGG= 0.01   # aggr*1% 추가
-_EB_CITY_REL_MUL_BASE   = 0.88   # -12%
-_EB_CITY_REL_PER_AGG    = 0.02   # aggr*2% 더 완화
-_EB_CITY_ALEAD_RELAX    = 0.12   # a_lead 임계 12% 완화
-_EB_CITY_ALEAD_PER_AGG  = 0.03   # aggr*3% 추가 완화
-_EB_CITY_LEADCONF_ADD   = 0.03   # +3%
-_EB_CITY_DWELL_MIN      = 60.0   # ms (동적)
-_EB_CITY_DWELL_K        = 0.05   # aggr*5% dwell 단축
-
-# panic adders (매우 급박)
-_EB_PANIC_FZ_ADD        = 0.18
-_EB_PANIC_TTC_ADD       = 0.15
-_EB_PANIC_REL_MUL       = 0.80
-_EB_PANIC_ALEAD_MUL     = 0.80
-_EB_PANIC_DWELL_MIN     = 40.0
-_EB_PANIC_DWELL_MUL     = 0.67
-
-
 # ---------------------------
 # DistanceModController
 # ---------------------------
@@ -818,17 +760,17 @@ class DynamicFollow:
         }
 
     # ===[DROP-IN 교체] EB(coast) 트리거 고도화 버전 ===============================
-
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None):
         """
-        EB(엔진브레이크 = accelForceZero) 트리거 로직 - 3 노브 통합판
-        - eb_master: 전반 민감도(거리/TTC/닫힘/히스테리시스) 일괄 조정
-        - eb_city_aggr: '시내에서 가속 중 급닫힘'에만 추가로 더 공격적으로
-        - eb_coast_release_ms: 엑셀 off dwell 시간(짧을수록 빠른 인정)
+        accelForceZero(=accel=0.0) 트리거 로직 고도화:
+        - 운전자 의도: 가속페달 off가 최소 N ms 지속 + 가감속명령 거의 0
+        - 리드 스무딩(EMA)로 노이즈 억제
+        - 거리 문턱 30% 상향 + 속도가중
+        - 도시/고속도로 별 케이스 점수화 + 히스테리시스
         """
         import math
 
-        # === 센서 입력 ===
+        # === 입력(단위) ===
         v_ego = float(getattr(self.car_data, "v_ego", 0.0))  # m/s
         a_ego = float(getattr(self.car_data, "a_ego", 0.0))  # m/s^2
         x_lead_raw = float(getattr(self.lead_data, "x_lead", 9e9))  # m
@@ -837,23 +779,22 @@ class DynamicFollow:
         lead_valid = bool(getattr(self.lead_data, "status", False))
         v_kph = v_ego * 3.6
 
+        # === 운전자 의도: 엑셀 off + release dwell ===
         gas_pressed = bool(getattr(self.car_data, "gas_pressed", False))
-        brake_pressed = bool(getattr(self.car_data, "brake_pressed", False))
         accel_cmd = float(getattr(self, "accel_cmd", 0.0))
+
+        # release dwell 카운터 (프레임 기반)
         loop_hz = float(getattr(self, "loop_hz", 50.0))
+        release_need_frames = max(1, int(getattr(self, "eb_coast_release_ms", 150) / 1000.0 * loop_hz))
+        if not hasattr(self, "_coast_release_frames"):
+            self._coast_release_frames = 0
+        if gas_pressed:
+            self._coast_release_frames = 0
+        else:
+            self._coast_release_frames = min(release_need_frames, self._coast_release_frames + 1)
+        driver_wants_coast = (self._coast_release_frames >= release_need_frames) and (accel_cmd <= 0.05)
 
-        # === 3개 노브 + 옵션 ===
-        eb_master = float(getattr(self, "eb_master", EB_MASTER_DEFAULT))  # -10~+10
-        eb_city_aggr = float(getattr(self, "eb_city_aggr", EB_CITY_AGGR_DEFAULT))  # 0~2
-        base_dwell_ms = float(getattr(self, "eb_coast_release_ms", EB_DWELL_MS_DEFAULT))  # 40~200
-        allow_emerg = bool(getattr(self, "eb_allow_emergency_on_gas", EB_EMERG_ON_GAS_DEFAULT))
-
-        # clamp
-        eb_master = max(-10.0, min(10.0, eb_master))
-        eb_city_aggr = max(0.0, min(2.0, eb_city_aggr))
-        base_dwell_ms = max(40.0, min(200.0, base_dwell_ms))
-
-        # 저속 컷오프
+        # 저속(5kph 미만)에서는 EB 의미 약함 → 종료
         if v_kph < 5.0:
             self.engine_brake_active = False
             self.force_accel_zero = False
@@ -863,7 +804,7 @@ class DynamicFollow:
         ctx = self._collect_optional_ctx()
         is_hw = bool(ctx["is_highway"])
 
-        # === 리드 EMA ===
+        # === 리드 스무딩(EMA) ===
         alpha = 0.35
         if not hasattr(self, "_ema_x_lead"):
             self._ema_x_lead = x_lead_raw
@@ -879,17 +820,18 @@ class DynamicFollow:
         a_lead = float(self._ema_a_lead)
         v_rel = v_lead - v_ego
 
-        # 최근 0.6s 리드 속도 하락량(+면 감소)
+        # 최근 리드 속도 변화(0.5s 윈도우)로 "앞차 줄인다" 감지
         now = sec_since_boot()
         if not hasattr(self, "_v_lead_hist"):
             self._v_lead_hist = []
         self._v_lead_hist.append((now, v_lead))
+        # 0.6초 유지
         self._v_lead_hist = [(t, v) for (t, v) in self._v_lead_hist if now - t <= 0.6]
         vlead_drop = 0.0
         if len(self._v_lead_hist) >= 2:
-            vlead_drop = self._v_lead_hist[0][1] - self._v_lead_hist[-1][1]
+            vlead_drop = self._v_lead_hist[0][1] - self._v_lead_hist[-1][1]  # +값이면 감소
 
-        # === 속도별 보간 ===
+        # === 속도별 보간 파라미터 ===
         v_pts = (0.0, 40.0, 80.0, 130.0)
 
         def lin(x, xp, fp):
@@ -907,13 +849,11 @@ class DynamicFollow:
         TR_gain = lin(v_kph, v_pts, (0.95, 1.00, 1.05, 1.10))
         TR_min = lin(v_kph, v_pts, (0.60, 0.70, 0.80, 1.00))
 
-        # 리드 신뢰 거리(최대) — master 반영
+        # 리드 신뢰 거리(약간 완화)
         EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (80.0, 100.0, 150.0, 200.0))
-        LEAD_CONF_SCALE = _EB_LEAD_CONF_BASE * (1.0 + _EB_LEAD_CONF_K * eb_master)
-        LEAD_CONF_SCALE = max(0.9, min(1.3, LEAD_CONF_SCALE))
-        EB_LEAD_MAX_DIST *= LEAD_CONF_SCALE
+        EB_LEAD_MAX_DIST *= float(getattr(self, "eb_lead_conf_scale", 1.10))
 
-        # === 기본 임계(도로별) ===
+        # 엔진브레이크 트리거 거리(기본 + 속도가중) × 스케일
         if is_hw:
             FZ_base_m = lin(v_kph, v_pts, (22.0, 32.0, 46.0, 58.0))
             FZ_gain_s = lin(v_kph, v_pts, (1.2, 1.6, 1.9, 2.2))
@@ -929,69 +869,19 @@ class DynamicFollow:
             A_LEAD_TH = -0.22
             CASE_TH = 2.0
 
-        # === master → 전역 스케일/히스테리시스 반영 ===
-        FZ_SCALE = _EB_FZ_BASE * (1.0 + _EB_FZ_K_PER_MASTER * eb_master)  # 거리 스케일
-        TTC_TH = TTC_TH * (1.0 + _EB_TTC_K_PER_MASTER * eb_master)  # TTC 완화(+)/강화(-)
-        REL_CLOSE = REL_CLOSE * (1.0 - _EB_REL_K_PER_MASTER * eb_master)  # 닫힘 더 쉽게(+) / 어렵게(-)
-
-        HOLD_URB = _EB_TR_HOLD_BASE_URBAN * (1.0 + _EB_HOLD_K_PER_MASTER * eb_master)
-        HOLD_HW = _EB_TR_HOLD_BASE_HW * (1.0 + _EB_HOLD_K_PER_MASTER * eb_master)
-        COOLDOWN = _EB_COOLDOWN_BASE * (1.0 + _EB_COOL_K_PER_MASTER * eb_master)
-
-        # 안전 클램프
-        FZ_SCALE = max(0.95, min(1.60, FZ_SCALE))
-        TTC_TH = max(0.70 * (5.0 if not is_hw else 7.0), min(1.50 * (5.0 if not is_hw else 7.0), TTC_TH))
-        REL_CLOSE = max(0.30, min(1.50, REL_CLOSE))
-        HOLD_URB = max(0.6, min(1.8, HOLD_URB))
-        HOLD_HW = max(0.6, min(1.8, HOLD_HW))
-        COOLDOWN = max(0.4, min(1.2, COOLDOWN))
-
-        # === 도심: 지나치게 먼 EB 억제(덜 답답) 기본 보정 ===
-        if not is_hw:
-            FZ_SCALE *= 0.94  # 평시 약간 보수 축소(멀리서 걸리는 것 억제)
-
-        # === 도심 동적/패닉: '가속 중 급닫힘'일 때만 적극화 ===
-        city_dynamic = False
-        panic_close = False
-        dwell_ms = base_dwell_ms
-
-        if not is_hw:
-            accel_on = (accel_cmd > 0.20) or gas_pressed
-            fast_close = (v_rel < -2.0) and (x_lead < max(15.0, v_ego * 1.2))
-            hard_decel = (a_lead <= -0.8) or (vlead_drop >= 0.8)
-            very_close_t = (x_lead < max(10.0, v_ego * 0.8)) and (v_rel < -1.0)
-
-            aggr = eb_city_aggr
-            city_dynamic = accel_on and (fast_close or hard_decel or very_close_t)
-            panic_close = accel_on and (
-                    (v_rel < -3.0 and (x_lead / (-v_rel) if v_rel < -1e-3 else math.inf) < 3.0) or
-                    (a_lead <= -1.2) or
-                    (x_lead < max(8.0, v_ego * 0.6))
-            )
-
-            if city_dynamic:
-                FZ_SCALE *= (1.0 + _EB_CITY_FZ_ADD_BASE + _EB_CITY_FZ_ADD_PER_AGG * aggr)
-                TTC_TH *= (1.0 + _EB_CITY_TTC_ADD_BASE + _EB_CITY_TTC_ADD_PER_AGG * aggr)
-                REL_CLOSE *= (_EB_CITY_REL_MUL_BASE - _EB_CITY_REL_PER_AGG * min(1.0, aggr))
-                A_LEAD_TH = min(-0.01, A_LEAD_TH * (1.0 - (_EB_CITY_ALEAD_RELAX + _EB_CITY_ALEAD_PER_AGG * aggr)))
-                EB_LEAD_MAX_DIST *= (1.0 + _EB_CITY_LEADCONF_ADD)
-                dwell_ms = max(_EB_CITY_DWELL_MIN,
-                               base_dwell_ms * (1.0 - _EB_CITY_DWELL_K * aggr))
-
-            if panic_close:
-                FZ_SCALE *= (1.0 + _EB_PANIC_FZ_ADD)
-                TTC_TH *= (1.0 + _EB_PANIC_TTC_ADD)
-                REL_CLOSE *= _EB_PANIC_REL_MUL
-                A_LEAD_TH = min(-0.01, A_LEAD_TH * _EB_PANIC_ALEAD_MUL)
-                dwell_ms = max(_EB_PANIC_DWELL_MIN, dwell_ms * _EB_PANIC_DWELL_MUL)
-
-        # === 최종 거리 문턱 ===
-        fz_trigger_dist = (FZ_base_m + v_ego * FZ_gain_s) * FZ_SCALE
+        FZ_DIST_SCALE = float(getattr(self, "eb_forcezero_dist_scale", 1.30))
+        fz_trigger_dist = (FZ_base_m + v_ego * FZ_gain_s) * FZ_DIST_SCALE
 
         # === 기본 게이트 ===
         lead_confident = (lead_valid and (x_lead < EB_LEAD_MAX_DIST))
+
+        # 상대속도 기반 TTC
         ttc = (x_lead / (-v_rel)) if (v_rel < -1e-3) else math.inf
+
+        # 앞차 감속/닫힘 인지
         lead_slowing = (v_rel < -REL_CLOSE) or (a_lead <= A_LEAD_TH) or (vlead_drop >= 0.5)
+
+        # 거리 문턱
         near_enough = (x_lead < fz_trigger_dist)
 
         # === 케이스 점수 ===
@@ -1001,7 +891,6 @@ class DynamicFollow:
         cur_lim = ctx["speed_limit"]
         next_lim = ctx["speed_limit_ahead"]
         d_lim = ctx["dist_to_speed_limit"]
-
         if cur_lim and next_lim and (next_lim + 5.0 <= cur_lim):
             if d_lim is not None and d_lim < max(20.0, v_ego * (3.5 if is_hw else 2.5)):
                 case_score += 1.5;
@@ -1023,11 +912,13 @@ class DynamicFollow:
                 case_score += 1.2;
                 reasons.append("curve_ahead")
 
+        # 도시권에서 자주 나오는 "부드러운 닫힘"
         if (not is_hw) and (15.0 <= v_kph <= 60.0) and (12.0 <= x_lead <= 70.0) and (-2.5 <= v_rel <= -0.3) and (
                 a_lead > -0.8):
             case_score += 1.3;
             reasons.append("city_soft_close")
 
+        # 신호/정체
         if ctx["red_dist"] is not None:
             rd = float(ctx["red_dist"])
             if rd < max(12.0, v_ego * 2.0):
@@ -1040,37 +931,26 @@ class DynamicFollow:
                 reasons.append("jam_ahead")
 
         should_coast_base = lead_confident and near_enough and (lead_slowing or (ttc < TTC_TH))
-        should_coast_cases = (case_score >= (3.0 if is_hw else 2.0))
+        should_coast_cases = (case_score >= CASE_TH)
 
-        # === 운전자 의도(dwell) ===
-        need_frames = max(1, int(dwell_ms / 1000.0 * loop_hz))
-        if not hasattr(self, "_coast_release_frames"):
-            self._coast_release_frames = 0
-        if gas_pressed:
-            self._coast_release_frames = 0
-        else:
-            self._coast_release_frames = min(need_frames, self._coast_release_frames + 1)
-
-        driver_wants_coast = (self._coast_release_frames >= need_frames) and (accel_cmd <= 0.05)
-        if brake_pressed:
-            driver_wants_coast = True
-
-        emergency_coast = (not is_hw) and panic_close and allow_emerg and (accel_cmd <= 0.25)
-        should_coast_raw = (should_coast_base or should_coast_cases) and (driver_wants_coast or emergency_coast)
+        # === 최종 원시판단 + 운전자 의도 ===
+        should_coast_raw = (should_coast_base or should_coast_cases) and driver_wants_coast
 
         # === 히스테리시스 ===
-        hold_frames = max(1, int(((HOLD_URB if not is_hw else HOLD_HW)) * loop_hz))
-        cooldown_frames = max(1, int(COOLDOWN * loop_hz))
+        hold_frames = max(1, int(1.0 * loop_hz))
+        cooldown_frames = max(1, int(0.7 * loop_hz))
         arm_frames_need = max(1, int(0.25 * loop_hz))
 
         if not hasattr(self, "_fz_latch_frames"):    self._fz_latch_frames = 0
         if not hasattr(self, "_fz_cooldown_frames"): self._fz_cooldown_frames = 0
         if not hasattr(self, "_fz_arm_frames"):      self._fz_arm_frames = 0
 
+        # 쿨다운 중에는 암 금지
         if self._fz_cooldown_frames > 0:
             self._fz_cooldown_frames = max(0, self._fz_cooldown_frames - 1)
             should_coast_raw = False
 
+        # arm 적체
         if should_coast_raw:
             self._fz_arm_frames = min(arm_frames_need, self._fz_arm_frames + 1)
         else:
@@ -1083,7 +963,8 @@ class DynamicFollow:
 
         if latched:
             self._fz_latch_frames = max(0, self._fz_latch_frames - 1)
-            if gas_pressed:  # 운전자 가속 의도 재개 시 즉시 해제
+            # 운전자 가속 의도 재개 시 즉시 해제
+            if gas_pressed:
                 self._fz_latch_frames = 0
             if self._fz_latch_frames == 0:
                 self._fz_cooldown_frames = cooldown_frames
@@ -1091,7 +972,7 @@ class DynamicFollow:
         self.force_accel_zero = (self._fz_latch_frames > 0)
         self.engine_brake_active = self.force_accel_zero
 
-        # === 디버그 ===
+        # 디버그 사유 기록(있을 때만)
         try:
             if getattr(self, "debug", None) is not None:
                 self.debug.eb_reasons = {
@@ -1103,13 +984,6 @@ class DynamicFollow:
                     "lead_conf": bool(lead_confident),
                     "vrel": round(v_rel, 2),
                     "xlead": round(x_lead, 1),
-                    "city_dynamic": bool(city_dynamic),
-                    "panic_close": bool(panic_close),
-                    "dwell_ms": float(dwell_ms),
-                    "fz_dist": round(fz_trigger_dist, 1),
-                    "lead_conf_dist": round(EB_LEAD_MAX_DIST, 1),
-                    "master": eb_master,
-                    "city_aggr": eb_city_aggr,
                 }
         except Exception:
             pass
