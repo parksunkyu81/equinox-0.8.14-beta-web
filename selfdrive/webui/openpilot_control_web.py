@@ -1368,9 +1368,11 @@ def traffic_fetcher(stop_evt):
         t0 = time.perf_counter()
         try:
             data = fetch_traffic(lat, lon)
+            print("fetch_traffic data : ", data)
             fetch_ms = int((time.perf_counter() - t0) * 1000)
             last_fetch_ts = now  # 성공 시 현재 시각으로 마킹
         except Exception as e:
+            print("Error msg : ", e)
             fetch_ms = int((time.perf_counter() - t0) * 1000)
             data = {"features": [], "error": str(e)}
             # 실패 시 빠른 재시도(최대 15초 후 또는 간격의 25% 후)
