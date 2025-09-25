@@ -882,11 +882,9 @@ class Controls:
             actuators.accel = clip(actuators.accel, -3.0, 2.0)"""
 
             # 엔진브레이크 적용 accel = 0.0 (20250908)
-            if CS.vEgo > 0.0 and (bool(self.sm['dynamicFollowData'].forceAccelZero) or
-                                  bool(self.sm['dynamicFollowData'].engineBrake)):
+            if bool(self.sm['dynamicFollowData'].forceAccelZero):
                 actuators.accel = 0.0  # 차량 제어 명령 차단
                 self.comma_pedal = 0.0  # 표시도 0으로 맞춤
-                self.events.add(EventName.slowingDownSpeed)
 
             # ======================================================================================= #
 
