@@ -774,8 +774,6 @@ class DynamicFollow:
             eb_level = getattr(self, "eb_level", 1)
         eb_level = max(1, min(3, int(eb_level)))
 
-        print("eb_level : ",eb_level)
-
         SCALE = {
             1: dict(dist=1.00, ttc=1.00, rel_close=1.00, a_lead_off=0.00,
                     case_off=0.00, lead_dist=1.00, dwell=1.00, hold=1.00, cooldown=1.00, arm=1.00),

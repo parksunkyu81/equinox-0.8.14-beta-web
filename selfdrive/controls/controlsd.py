@@ -1231,6 +1231,8 @@ class Controls:
         #  accel force zero (20250914)
         controlsState.forceAccelZero = bool(self.sm['dynamicFollowData'].forceAccelZero)
 
+        controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
+
         controlsState.totalCameraOffset = totalCameraOffset
 
         lat_tuning = self.CP.lateralTuning.which()
