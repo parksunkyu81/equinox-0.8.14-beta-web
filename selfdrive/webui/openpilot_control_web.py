@@ -2361,6 +2361,8 @@ def update_json():
         "DynTR_TTCGain":"DynTR_TTCGain",
         "DynTR_MaxDeltaHW":"DynTR_MaxDeltaHW",
         "DynTR_MaxDeltaUrban":"DynTR_MaxDeltaUrban",
+
+        "EngineBrakeLevel": "EngineBrakeLevel",
     }
     for key, value in new_data.items():
         try:
@@ -2415,9 +2417,9 @@ def update_json():
                     iv = int(value)
                 except Exception:
                     iv = 1
-                iv = 1 if iv < 1 else (3 if iv > 3 else iv)
-                data[mapped] = iv
-                params.put(mapped, str(iv))
+                iv = max(1, min(3, iv))
+                data[mapped] = str(iv)
+                params.put(mapped, str(iv))  # ★ 반드시 put
 
             else:
                 data[mapped] = str(value)
@@ -2548,7 +2550,8 @@ def update_params():
     keys = ["AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
             "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
             # ★ 신규 키
-            "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban"]
+            "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
+            "EngineBrakeLevel"]
     for key in keys:
         if key not in new_data: continue
         val = new_data[key]
@@ -2594,6 +2597,15 @@ def update_params():
                 else:
                     norm = str(val)
                 data[key] = norm; params.put(key, norm)
+
+            elif key == "EngineBrakeLevel":
+                try:
+                    iv = int(val)
+                except Exception:
+                    iv = 1
+                iv = max(1, min(3, iv))  # 1~3으로 클램프
+                data[key] = str(iv)
+                params.put("EngineBrakeLevel", str(iv))  # ★ 컨트롤러가 읽는 저장소에 기록
 
         except Exception as e:
             print(f"Error updating {key}: {e}")
