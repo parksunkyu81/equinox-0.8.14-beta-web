@@ -1329,7 +1329,7 @@ def traffic_fetcher(stop_evt):
             last_latlon[0] is None
             or _approx_dist_m(lat, lon, last_latlon[0], last_latlon[1]) >= 20.0
         )
-        aged_out = (now - last_fetch_ts) >= TRAFFIC_UPDATE_INTERVAL  # 2분 폴백(모노토닉)
+        aged_out = (now - last_fetch_ts) >= TRAFFIC_UPDATE_INTERVAL  # 2분 폴백
 
         if not (moved_enough or aged_out):
             time.sleep(0.6)
@@ -1340,17 +1340,16 @@ def traffic_fetcher(stop_evt):
         try:
             data = fetch_traffic(lat, lon)
             fetch_ms = int((time.perf_counter() - t0) * 1000)
-            # 성공 시 정상 주기
             last_fetch_ts = now
         except Exception as e:
             fetch_ms = int((time.perf_counter() - t0) * 1000)
             data = {"features": [], "error": str(e)}
-            # ★ 실패 시엔 다음 재시도를 빠르게 (예: 15초 후)
+            # 실패 시 15초 후 재시도
             last_fetch_ts = now - (TRAFFIC_UPDATE_INTERVAL - 15)
 
         last_latlon = (lat, lon)
 
-        # ★ fetch → processor로 보내기 전에 feature 슬림화(메모리/CPU 절감)
+        # feature 슬림화
         try:
             feats = (data or {}).get("features", []) or []
             if feats:
@@ -1359,33 +1358,42 @@ def traffic_fetcher(stop_evt):
             else:
                 data = {"features": []}
         except Exception:
-            # 문제가 생겨도 최소 형태만 보냄
             data = {"features": []}
 
-        # 최신만 유지 (덮어쓰기)
+        # 큐 최신만 유지
         while not _fetch_q.empty():
             try:
                 _fetch_q.get_nowait()
             except queue.Empty:
                 break
 
+        # 추가 메타(모노토닉, 헤딩/스피드 스냅샷)
+        try:
+            gps_heading = last_gps_status.get("heading")
+            gps_speed_kph = last_gps_status.get("speed")
+        except Exception:
+            gps_heading = None
+            gps_speed_kph = None
+
         reason = "move" if moved_enough else "interval"
         _fetch_q.put({
-            "lat": lat, "lon": lon, "data": data, "fetchMs": fetch_ms,
+            "lat": lat, "lon": lon,
+            "heading": gps_heading, "speedKph": gps_speed_kph,
+            "mono": now,  # ★ 모노토닉 타임스탬프
+            "data": data, "fetchMs": fetch_ms,
             "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
             "reason": reason,
         })
 
-        # fetch 루프에서도 가끔 하우스키핑
         _soft_housekeeping(force=False)
+
 
 def traffic_processor(stop_evt):
     """CPU 연산 전담(저우선/예산 가드) + 객체 정리/하우스키핑 통합."""
-    import gc  # 안전하게 내부 import
+    import gc
 
-    # GC 트리거 기준(보수적)
-    GC_HEAVY_PROC_MS = 200       # 한 루프 처리시간이 200ms↑면 즉시 GC
-    GC_HEAVY_FEATURES = 1500     # 피처 개수가 많으면 즉시 GC
+    GC_HEAVY_PROC_MS = 200
+    GC_HEAVY_FEATURES = 1500
 
     try:
         os.nice(10)
@@ -1399,46 +1407,61 @@ def traffic_processor(stop_evt):
         sys0    = _read_proc_stat()
         wall_t0 = datetime.now(KST)
 
-        # 주기적 소프트 하우스키핑(캐시 트림 + LRU 캐시 조건부 clear + gc.collect)
-        try: _soft_housekeeping(force=False)
-        except Exception: pass
-
-        # GPS 확인
-        lat, lon = get_current_gps()
-        if lat is None or lon is None:
-            p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
-            total_ms = int((time.perf_counter() - loop_t0)*1000)
-            latest_traffic = {"features": [], "meta": {
-                "reason": "no_gps",
-                "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                "fetchMs": 0, "procMs": 0, "totalMs": total_ms,
-                "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
-            }}
-            # GPS 없는 구간에서도 가끔 정리
-            try:
-                if total_ms > GC_HEAVY_PROC_MS: gc.collect()
-                _soft_housekeeping(force=False)
-            except Exception:
-                pass
-            time.sleep(1.0)
-            continue
+        try:
+            _soft_housekeeping(force=False)
+        except Exception:
+            pass
 
         # 최신 fetch 수신(없으면 잠깐 대기)
         try:
             pkt = _fetch_q.get(timeout=0.5)
         except queue.Empty:
-            # 대기 중에도 가벼운 정리
-            try: _soft_housekeeping(force=False)
-            except Exception: pass
+            try:
+                _soft_housekeeping(force=False)
+            except Exception:
+                pass
             time.sleep(0.2)
             continue
 
-        fetch_ms = pkt.get("fetchMs", 0)
+        # ==== ★ 여기부터는 반드시 패킷 좌표 사용! ====
+        lat = pkt.get("lat")
+        lon = pkt.get("lon")
+        if lat is None or lon is None:
+            # 패킷 이상 → 스킵
+            time.sleep(0.2)
+            continue
+
+        fetch_mono = pkt.get("mono")
+        fetch_reason = pkt.get("reason", "-")
+        fetch_ms = int(pkt.get("fetchMs", 0))
+
         data     = pkt.get("data", {}) or {}
         features = data.get("features", []) or []
-        pkt = None  # 큐 아이템 참조 해제
+        pkt = None  # 참조 해제
 
-        # 후보 축소
+        # (옵션) 스테일 패킷/위치 이탈 방지
+        try:
+            now_mono = time.monotonic()
+            pkt_age_ms = None if fetch_mono is None else int((now_mono - fetch_mono) * 1000)
+        except Exception:
+            pkt_age_ms = None
+
+        # 현재 GPS와 너무 멀어졌으면(100m↑) 패킷 폐기
+        try:
+            cur_lat, cur_lon = get_current_gps()
+            far_away = (cur_lat is not None and cur_lon is not None and
+                        _approx_dist_m(lat, lon, cur_lat, cur_lon) > 100.0)
+        except Exception:
+            far_away = False
+
+        if pkt_age_ms is not None and pkt_age_ms > 3000:
+            # 3초 넘게 지난 패킷은 버림(주행 중 좌표 불일치 방지)
+            continue
+        if far_away:
+            # 현재 위치와 100m↑ 벌어지면 버림
+            continue
+
+        # 후보 축소(패킷 좌표 기준)
         t_proc0 = time.perf_counter()
         cand = _select_candidates(features, lat, lon,
                                   topk=CANDIDATE_TOPK,
@@ -1466,6 +1489,8 @@ def traffic_processor(stop_evt):
                 }],
                 "meta": {
                     "reason": "no_candidates",
+                    "fetchReason": fetch_reason,
+                    "pktAgeMs": pkt_age_ms,
                     "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
                     "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
                     "featuresCount": len(features),
@@ -1474,11 +1499,9 @@ def traffic_processor(stop_evt):
             }
             payload = _ensure_location_fields(payload, lat, lon,
                          prev_payload = latest_traffic if isinstance(latest_traffic, dict) else None)
-
             latest_traffic = payload
             _store_last(lat, lon, payload)
 
-            # 큰 객체/참조 해제 + 조건부 GC + 하우스키핑
             try:
                 if (total_ms > GC_HEAVY_PROC_MS) or (len(features) > GC_HEAVY_FEATURES):
                     gc.collect()
@@ -1496,7 +1519,7 @@ def traffic_processor(stop_evt):
             time.sleep(_adaptive_interval(v_mps))
             continue
 
-        # 통계 계산(가중 평균 속도, 혼잡/도로 타입)
+        # 통계 계산
         weighted_speed_sum = 0.0
         congestion_counts = {0:0.0,1:0.0,2:0.0,3:0.0,4:0.0}
         road_type_counts = {}
@@ -1507,7 +1530,6 @@ def traffic_processor(stop_evt):
         best_seg = None
         best_idx = None
 
-        # 정밀 단계: Top-K에 대해서만 최소거리 계산(스트라이드/조기중단)
         for d_coarse, f, coords_list in cand:
             props = f.get("properties", {}) or {}
             seg = coords_list[0]
@@ -1533,7 +1555,6 @@ def traffic_processor(stop_evt):
             if int((time.perf_counter() - t_proc0)*1000) > CPU_BUDGET_MS:
                 break
 
-        # 결과 구성
         avg_speed = None; max_congestion = None; most_common_road_type = None
         if total_weight > 0.0:
             avg_speed = round(weighted_speed_sum / total_weight, 2)
@@ -1541,7 +1562,7 @@ def traffic_processor(stop_evt):
             if road_type_counts:
                 most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
 
-        # 명명 단계(예산 내에서만 수행)
+        # 지명화(패킷 좌표 기준)
         start_name = None; end_name = None; local_dong = None
         name_t0 = time.perf_counter()
         if best_seg is not None and best_idx is not None and int((time.perf_counter()-t_proc0)*1000) <= CPU_BUDGET_MS:
@@ -1552,7 +1573,10 @@ def traffic_processor(stop_evt):
                 local_dong = _dong_at(lon, lat)
                 _dong_cache[rk] = local_dong
 
-            gps_heading = last_gps_status.get("heading")
+            try:
+                gps_heading = last_gps_status.get("heading")
+            except Exception:
+                gps_heading = None
             seg_brg = _seg_bearing_for_idx(best_seg, best_idx)
             forward_step = +1
             if gps_heading is not None and seg_brg is not None:
@@ -1574,7 +1598,6 @@ def traffic_processor(stop_evt):
             start_name = (local_dong or prop_s or dominant)
             end_name   = (prop_e or dominant or local_dong)
 
-        # 로컬/역지오 보완
         if local_dong is None:
             if int((time.perf_counter()-t_proc0)*1000) <= (CPU_BUDGET_MS + NAME_BUDGET_MS):
                 local_dong = reverse_geocode_name(lon, lat)
@@ -1602,6 +1625,9 @@ def traffic_processor(stop_evt):
                 "procMs": proc_ms,
             }],
             "meta": {
+                "reason": "ok",
+                "fetchReason": fetch_reason,
+                "pktAgeMs": pkt_age_ms,
                 "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
                 "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
                 "featuresCount": len(features),
@@ -1619,21 +1645,17 @@ def traffic_processor(stop_evt):
               f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms "
               f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) "
               f"feats={len(features)} cand={len(cand)} "
-              f"avgSpeed={avg_speed} nearestSpeed={best_spd_log} minDist={min_dist_log}m")
+              f"avgSpeed={avg_speed} nearestSpeed={best_spd_log} minDist={min_dist_log}m "
+              f"pktAgeMs={pkt_age_ms} reason={fetch_reason}")
 
-        # 큰 로컬 컬렉션/참조 즉시 해제 → 다음 GC에서 회수 용이
+        # 정리
         try:
             feats_cnt = len(features)
         except Exception:
             feats_cnt = 0
-        features = None
-        cand = None
-        best_seg = None
-        best_props = None
-        road_type_counts = None
-        congestion_counts = None
+        features = None; cand = None; best_seg = None; best_props = None
+        road_type_counts = None; congestion_counts = None
 
-        # 처리 시간이 길었거나 피처가 너무 많았으면 즉시 GC
         try:
             if (total_ms > GC_HEAVY_PROC_MS) or (feats_cnt > GC_HEAVY_FEATURES):
                 gc.collect()
@@ -1641,12 +1663,13 @@ def traffic_processor(stop_evt):
         except Exception:
             pass
 
-        # 속도 기반 적응형 주기 (km/h -> m/s)
+        # 속도 기반 적응형 주기
         try:
             v_mps = float(last_gps_status.get("speed") or 0.0) / 3.6
         except Exception:
             v_mps = 0.0
         time.sleep(_adaptive_interval(v_mps))
+
 
 
 # ----------------------- 통합 업데이터(시동/종료용) -----------------------
