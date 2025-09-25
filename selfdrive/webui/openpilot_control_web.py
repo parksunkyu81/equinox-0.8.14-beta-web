@@ -1206,7 +1206,7 @@ def traffic_fetcher(stop_evt):
 
         t0 = time.perf_counter()
 
-        print("TRAFFIC_UPDATE_INTERVAL :", aged_out)
+        #print("TRAFFIC_UPDATE_INTERVAL :", aged_out)
 
         try:
            data = fetch_traffic(lat, lon)
@@ -1251,8 +1251,8 @@ def traffic_processor(stop_evt):
         # GPS 확인
         lat, lon = get_current_gps()
 
-        print("lat :",lat)
-        print("lon :", lon)
+        #print("lat :",lat)
+        #print("lon :", lon)
 
         if lat is None or lon is None:
             p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
@@ -1266,7 +1266,7 @@ def traffic_processor(stop_evt):
             time.sleep(1.0)
             continue
 
-        # 최근 결과 재사용 시도
+        # 최근 결과 재사용 시도 (위도,경도가 지난거랑 동일하면 그걸로 그냥 씀)
         """reused = _maybe_reuse_result(lat, lon)
         print("reused : ", reused)
 
@@ -1301,7 +1301,7 @@ def traffic_processor(stop_evt):
                                   topk=CANDIDATE_TOPK,
                                   radius_m=CANDIDATE_RADIUS_M)
 
-        print("cand : ", cand)
+        #print("cand : ", cand)
 
         if not cand:
             proc_ms = int((time.perf_counter() - t_proc0) * 1000)
