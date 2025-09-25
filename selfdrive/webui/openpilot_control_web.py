@@ -1294,6 +1294,9 @@ def traffic_processor(stop_evt):
         cand = _select_candidates(features, lat, lon,
                                   topk=CANDIDATE_TOPK,
                                   radius_m=CANDIDATE_RADIUS_M)
+
+        print("cand : ", cand)
+
         if not cand:
             proc_ms = int((time.perf_counter() - t_proc0) * 1000)
             total_ms = int((time.perf_counter() - loop_t0) * 1000)
