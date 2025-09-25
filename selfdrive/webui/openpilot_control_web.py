@@ -54,6 +54,23 @@ LRU_FORCE_CLEAR_INTERVAL_S = 1800   # 강제 lru_cache 비우기 주기(30분)
 _last_housekeep_ts = 0.0
 _last_lru_clear_ts = 0.0
 
+# =========================[ 튜닝 파라미터 - 반드시 상단에 ]=========================
+CANDIDATE_TOPK          = 120      # 후보 축소 K (3741 → 120)
+CANDIDATE_RADIUS_M      = 1800     # 후보 반경(대표점 기준)
+STRIDE_NEAR_M           = 8
+STRIDE_MID_M            = 18
+STRIDE_FAR_M            = 35
+MAX_POINTS_PER_SEG      = 64
+MIN_MOVE_M              = 40
+REUSE_WINDOW_S          = 8
+CPU_BUDGET_MS           = 45
+NAME_BUDGET_MS          = 25
+ADAPT_MIN_INTERVAL_S    = 1.5
+ADAPT_MAX_INTERVAL_S    = 4.0
+SPEED_FAST_THRESHOLD    = 18.0   # m/s ~= 65km/h
+SPEED_SLOW_THRESHOLD    = 5.0    # m/s ~= 18km/h
+# ===============================================================================#
+
 def _read_meminfo_kb():
     """현재 프로세스 메모리 사용량(kB) 요약."""
     rss = vms = None
