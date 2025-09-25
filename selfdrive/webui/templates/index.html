@@ -181,6 +181,21 @@ input[type="range"][data-readonly] {
   <div class="small">* 가속 응답을 +0/5/10/15%로 상향합니다.</div>
 </div>
 
+<!-- Engine Brake Level (아래를 accelBoost 레이어 바로 밑에 붙이기) -->
+<div class="layer" style="margin-top:12px">
+  <label for="engineBrakeLevel" style="display:block;font-weight:600;margin-bottom:6px;">
+    Engine Brake Level
+  </label>
+  <select id="engineBrakeLevel" style="min-width:160px;">
+    <option value="1">1 (Default)</option>
+    <option value="2">2</option>
+    <option value="3">3</option>
+  </select>
+  <small style="display:block;color:#777;margin-top:4px;">
+    더 높을수록 엔진브레이크가 더 적극적으로 동작합니다.
+  </small>
+</div>
+
 <div class="section-box">
   <h2>Accel Profile</h2>
   <div id="accel_buttons"></div>
@@ -465,6 +480,41 @@ async function triggerDriverFeelIfProfileChanged(){
     await loadDriverFeel();
   }
 }
+
+// 현재 값 로드
+async function loadEngineBrakeLevel() {
+  try {
+    const res = await fetch('/api/params/EngineBrakeLevel');
+    if (!res.ok) throw new Error('get failed');
+    const js = await res.json();
+    const v = (js && js.value) ? js.value : '1';
+    document.getElementById('engineBrakeLevel').value = v;
+  } catch (e) {
+    // 서버에 값이 없으면 1로 표시
+    document.getElementById('engineBrakeLevel').value = '1';
+    console.warn('EngineBrakeLevel load failed:', e);
+  }
+}
+
+// 변경 시 즉시 서버로 전송 (JSON)
+async function saveEngineBrakeLevel(v) {
+  try {
+    await fetch('/api/params/EngineBrakeLevel', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ value: String(v) })
+    });
+  } catch (e) {
+    console.error('EngineBrakeLevel save failed:', e);
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  loadEngineBrakeLevel();
+  document.getElementById('engineBrakeLevel').addEventListener('change', (ev) => {
+    saveEngineBrakeLevel(ev.target.value);
+  });
+});
 
 function normalizeDriverFeel(j){
   // 안전한 정규화
