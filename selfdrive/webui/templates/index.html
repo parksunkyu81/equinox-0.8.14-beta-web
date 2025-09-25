@@ -485,10 +485,10 @@ async function loadEngineBrakeLevel() {
     if (!res.ok) throw new Error('get failed');
     const js = await res.json();
     const v = (js && js.value) ? js.value : '1';
-    document.getElementById('engineBrakeLevel').value = v;
+    document.getElementById('engineBrakeLevel_select').value = v;
   } catch (e) {
     // 서버에 값이 없으면 1로 표시
-    document.getElementById('engineBrakeLevel').value = '1';
+    document.getElementById('engineBrakeLevel_select').value = '1';
     console.warn('EngineBrakeLevel load failed:', e);
   }
 }
@@ -508,7 +508,7 @@ async function saveEngineBrakeLevel(v) {
 
 document.addEventListener('DOMContentLoaded', () => {
   loadEngineBrakeLevel();
-  document.getElementById('engineBrakeLevel').addEventListener('change', (ev) => {
+  document.getElementById('engineBrakeLevel_select').addEventListener('change', (ev) => {
     saveEngineBrakeLevel(ev.target.value);
   });
 });
