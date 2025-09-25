@@ -1250,6 +1250,8 @@ def traffic_processor(stop_evt):
 
         # GPS 확인
         lat, lon = get_current_gps()
+        print("lat :",lat)
+        print("lon :", lon)
         if lat is None or lon is None:
             p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
             total_ms = int((time.perf_counter() - loop_t0)*1000)
