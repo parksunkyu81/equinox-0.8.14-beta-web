@@ -1377,6 +1377,9 @@ def traffic_processor(stop_evt):
             }
         }
 
+        prev_payload = latest_traffic if isinstance(latest_traffic, dict) else None
+        payload = _ensure_location_fields(payload, lat, lon, prev_payload=prev_payload)
+
         latest_traffic = payload
         _store_last(lat, lon, payload)
 
@@ -1720,6 +1723,62 @@ def _rate_limit_seconds():
         return 35
     return 45
 
+# 위치 문자열 생성 폴백
+def _fmt_coord(lat, lon, nd=5):
+    try:
+        return f"{round(lat, nd)},{round(lon, nd)}"
+    except:
+        return "-"
+
+def _ensure_location_fields(payload, lat, lon, prev_payload=None):
+    """
+    payload["features"][0] 내의 localDong/startNodeName/endNodeName을
+    항상 채우도록 보정합니다.
+    """
+    if not payload or not payload.get("features"):
+        return payload
+
+    f0 = payload["features"][0]
+    # 1차: 현재 값
+    local_dong = f0.get("localDong")
+    sname      = f0.get("startNodeName")
+    ename      = f0.get("endNodeName")
+
+    # 2차: 이전 결과(재사용 불가 상황에서도 값만 폴백으로 가져옴)
+    if (not local_dong or local_dong == "-") and prev_payload and prev_payload.get("features"):
+        local_dong = prev_payload["features"][0].get("localDong") or local_dong
+    if (not sname or sname == "-") and prev_payload and prev_payload.get("features"):
+        sname = prev_payload["features"][0].get("startNodeName") or sname
+    if (not ename or ename == "-") and prev_payload and prev_payload.get("features"):
+        ename = prev_payload["features"][0].get("endNodeName") or ename
+
+    # 3차: 역지오/동 찾기 시도(가벼운 쪽 먼저)
+    if not local_dong or local_dong == "-":
+        try:
+            # 아주 가벼운 동 추정이 있다면 우선
+            local_dong = _dong_at(lon, lat) or local_dong
+        except:
+            pass
+    if (not local_dong or local_dong == "-") and callable(globals().get("reverse_geocode_name", None)):
+        try:
+            local_dong = reverse_geocode_name(lon, lat) or local_dong
+        except:
+            pass
+
+    # 4차: 그래도 비면 좌표 문자열로 보장
+    if not local_dong or local_dong == "-":
+        local_dong = _fmt_coord(lat, lon)
+
+    # start/end도 최소 보장
+    if not sname or sname == "-":
+        sname = local_dong
+    if not ename or ename == "-":
+        ename = local_dong
+
+    f0["localDong"]     = local_dong
+    f0["startNodeName"] = sname
+    f0["endNodeName"]   = ename
+    return payload
 
 
 # --------- 운전자 성향 → 콤마페달/제동 파라미터 매핑 ---------
