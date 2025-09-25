@@ -11,7 +11,7 @@ def main():
   shutdown_count = 0
   device_state_sock = messaging.sub_sock('deviceState')
 
-  while 1:
+  """while 1:
     msg = messaging.recv_sock(device_state_sock, wait=True)
     if msg is not None:
       if not msg.deviceState.usbOnline and not msg.deviceState.started:
@@ -26,7 +26,7 @@ def main():
     if shutdown_count >= shutdown_at > 0:
       os.system('LD_LIBRARY_PATH="" svc power shutdown')
 
-    time.sleep(5)
+    time.sleep(5)"""
 
 
 if __name__ == "__main__":
