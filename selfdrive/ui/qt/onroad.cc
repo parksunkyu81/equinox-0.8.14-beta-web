@@ -1658,7 +1658,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   QString strTR; strTR.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
   QString strIsHighway = QString("Road type : %1").arg(isHighwayStr);
 
-  QString engineBrakeLevel; engineBrakeLevel.sprintf("Engine Brake Level : %d", engineBrakeLevel);
+  QString strEngineBrakeLevel; engineBrakeLevel.sprintf("Engine Brake Level : %d", engineBrakeLevel);
 
   // --- draw ---
   configFont(p, "Open Sans", 35, "Bold");
@@ -1695,7 +1695,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   // 5) 엔진브레이크 레벨 (주황색)
   bottom_y += 60;
   textRect = QRect(text_x, bottom_y, textWidth, textHeight);
-  p.drawText(textRect, Qt::AlignLeft, engineBrakeLevel);
+  p.drawText(textRect, Qt::AlignLeft, strEngineBrakeLevel);
 }
 
 
