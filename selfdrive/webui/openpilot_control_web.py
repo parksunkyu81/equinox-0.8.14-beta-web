@@ -1250,8 +1250,10 @@ def traffic_processor(stop_evt):
 
         # GPS 확인
         lat, lon = get_current_gps()
+
         print("lat :",lat)
         print("lon :", lon)
+
         if lat is None or lon is None:
             p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
             total_ms = int((time.perf_counter() - loop_t0)*1000)
@@ -1266,6 +1268,8 @@ def traffic_processor(stop_evt):
 
         # 최근 결과 재사용 시도
         reused = _maybe_reuse_result(lat, lon)
+        print("reused : ", reused)
+
         if reused is not None:
            # 재사용하더라도, 이름 필드가 "-" 이거나 비어 있으면 현 좌표로 강제 채움
            prev_payload = reused if isinstance(reused, dict) else None
@@ -1278,6 +1282,7 @@ def traffic_processor(stop_evt):
            except Exception:
                v_mps = 0.0
            time.sleep(_adaptive_interval(v_mps))
+           print("if reused is not None : continue")
            continue
 
         # 최신 fetch 수신(없으면 잠깐 대기)
