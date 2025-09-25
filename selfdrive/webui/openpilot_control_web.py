@@ -6,7 +6,7 @@ from flask import Flask, jsonify, request, render_template, stream_with_context,
 from common.params import Params
 import os
 import math
-import requests
+import requests, queue
 import cereal.messaging as messaging
 import datetime
 from datetime import datetime, timezone, timedelta
@@ -1032,198 +1032,376 @@ def _cpu_metrics(proc_t0, wall_t0, sys0):
     return round(proc_core_pct, 1), round(proc_total_pct, 1), (round(sys_pct, 1) if sys_pct is not None else None)
 
 
-def traffic_updater():
-    global latest_traffic
-    while True:
-        loop_t0 = time.perf_counter()
-        proc_t0 = time.process_time()
-        sys0    = _read_proc_stat()           # ★ 시스템 CPU 스냅샷
-        wall_t0 = datetime.now(KST)
+# =========================[ 튜닝 파라미터 ]=========================
+CANDIDATE_TOPK          = 120      # 후보 축소 K (3741 → 120)
+CANDIDATE_RADIUS_M      = 1800     # 후보 반경(대표점 기준), 넓히면 정확↑/부하↑
+STRIDE_NEAR_M           = 8        # 0~300m에서 점 간격(고정밀)
+STRIDE_MID_M            = 18       # 300~900m
+STRIDE_FAR_M            = 35       # 900m+
+MAX_POINTS_PER_SEG      = 64       # 세그당 최대 샘플 포인트 수
+MIN_MOVE_M              = 40       # 이 거리 미만 이동이면 결과 재사용
+REUSE_WINDOW_S          = 8        # 이 시간 이내면 결과 재사용
+CPU_BUDGET_MS           = 45       # 한 주기 처리 예산(명명 단계 전)
+NAME_BUDGET_MS          = 25       # 명명(동/노드) 예산
+ADAPT_MIN_INTERVAL_S    = 1.5      # 최소 주기(빠른 주행)
+ADAPT_MAX_INTERVAL_S    = 4.0      # 최대 주기(정지/저속)
+SPEED_FAST_THRESHOLD    = 18.0     # m/s ~= 65km/h
+SPEED_SLOW_THRESHOLD    = 5.0      # m/s ~= 18km/h
+# ================================================================
 
+# ----- 내부 상태 캐시 -----
+_last_result = {"ts": 0.0, "lat": None, "lon": None, "payload": None}
+_dong_cache = {}          # (lon,lat)->dong 문자열 캐시(라운딩 키)
+_name_cache = {}          # (poly_id, idx, fwd)->(start,end,dominant) 캐시(선택)
+
+# ----- 도우미: 근사 거리(소구면 equirectangular) -----
+def _approx_dist_m(lat1, lon1, lat2, lon2):
+    # 위경도 (deg) → 근사 m; 소구간에서 하버사인보다 빠름
+    DEG2RAD = math.pi/180.0
+    x = (lon2 - lon1) * DEG2RAD * math.cos((lat1 + lat2) * 0.5 * DEG2RAD)
+    y = (lat2 - lat1) * DEG2RAD
+    return 6371000.0 * math.sqrt(x*x + y*y)
+
+def _round_key(x, nd=4):  # 캐시 키 간단 라운딩
+    return None if x is None else round(float(x), nd)
+
+def _segment_representative(seg):
+    # 대표점: 빠르게 first/last 평균(centroid보다 저렴)
+    if not seg: return None
+    a = seg[0]; b = seg[-1]
+    # seg의 point는 [lon,lat] 또는 [x,y] 가정
+    lon = (a[0]+b[0]) * 0.5
+    lat = (a[1]+b[1]) * 0.5
+    return (lat, lon)
+
+def _decide_stride(dist_m):
+    if dist_m <= 300: return STRIDE_NEAR_M
+    if dist_m <= 900: return STRIDE_MID_M
+    return STRIDE_FAR_M
+
+def _segment_min_dist_strided(seg, lat, lon, stride_m, max_pts=MAX_POINTS_PER_SEG):
+    # 폴리라인 점들 간격을 stride_m 근사로 샘플링하여 최소 거리 계산
+    # seg: [[lon,lat], ...]
+    if not seg: return float('inf'), None, None
+    n = len(seg)
+    if n == 1:
+        p = seg[0]
+        return _approx_dist_m(lat, lon, p[1], p[0]), 0, p
+
+    # 누적거리 기반 샘플링
+    sampled = []
+    last = seg[0]
+    sampled.append((0, last))
+    walked = 0.0
+    for i in range(1, n):
+        cur = seg[i]
+        d = _approx_dist_m(last[1], last[0], cur[1], cur[0])
+        walked += d
+        if walked >= stride_m:
+            sampled.append((i, cur))
+            walked = 0.0
+            if len(sampled) >= max_pts: break
+        last = cur
+    if sampled[-1][0] != n-1:
+        sampled.append((n-1, seg[-1]))
+
+    best = float('inf'); best_idx = None; best_pt = None
+    for idx, p in sampled:
+        d = _approx_dist_m(lat, lon, p[1], p[0])
+        if d < best:
+            best = d; best_idx = idx; best_pt = p
+        # 조기 중단: 매우 근접하면 더 볼 필요 없음
+        if best <= 6.0: break
+    return best, best_idx, best_pt
+
+def _select_candidates(features, lat, lon, topk=CANDIDATE_TOPK, radius_m=CANDIDATE_RADIUS_M):
+    # 각 feature에서 간단 대표점 하나만 추려 coarse distance 계산 → 상위 K만 반환
+    # geometry->coordinates 는 segments_from_coords 로 분해 가정
+    cand = []
+    for f in features:
+        props = f.get("properties", {}) or {}
+        geom  = f.get("geometry", {}) or {}
+        coords_list = segments_from_coords(geom.get("coordinates", []))
+        if not coords_list: continue
+        # 여러 세그 중 대표점 하나만 빠르게
+        rep = _segment_representative(coords_list[0])
+        if not rep: continue
+        d = _approx_dist_m(lat, lon, rep[0], rep[1])
+        if d <= radius_m:
+            cand.append((d, f, coords_list))
+    if not cand: return []
+    cand.sort(key=lambda x: x[0])
+    return cand[:topk]
+
+def _maybe_reuse_result(lat, lon):
+    now = time.time()
+    lr  = _last_result
+    if lr["payload"] is None: return None
+    if (now - lr["ts"]) > REUSE_WINDOW_S: return None
+    if lr["lat"] is None or lr["lon"] is None: return None
+    if _approx_dist_m(lat, lon, lr["lat"], lr["lon"]) > MIN_MOVE_M: return None
+    return lr["payload"]
+
+def _store_last(lat, lon, payload):
+    _last_result["ts"]  = time.time()
+    _last_result["lat"] = lat
+    _last_result["lon"] = lon
+    _last_result["payload"] = payload
+
+def _adaptive_interval(veh_speed_mps):
+    if veh_speed_mps is None: return ADAPT_MAX_INTERVAL_S
+    if veh_speed_mps >= SPEED_FAST_THRESHOLD: return ADAPT_MIN_INTERVAL_S
+    if veh_speed_mps <= SPEED_SLOW_THRESHOLD: return ADAPT_MAX_INTERVAL_S
+    # 선형 보간
+    r = (veh_speed_mps - SPEED_SLOW_THRESHOLD) / (SPEED_FAST_THRESHOLD - SPEED_SLOW_THRESHOLD)
+    return ADAPT_MAX_INTERVAL_S + (ADAPT_MIN_INTERVAL_S - ADAPT_MAX_INTERVAL_S) * max(0.0, min(1.0, r))
+
+# ----------------------- Producer / Consumer ------------------------
+_fetch_q   = queue.Queue(maxsize=1)   # 최신만 유지 (덮어쓰기)
+_result_q  = queue.Queue(maxsize=1)
+
+def traffic_fetcher(stop_evt):
+    """HTTP fetch 전담(저우선). ETag/304 활용은 fetch_traffic 내부에서 구현 권장."""
+    try:
+        os.nice(10)
+    except Exception:
+        pass
+    last_latlon = (None, None)
+    while not stop_evt.is_set():
         lat, lon = get_current_gps()
         if lat is None or lon is None:
-            # CPU 측정(처리구간만)
+            time.sleep(1.0)
+            continue
+        # 동일 좌표 연속 fetch 방지: 약간 이동 시에만 가져오기
+        if last_latlon[0] is not None and _approx_dist_m(lat, lon, last_latlon[0], last_latlon[1]) < 20.0:
+            time.sleep(0.6); continue
+
+        t0 = time.perf_counter()
+        try:
+            data = fetch_traffic(lat, lon)  # 내부에서 세션/압축/304 대응
+        except Exception as e:
+            data = {"features": [], "error": str(e)}
+        fetch_ms = int((time.perf_counter() - t0) * 1000)
+
+        # 최신만 남기기
+        while not _fetch_q.empty():
+            try: _fetch_q.get_nowait()
+            except queue.Empty: break
+
+        _fetch_q.put({
+            "lat": lat, "lon": lon, "data": data, "fetchMs": fetch_ms,
+            "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
+        })
+        last_latlon = (lat, lon)
+
+def traffic_processor(stop_evt):
+    """CPU 연산 전담(저우선/예산 가드)."""
+    try:
+        os.nice(10)
+    except Exception:
+        pass
+
+    global latest_traffic
+    while not stop_evt.is_set():
+        loop_t0 = time.perf_counter()
+        proc_t0 = time.process_time()
+        sys0    = _read_proc_stat()
+        wall_t0 = datetime.now(KST)
+
+        # GPS 확인
+        lat, lon = get_current_gps()
+        if lat is None or lon is None:
             p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
-            total_ms = int((time.perf_counter() - loop_t0) * 1000)
+            total_ms = int((time.perf_counter() - loop_t0)*1000)
             latest_traffic = {"features": [], "meta": {
                 "reason": "no_gps",
                 "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
                 "fetchMs": 0, "procMs": 0, "totalMs": total_ms,
                 "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
             }}
-            print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} reason=no_gps "
-                  f"totalMs={total_ms}ms cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct})")
-            time.sleep(max(0.0, TRAFFIC_UPDATE_INTERVAL - (time.perf_counter() - loop_t0)))
+            time.sleep(1.0)
             continue
 
-        fetch_ms = 0
-        proc_ms  = 0
+        # 최근 결과 재사용 시도
+        reused = _maybe_reuse_result(lat, lon)
+        if reused is not None:
+            latest_traffic = reused
+            time.sleep( _adaptive_interval(last_gps_status.get("speed")) )
+            continue
+
+        # 최신 fetch 수신(없으면 잠깐 대기)
         try:
-            t_fetch0 = time.perf_counter()
-            data = fetch_traffic(lat, lon)
-            fetch_ms = int((time.perf_counter() - t_fetch0) * 1000)
+            pkt = _fetch_q.get(timeout=0.5)
+        except queue.Empty:
+            time.sleep(0.2)
+            continue
 
-            t_proc0 = time.perf_counter()
-            features = data.get("features", [])
-            if not features:
-                proc_ms = int((time.perf_counter() - t_proc0) * 1000)
-                # CPU 측정
-                p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
-                total_ms = int((time.perf_counter() - loop_t0) * 1000)
-                latest_traffic = {"features": [], "meta": {
-                    "reason": "no_features",
-                    "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                    "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
-                    "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
-                }}
-                print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} reason=no_features "
-                      f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms "
-                      f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct})")
-                time.sleep(max(0.0, TRAFFIC_UPDATE_INTERVAL - (time.perf_counter() - loop_t0)))
-                continue
+        fetch_ms = pkt.get("fetchMs", 0)
+        data     = pkt.get("data", {}) or {}
+        features = data.get("features", []) or []
 
-            weighted_speed_sum = 0.0
-            congestion_counts = {0:0,1:0,2:0,3:0,4:0}
-            road_type_counts = {}
-            total_weight = 0.0
+        # 후보 축소
+        t_proc0 = time.perf_counter()
+        cand = _select_candidates(features, lat, lon,
+                                  topk=CANDIDATE_TOPK,
+                                  radius_m=CANDIDATE_RADIUS_M)
+        if not cand:
+            proc_ms  = int((time.perf_counter() - t_proc0)*1000)
+            total_ms = int((time.perf_counter() - loop_t0)*1000)
+            p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
+            latest_traffic = {"features": [], "meta": {
+                "reason": "no_candidates",
+                "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
+                "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
+                "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct},
+                "featuresCount": len(features)
+            }}
+            _store_last(lat, lon, latest_traffic)
+            time.sleep( _adaptive_interval(last_gps_status.get("speed")) )
+            continue
 
-            global_min_dist = float('inf')
-            best_props = None
-            best_seg = None
-            best_idx = None
+        # 통계 계산(가중 평균 속도, 혼잡/도로 타입)
+        weighted_speed_sum = 0.0
+        congestion_counts = {0:0.0,1:0.0,2:0.0,3:0.0,4:0.0}
+        road_type_counts = {}
+        total_weight = 0.0
 
-            for f in features:
-                props = f.get("properties", {}) or {}
-                geom  = f.get("geometry", {}) or {}
-                coords_list = segments_from_coords(geom.get("coordinates", []))
+        global_min_dist = float('inf')
+        best_props = None
+        best_seg = None
+        best_idx = None
 
-                min_dist = float('inf'); nearest_seg = None; nearest_idx = None
-                for seg in coords_list:
-                    for i, point in enumerate(seg):
-                        plat, plon = point[1], point[0]
-                        dist = haversine(lat, lon, plat, plon)
-                        if dist < min_dist:
-                            min_dist = dist; nearest_seg = seg; nearest_idx = i
+        # 정밀 단계: Top-K에 대해서만 최소거리 계산(스트라이드/조기중단)
+        for d_coarse, f, coords_list in cand:
+            props = f.get("properties", {}) or {}
+            seg = coords_list[0]  # 가장 대표적인 첫 구간만 정밀(부하↓). 필요시 상위 2~3개 세그 확장 가능
+            stride = _decide_stride(d_coarse)
+            dmin, idx, _pt = _segment_min_dist_strided(seg, lat, lon, stride_m=stride)
 
-                if min_dist <= 1000.0:
-                    if min_dist < global_min_dist:
-                        global_min_dist = min_dist
-                        best_props = props; best_seg = nearest_seg; best_idx = nearest_idx
+            if dmin <= 1000.0:
+                w = 1.0 / (dmin + 1.0)
+                total_weight += w
+                sp = props.get("speed")
+                if sp is not None:
+                    try: weighted_speed_sum += float(sp)*w
+                    except: pass
+                cg = props.get("congestion")
+                if cg in congestion_counts: congestion_counts[cg] += w
+                rt = props.get("roadType")
+                if rt: road_type_counts[rt] = road_type_counts.get(rt, 0.0) + w
 
-                    w = 1.0 / (min_dist + 1.0)
-                    total_weight += w
-                    sp = props.get("speed")
-                    if sp is not None:
-                        try: weighted_speed_sum += float(sp) * w
-                        except: pass
-                    cg = props.get("congestion")
-                    if cg in congestion_counts: congestion_counts[cg] += w
-                    rt = props.get("roadType")
-                    if rt: road_type_counts[rt] = road_type_counts.get(rt, 0.0) + w
+                if dmin < global_min_dist:
+                    global_min_dist = dmin
+                    best_props = props; best_seg = seg; best_idx = idx
 
-            if total_weight > 0.0:
-                avg_speed = round(weighted_speed_sum / total_weight, 2)
-                max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
+            # CPU 예산 가드: 너무 오래 걸리면 요약만
+            if int((time.perf_counter() - t_proc0)*1000) > CPU_BUDGET_MS:
+                break
+
+        # 결과 구성
+        avg_speed = None; max_congestion = None; most_common_road_type = None
+        if total_weight > 0.0:
+            avg_speed = round(weighted_speed_sum / total_weight, 2)
+            max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
+            if road_type_counts:
                 most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
 
-                start_name = None; end_name = None
-                local_dong = _dong_at(lon, lat)
-
-                if best_seg is not None and best_idx is not None:
-                    gps_heading = last_gps_status.get("heading")
-                    seg_brg = _seg_bearing_for_idx(best_seg, best_idx)
-                    forward_step = +1
-                    if gps_heading is not None and seg_brg is not None:
-                        diff = abs(seg_brg - float(gps_heading)) % 360.0
-                        diff = diff if diff <= 180.0 else 360.0 - diff
-                        forward_step = +1 if diff <= 90.0 else -1
-                    elif seg_brg is not None:
-                        forward_step = +1
-
-                    step_m = globals().get("LOCAL_NAMING_RANGE_M", 120)
-                    _walk_along_polyline(best_seg, best_idx,  forward_step,  step_m)
-                    _walk_along_polyline(best_seg, best_idx, -forward_step,  step_m)
-
-                    prop_s, prop_e = (None, None)
-                    if best_props:
-                        prop_s, prop_e = _pick_node_names_from_props(best_props)
-                    dominant = _dong_majority_along(best_seg, best_idx, forward_step, lon, lat)
-                    start_name = (local_dong or prop_s or dominant)
-                    end_name   = (prop_e or dominant or local_dong)
-
-                if not start_name:
-                    start_name = local_dong or reverse_geocode_name(lon, lat) or "-"
-                if not end_name:
-                    end_name = local_dong or "-"
-
-                proc_ms  = int((time.perf_counter() - t_proc0) * 1000)
-                total_ms = int((time.perf_counter() - loop_t0) * 1000)
-
-                # ★ CPU 측정(처리구간만)
-                p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
-
-                latest_traffic = {
-                    "features": [{
-                        "speed": avg_speed,
-                        "nearestSpeed": best_props.get("speed") if best_props else None,
-                        "congestion": max_congestion,
-                        "roadType": most_common_road_type,
-                        "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                        "distance": None if global_min_dist == float('inf') else round(global_min_dist),
-                        "startNodeName": start_name,
-                        "endNodeName": end_name,
-                        "localDong": local_dong,
-                        "execMs": total_ms,
-                        "fetchMs": fetch_ms,
-                        "procMs": proc_ms,
-                    }],
-                    "meta": {
-                        "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                        "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
-                        "featuresCount": len(features),
-                        "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
-                    }
-                }
-
-                min_dist_log = "-" if global_min_dist == float('inf') else str(round(global_min_dist))
-                best_spd_log = best_props.get("speed") if best_props else None
-                print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} OK "
-                      f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms "
-                      f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) "
-                      f"feats={len(features)} avgSpeed={avg_speed} nearestSpeed={best_spd_log} "
-                      f"minDist={min_dist_log}m")
+        # 명명 단계(예산 내에서만 수행)
+        start_name = None; end_name = None; local_dong = None
+        name_t0 = time.perf_counter()
+        if best_seg is not None and best_idx is not None and int((time.perf_counter()-t_proc0)*1000) <= CPU_BUDGET_MS:
+            # 동 캐시
+            rk = (_round_key(lon, 4), _round_key(lat, 4))
+            if rk in _dong_cache:
+                local_dong = _dong_cache[rk]
             else:
-                proc_ms  = int((time.perf_counter() - t_proc0) * 1000)
-                total_ms = int((time.perf_counter() - loop_t0) * 1000)
-                p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
-                latest_traffic = {"features": [], "meta": {
-                    "reason": "no_weight",
-                    "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                    "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
-                    "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
-                }}
-                print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} reason=no_weight "
-                      f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms "
-                      f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) "
-                      f"feats={len(features)}")
+                local_dong = _dong_at(lon, lat)
+                _dong_cache[rk] = local_dong
 
-        except Exception as e:
-            total_ms = int((time.perf_counter() - loop_t0) * 1000)
-            p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
-            print("[Traffic update error]", e)
-            print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} reason=exception "
-                  f"fetchMs=~ procMs=~ totalMs={total_ms}ms "
-                  f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) error={e}")
-            latest_traffic = {"features": [], "meta": {
-                "reason": "exception", "error": str(e),
+            gps_heading = last_gps_status.get("heading")
+            seg_brg = _seg_bearing_for_idx(best_seg, best_idx)
+            forward_step = +1
+            if gps_heading is not None and seg_brg is not None:
+                diff = abs(seg_brg - float(gps_heading)) % 360.0
+                diff = diff if diff <= 180.0 else 360.0 - diff
+                forward_step = +1 if diff <= 90.0 else -1
+
+            step_m = globals().get("LOCAL_NAMING_RANGE_M", 120)
+            # 시간 예산 체크(명명 루틴은 무거울 수 있음)
+            if int((time.perf_counter() - name_t0)*1000) <= NAME_BUDGET_MS:
+                _walk_along_polyline(best_seg, best_idx,  forward_step,  step_m)
+                _walk_along_polyline(best_seg, best_idx, -forward_step,  step_m)
+            prop_s, prop_e = (None, None)
+            if best_props and int((time.perf_counter() - name_t0)*1000) <= NAME_BUDGET_MS:
+                prop_s, prop_e = _pick_node_names_from_props(best_props)
+            dominant = None
+            if int((time.perf_counter() - name_t0)*1000) <= NAME_BUDGET_MS:
+                dominant = _dong_majority_along(best_seg, best_idx, forward_step, lon, lat)
+
+            start_name = (local_dong or prop_s or dominant)
+            end_name   = (prop_e or dominant or local_dong)
+
+        # 로컬/역지오 보완
+        if local_dong is None:
+            # 가벼운 역지오(시간 예산 넘으면 skip)
+            if int((time.perf_counter()-t_proc0)*1000) <= (CPU_BUDGET_MS + NAME_BUDGET_MS):
+                local_dong = reverse_geocode_name(lon, lat)
+
+        proc_ms  = int((time.perf_counter() - t_proc0)*1000)
+        total_ms = int((time.perf_counter() - loop_t0)*1000)
+        p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
+
+        min_dist_log = "-" if global_min_dist == float('inf') else str(round(global_min_dist))
+        best_spd_log = best_props.get("speed") if best_props else None
+
+        payload = {
+            "features": [{
+                "speed": avg_speed,
+                "nearestSpeed": best_spd_log,
+                "congestion": max_congestion,
+                "roadType": most_common_road_type,
+                "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                "distance": None if global_min_dist == float('inf') else round(global_min_dist),
+                "startNodeName": start_name or "-",
+                "endNodeName": end_name or (local_dong or "-"),
+                "localDong": local_dong or "-",
+                "execMs": total_ms,
+                "fetchMs": fetch_ms,
+                "procMs": proc_ms,
+            }],
+            "meta": {
                 "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                "fetchMs": 0, "procMs": 0, "totalMs": total_ms,
+                "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
+                "featuresCount": len(features),
                 "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
-            }}
+            }
+        }
 
-        # 주기 보정 슬립(처리 시간 제외)
-        time.sleep(max(0.0, TRAFFIC_UPDATE_INTERVAL - (time.perf_counter() - loop_t0)))
+        latest_traffic = payload
+        _store_last(lat, lon, payload)
 
+        print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} OK "
+              f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms "
+              f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) "
+              f"feats={len(features)} cand={len(cand)} "
+              f"avgSpeed={avg_speed} nearestSpeed={best_spd_log} minDist={min_dist_log}m")
+
+        # 속도 기반 적응형 주기
+        time.sleep( _adaptive_interval( last_gps_status.get("speed") ) )
+
+# ----------------------- 통합 업데이터(시동/종료용) -----------------------
+def start_traffic_pipeline():
+    stop_evt = threading.Event()
+    t1 = threading.Thread(target=traffic_fetcher,   args=(stop_evt,), daemon=True)
+    t2 = threading.Thread(target=traffic_processor, args=(stop_evt,), daemon=True)
+    t1.start(); t2.start()
+    return stop_evt, (t1, t2)
+
+def stop_traffic_pipeline(stop_evt, threads):
+    stop_evt.set()
+    for th in threads:
+        try: th.join(timeout=1.0)
+        except: pass
 
 
 # ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
@@ -2134,8 +2312,11 @@ def save_params(data):
 
 # ------------------ 서버 실행 ------------------
 def main():
+    # 앱/서비스 초기화 시점에 한 번만
+    stop_evt, threads = start_traffic_pipeline()
+
     threading.Thread(target=gps_listener, daemon=True).start()
-    threading.Thread(target=traffic_updater, daemon=True).start()
+    #threading.Thread(target=traffic_updater, daemon=True).start()
     threading.Thread(target=sm_updater, daemon=True).start()
     threading.Thread(target=_heartbeat_writer, daemon=True).start()   # ★ 추가
     threading.Thread(target=driving_metrics_updater, daemon=True).start()  # ★ 추가
