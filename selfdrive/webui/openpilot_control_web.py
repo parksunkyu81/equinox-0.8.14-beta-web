@@ -2468,7 +2468,7 @@ def set_engine_brake_level():
 
     return jsonify({"ok": True, "value": str(iv)})
 
-
+@app.route("/gps_stream")
 def gps_stream():
     # 튜닝 파라미터
     THRESH_SPEED_KMH = 0.2     # 속도 변화 임계
