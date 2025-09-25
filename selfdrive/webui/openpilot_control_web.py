@@ -1213,6 +1213,8 @@ def traffic_fetcher(stop_evt):
             # ★ 실패 시엔 다음 재시도를 빠르게 (예: 15초 후)
             last_fetch_ts = now - (TRAFFIC_UPDATE_INTERVAL - 15)
 
+        # ★ 여기서 항상 fetch_ms 계산 (성공/실패 공통)
+        fetch_ms = int((time.perf_counter() - t0) * 1000)
         last_latlon = (lat, lon)
 
         # (선택) 왜 호출했는지 남기고 싶다면 패킷에 이유 포함
