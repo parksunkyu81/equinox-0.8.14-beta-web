@@ -1658,7 +1658,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   QString strTR; strTR.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
   QString strIsHighway = QString("Road type : %1").arg(isHighwayStr);
 
-  QString strEngineBrakeLevel; engineBrakeLevel.sprintf("Engine Brake Level : %d", engineBrakeLevel);
+  QString strEngineBrakeLevel; strEngineBrakeLevel.sprintf("Engine Brake Level : %d", engineBrakeLevel);
 
   // --- draw ---
   configFont(p, "Open Sans", 35, "Bold");
