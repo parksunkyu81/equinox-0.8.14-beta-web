@@ -14,7 +14,8 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from functools import lru_cache  # ★ 추가
 from collections import deque     # ★ 추가
-
+# ★ 추가: 누수 방지/하우스키핑 유틸
+import gc
 import logging
 
 # Flask/Werkzeug access log 끄기(200 OK 줄들 제거)
@@ -43,6 +44,117 @@ ROLLBACK_FILE = "/data/openpilot/selfdrive/webui/last_apply.json"
 _last_apply_ts = 0.0            # 최근 적용 시각
 _last_apply_thread = None       # 스톨가드 쓰레드 핸들
 
+
+# 캐시/하우스키핑 정책
+DONG_CACHE_SOFT_MAX = 2048          # _dong_cache 소프트 상한
+NAME_CACHE_SOFT_MAX = 2048          # _name_cache 소프트 상한 (현재 미사용이어도 정리)
+MEM_HOUSEKEEPING_INTERVAL_S = 60    # 주기적 소프트 클리어
+LRU_FORCE_CLEAR_INTERVAL_S = 1800   # 강제 lru_cache 비우기 주기(30분)
+
+_last_housekeep_ts = 0.0
+_last_lru_clear_ts = 0.0
+
+def _read_meminfo_kb():
+    """현재 프로세스 메모리 사용량(kB) 요약."""
+    rss = vms = None
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):  # Resident Set Size
+                    rss = int(line.split()[1])
+                elif line.startswith("VmSize:"):  # Address space
+                    vms = int(line.split()[1])
+    except Exception:
+        pass
+    return {"VmRSS_kb": rss, "VmSize_kb": vms}
+
+def _trim_dict_cache(d: dict, keep: int):
+    """삽입 순서 보존(dict는 3.7+에서 보존). 앞쪽(오래된 것) 제거."""
+    if not isinstance(d, dict):
+        return
+    n = len(d)
+    if n <= keep:
+        return
+    drop = n - keep
+    for k in list(d.keys())[:drop]:
+        d.pop(k, None)
+
+def _soft_housekeeping(force=False):
+    """전역/캐시/GC 주기적 정리."""
+    global _last_housekeep_ts, _last_lru_clear_ts, _dong_cache, _name_cache
+    now = time.time()
+    if not force and (now - _last_housekeep_ts) < MEM_HOUSEKEEPING_INTERVAL_S:
+        return
+
+    # 소프트 트림: dict 기반 캐시
+    try:
+        _trim_dict_cache(_dong_cache, keep=min(DONG_CACHE_SOFT_MAX, 1024))
+    except Exception:
+        pass
+    try:
+        _trim_dict_cache(_name_cache, keep=min(NAME_CACHE_SOFT_MAX, 1024))
+    except Exception:
+        pass
+
+    # 주기적으로 LRU 캐시 완전 비우기
+    if force or (now - _last_lru_clear_ts) >= LRU_FORCE_CLEAR_INTERVAL_S:
+        try: _reverse_geocode_cached.cache_clear()
+        except Exception: pass
+        try: _reverse_geocode_info_cached.cache_clear()
+        except Exception: pass
+        _last_lru_clear_ts = now
+
+    # 가비지 컬렉션
+    try: gc.collect()
+    except Exception: pass
+
+    _last_housekeep_ts = now
+
+def _prefilter_features_for_queue(features, lat, lon,
+                                  topk=CANDIDATE_TOPK*2,
+                                  radius_m=int(CANDIDATE_RADIUS_M*1.5)):
+    """
+    fetcher 단계에서 아주 가벼운 '대표점 거리'로 1차 필터링.
+    processor가 다룰 feature 수/메모리를 줄여 CPU/메모리 부담을 완화.
+    """
+    if not features:
+        return []
+    cand = []
+    for f in features:
+        props = f.get("properties", {}) or {}
+        geom  = f.get("geometry", {}) or {}
+        coords_list = segments_from_coords(geom.get("coordinates", []))
+        if not coords_list:
+            continue
+        rep = _segment_representative(coords_list[0])
+        if not rep:
+            continue
+        d = _approx_dist_m(lat, lon, rep[0], rep[1])
+        if d <= radius_m:
+            cand.append((d, f))
+    if not cand:
+        return []
+    cand.sort(key=lambda x: x[0])
+    # 메모리 줄이기: 꼭 필요한 키만 유지(불필요한 메타 제거)
+    trimmed = []
+    for _, f in cand[:topk]:
+        props = f.get("properties", {}) or {}
+        geom  = f.get("geometry", {}) or {}
+        trimmed.append({
+            "properties": {
+                # processor에서 사용하는 키들만 보존
+                "speed": props.get("speed"),
+                "congestion": props.get("congestion"),
+                "roadType": props.get("roadType"),
+                "startNodeName": props.get("startNodeName") or props.get("fromNodeName"),
+                "endNodeName":   props.get("endNodeName")   or props.get("toNodeName"),
+            },
+            "geometry": {
+                "type": geom.get("type"),
+                "coordinates": geom.get("coordinates", []),
+            }
+        })
+    return trimmed
 
 def _read_boot_id() -> str:
     # 리눅스/안드로이드 공통: 부팅마다 바뀌는 식별자
@@ -1195,8 +1307,8 @@ def traffic_fetcher(stop_evt):
 
         now = tmono()
         moved_enough = (
-                last_latlon[0] is None
-                or _approx_dist_m(lat, lon, last_latlon[0], last_latlon[1]) >= 20.0
+            last_latlon[0] is None
+            or _approx_dist_m(lat, lon, last_latlon[0], last_latlon[1]) >= 20.0
         )
         aged_out = (now - last_fetch_ts) >= TRAFFIC_UPDATE_INTERVAL  # 2분 폴백(모노토닉)
 
@@ -1205,37 +1317,57 @@ def traffic_fetcher(stop_evt):
             continue
 
         t0 = time.perf_counter()
-
-        #print("TRAFFIC_UPDATE_INTERVAL :", aged_out)
-
+        fetch_ms = 0
         try:
-           data = fetch_traffic(lat, lon)
-           last_fetch_ts = now  # 성공 시 정상 주기
+            data = fetch_traffic(lat, lon)
+            fetch_ms = int((time.perf_counter() - t0) * 1000)
+            # 성공 시 정상 주기
+            last_fetch_ts = now
         except Exception as e:
+            fetch_ms = int((time.perf_counter() - t0) * 1000)
             data = {"features": [], "error": str(e)}
             # ★ 실패 시엔 다음 재시도를 빠르게 (예: 15초 후)
             last_fetch_ts = now - (TRAFFIC_UPDATE_INTERVAL - 15)
 
-        # ★ 여기서 항상 fetch_ms 계산 (성공/실패 공통)
-        fetch_ms = int((time.perf_counter() - t0) * 1000)
         last_latlon = (lat, lon)
 
-        # (선택) 왜 호출했는지 남기고 싶다면 패킷에 이유 포함
-        reason = "move" if moved_enough else "interval"
+        # ★ fetch → processor로 보내기 전에 feature 슬림화(메모리/CPU 절감)
+        try:
+            feats = (data or {}).get("features", []) or []
+            if feats:
+                feats = _prefilter_features_for_queue(feats, lat, lon)
+                data = {"features": feats}
+            else:
+                data = {"features": []}
+        except Exception:
+            # 문제가 생겨도 최소 형태만 보냄
+            data = {"features": []}
+
+        # 최신만 유지 (덮어쓰기)
         while not _fetch_q.empty():
             try:
                 _fetch_q.get_nowait()
             except queue.Empty:
                 break
 
+        reason = "move" if moved_enough else "interval"
         _fetch_q.put({
             "lat": lat, "lon": lon, "data": data, "fetchMs": fetch_ms,
             "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-            "reason": reason,  # ★ 선택
+            "reason": reason,
         })
 
+        # fetch 루프에서도 가끔 하우스키핑
+        _soft_housekeeping(force=False)
+
 def traffic_processor(stop_evt):
-    """CPU 연산 전담(저우선/예산 가드)."""
+    """CPU 연산 전담(저우선/예산 가드) + 객체 정리/하우스키핑 통합."""
+    import gc  # 안전하게 내부 import
+
+    # GC 트리거 기준(보수적)
+    GC_HEAVY_PROC_MS = 200       # 한 루프 처리시간이 200ms↑면 즉시 GC
+    GC_HEAVY_FEATURES = 1500     # 피처 개수가 많으면 즉시 GC
+
     try:
         os.nice(10)
     except Exception:
@@ -1248,12 +1380,12 @@ def traffic_processor(stop_evt):
         sys0    = _read_proc_stat()
         wall_t0 = datetime.now(KST)
 
+        # 주기적 소프트 하우스키핑(캐시 트림 + LRU 캐시 조건부 clear + gc.collect)
+        try: _soft_housekeeping(force=False)
+        except Exception: pass
+
         # GPS 확인
         lat, lon = get_current_gps()
-
-        #print("lat :",lat)
-        #print("lon :", lon)
-
         if lat is None or lon is None:
             p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
             total_ms = int((time.perf_counter() - loop_t0)*1000)
@@ -1263,37 +1395,29 @@ def traffic_processor(stop_evt):
                 "fetchMs": 0, "procMs": 0, "totalMs": total_ms,
                 "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
             }}
+            # GPS 없는 구간에서도 가끔 정리
+            try:
+                if total_ms > GC_HEAVY_PROC_MS: gc.collect()
+                _soft_housekeeping(force=False)
+            except Exception:
+                pass
             time.sleep(1.0)
             continue
-
-        # 최근 결과 재사용 시도 (위도,경도가 지난거랑 동일하면 그걸로 그냥 씀)
-        """reused = _maybe_reuse_result(lat, lon)
-        print("reused : ", reused)
-
-        if reused is not None:
-           # 재사용하더라도, 이름 필드가 "-" 이거나 비어 있으면 현 좌표로 강제 채움
-           prev_payload = reused if isinstance(reused, dict) else None
-           fixed = _ensure_location_fields(dict(reused), lat, lon, prev_payload=prev_payload)
-           latest_traffic = fixed
-           _store_last(lat, lon, fixed)
-           # km/h -> m/s 변환 후 적응형 슬립
-           try:
-               v_mps = float(last_gps_status.get("speed") or 0.0) / 3.6
-           except Exception:
-               v_mps = 0.0
-           time.sleep(_adaptive_interval(v_mps))
-           continue"""
 
         # 최신 fetch 수신(없으면 잠깐 대기)
         try:
             pkt = _fetch_q.get(timeout=0.5)
         except queue.Empty:
+            # 대기 중에도 가벼운 정리
+            try: _soft_housekeeping(force=False)
+            except Exception: pass
             time.sleep(0.2)
             continue
 
         fetch_ms = pkt.get("fetchMs", 0)
         data     = pkt.get("data", {}) or {}
         features = data.get("features", []) or []
+        pkt = None  # 큐 아이템 참조 해제
 
         # 후보 축소
         t_proc0 = time.perf_counter()
@@ -1301,14 +1425,11 @@ def traffic_processor(stop_evt):
                                   topk=CANDIDATE_TOPK,
                                   radius_m=CANDIDATE_RADIUS_M)
 
-        #print("cand : ", cand)
-
         if not cand:
             proc_ms = int((time.perf_counter() - t_proc0) * 1000)
             total_ms = int((time.perf_counter() - loop_t0) * 1000)
             p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
 
-            # 최소 정보라도 채워서 UI가 "지역명"을 항상 표시하도록 구성
             payload = {
                 "features": [{
                     "speed": None,
@@ -1319,7 +1440,7 @@ def traffic_processor(stop_evt):
                     "distance": None,
                     "startNodeName": "-",
                     "endNodeName": "-",
-                    "localDong": "-",  # 아래 보정에서 채워짐
+                    "localDong": "-",
                     "execMs": total_ms,
                     "fetchMs": fetch_ms,
                     "procMs": proc_ms,
@@ -1333,11 +1454,22 @@ def traffic_processor(stop_evt):
                 }
             }
             payload = _ensure_location_fields(payload, lat, lon,
-                                    prev_payload = latest_traffic if isinstance(latest_traffic, dict) else None)
+                         prev_payload = latest_traffic if isinstance(latest_traffic, dict) else None)
 
             latest_traffic = payload
             _store_last(lat, lon, payload)
-            # ★ _adaptive_interval는 m/s 기준이므로 변환 필요
+
+            # 큰 객체/참조 해제 + 조건부 GC + 하우스키핑
+            try:
+                if (total_ms > GC_HEAVY_PROC_MS) or (len(features) > GC_HEAVY_FEATURES):
+                    gc.collect()
+                features = None
+                cand = None
+                _soft_housekeeping(force=False)
+            except Exception:
+                pass
+
+            # 속도 기반 적응형 슬립
             try:
                 v_mps = float(last_gps_status.get("speed") or 0.0) / 3.6
             except Exception:
@@ -1359,7 +1491,7 @@ def traffic_processor(stop_evt):
         # 정밀 단계: Top-K에 대해서만 최소거리 계산(스트라이드/조기중단)
         for d_coarse, f, coords_list in cand:
             props = f.get("properties", {}) or {}
-            seg = coords_list[0]  # 가장 대표적인 첫 구간만 정밀(부하↓). 필요시 상위 2~3개 세그 확장 가능
+            seg = coords_list[0]
             stride = _decide_stride(d_coarse)
             dmin, idx, _pt = _segment_min_dist_strided(seg, lat, lon, stride_m=stride)
 
@@ -1379,7 +1511,6 @@ def traffic_processor(stop_evt):
                     global_min_dist = dmin
                     best_props = props; best_seg = seg; best_idx = idx
 
-            # CPU 예산 가드: 너무 오래 걸리면 요약만
             if int((time.perf_counter() - t_proc0)*1000) > CPU_BUDGET_MS:
                 break
 
@@ -1395,7 +1526,6 @@ def traffic_processor(stop_evt):
         start_name = None; end_name = None; local_dong = None
         name_t0 = time.perf_counter()
         if best_seg is not None and best_idx is not None and int((time.perf_counter()-t_proc0)*1000) <= CPU_BUDGET_MS:
-            # 동 캐시
             rk = (_round_key(lon, 4), _round_key(lat, 4))
             if rk in _dong_cache:
                 local_dong = _dong_cache[rk]
@@ -1412,7 +1542,6 @@ def traffic_processor(stop_evt):
                 forward_step = +1 if diff <= 90.0 else -1
 
             step_m = globals().get("LOCAL_NAMING_RANGE_M", 120)
-            # 시간 예산 체크(명명 루틴은 무거울 수 있음)
             if int((time.perf_counter() - name_t0)*1000) <= NAME_BUDGET_MS:
                 _walk_along_polyline(best_seg, best_idx,  forward_step,  step_m)
                 _walk_along_polyline(best_seg, best_idx, -forward_step,  step_m)
@@ -1428,7 +1557,6 @@ def traffic_processor(stop_evt):
 
         # 로컬/역지오 보완
         if local_dong is None:
-            # 가벼운 역지오(시간 예산 넘으면 skip)
             if int((time.perf_counter()-t_proc0)*1000) <= (CPU_BUDGET_MS + NAME_BUDGET_MS):
                 local_dong = reverse_geocode_name(lon, lat)
 
@@ -1474,12 +1602,33 @@ def traffic_processor(stop_evt):
               f"feats={len(features)} cand={len(cand)} "
               f"avgSpeed={avg_speed} nearestSpeed={best_spd_log} minDist={min_dist_log}m")
 
+        # 큰 로컬 컬렉션/참조 즉시 해제 → 다음 GC에서 회수 용이
+        try:
+            feats_cnt = len(features)
+        except Exception:
+            feats_cnt = 0
+        features = None
+        cand = None
+        best_seg = None
+        best_props = None
+        road_type_counts = None
+        congestion_counts = None
+
+        # 처리 시간이 길었거나 피처가 너무 많았으면 즉시 GC
+        try:
+            if (total_ms > GC_HEAVY_PROC_MS) or (feats_cnt > GC_HEAVY_FEATURES):
+                gc.collect()
+            _soft_housekeeping(force=False)
+        except Exception:
+            pass
+
         # 속도 기반 적응형 주기 (km/h -> m/s)
         try:
             v_mps = float(last_gps_status.get("speed") or 0.0) / 3.6
         except Exception:
-             v_mps = 0.0
+            v_mps = 0.0
         time.sleep(_adaptive_interval(v_mps))
+
 
 # ----------------------- 통합 업데이터(시동/종료용) -----------------------
 def start_traffic_pipeline():
@@ -2436,6 +2585,21 @@ def driving_metrics():
 @app.route("/driver_feel", methods=["GET"])
 def driver_feel():
     return jsonify(_compute_driver_feel())
+
+@app.route("/debug/meminfo", methods=["GET"])
+def debug_meminfo():
+    return jsonify({"mem": _read_meminfo_kb(),
+                    "dong_cache": len(_dong_cache),
+                    "name_cache": len(_name_cache)})
+
+@app.route("/debug/cleanup", methods=["POST"])
+def debug_cleanup():
+    before = _read_meminfo_kb()
+    _soft_housekeeping(force=True)
+    after = _read_meminfo_kb()
+    return jsonify({"status": "ok", "before": before, "after": after,
+                    "dong_cache": len(_dong_cache),
+                    "name_cache": len(_name_cache)})
 
 def load_params():
     data = {}
