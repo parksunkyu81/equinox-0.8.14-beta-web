@@ -762,18 +762,16 @@ class DynamicFollow:
     # ===[DROP-IN 교체] EB(coast) 트리거 고도화 버전 ===============================
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None, eb_level=None):
         """
-        Engine Brake(=force_accel_zero) 트리거 로직(개선본)
-        - EB 레벨(1~3) 지원: 1=기본/균형, 2=조금 적극, 3=가장 적극
-        - 가속 의지/저속 상황에서 '멍때림' 방지:
-          * driver_wants_coast 게이트 엄격화(가변 임계 + 최소 dwell)
-          * '앞차 감속/닫힘'은 2개 이상 신호 동시 만족 시 EB
-          * 저속 구간 hold 시간 단축
-          * Early-Release: 상황 해소/가속 의지 시 즉시 해제 + 짧은 쿨다운
-        반환: 부드럽게 보정된 TR 값(TR_new)
+        Engine Brake (=force_accel_zero) 트리거 로직(개선본 + 미니멀 게이트 통합)
+        - EB 레벨(1~3) 지원
+        - 멍때림 완화(저속 hold/cooldown 단축, Early-Release, Anti-stall)
+        - eb_minimal_checks=True: 핵심 4가지만 체크(운전자 의도/거리/닫힘/저속차단) → EB 더 잘 걸림
+          False: 기존(보수) 게이트/케이스점수/리드신뢰도 사용
+        반환: 보정된 TR 값(TR_new)
         """
-        import math
+        import math, time
 
-        # ----- EB 레벨 결정: 인자 > self.eb_level > 기본 1 -----
+        # ===== EB 레벨 =====
         if eb_level is None:
             eb_level = getattr(self, "eb_level", 1)
         try:
@@ -782,7 +780,6 @@ class DynamicFollow:
             eb_level = 1
         eb_level = 1 if eb_level < 1 else (3 if eb_level > 3 else eb_level)
 
-        # 레벨별 스케일
         SCALE = {
             1: dict(dist=1.00, ttc=1.00, rel_close=1.00, a_lead_off=0.00,
                     case_off=0.00, lead_dist=1.00, dwell=1.00, hold=1.00, cooldown=1.00, arm=1.00),
@@ -793,7 +790,7 @@ class DynamicFollow:
         }
         S = SCALE[eb_level]
 
-        # === 입력 ===
+        # ===== 입력 =====
         v_ego = float(getattr(self.car_data, "v_ego", 0.0))  # m/s
         a_ego = float(getattr(self.car_data, "a_ego", 0.0))  # m/s^2
         x_lead_raw = float(getattr(self.lead_data, "x_lead", 9e9))  # m
@@ -803,15 +800,17 @@ class DynamicFollow:
         v_kph = v_ego * 3.6
 
         gas_pressed = bool(getattr(self.car_data, "gas_pressed", False))
-        accel_cmd = float(getattr(self, "accel_cmd", 0.0))
+        accel_cmd_raw = float(getattr(self, "accel_cmd", 0.0))
+        accel_des = float(getattr(self, "accel_cmd_desired", getattr(self, "accel_cmd_plan", accel_cmd_raw)))
 
-        # --- 운전자 의도: 엑셀 off + release dwell(가변 임계) ---
         loop_hz = float(getattr(self, "loop_hz", 50.0))
+        try:
+            now = sec_since_boot()
+        except NameError:
+            now = time.monotonic()
 
-        # accel_cmd 임계: 저속일수록 더 엄격(작은 값에서만 coast로 인정)
-        accel_cmd_th = 0.02 if v_kph < 30.0 else 0.04
-
-        # dwell 프레임: 파라미터(기본 150ms) × 최소 200ms 보장 × 레벨 스케일
+        # ===== 운전자 coast 의지(dwell + 가변 임계) =====
+        accel_cmd_th = 0.03 if v_kph < 30.0 else 0.05
         release_need_frames = max(1, int(getattr(self, "eb_coast_release_ms", 150) / 1000.0 * loop_hz))
         release_need_frames = max(release_need_frames, int(0.20 * loop_hz))  # 최소 200ms
         release_need_frames = max(1, int(release_need_frames * S['dwell']))  # 레벨 스케일
@@ -822,22 +821,23 @@ class DynamicFollow:
             self._coast_release_frames = 0
         else:
             self._coast_release_frames = min(release_need_frames, self._coast_release_frames + 1)
-        driver_wants_coast = (self._coast_release_frames >= release_need_frames) and (accel_cmd <= accel_cmd_th)
 
-        # 저속에서는 의미 적음 → 즉시 해제
+        driver_wants_coast = (self._coast_release_frames >= release_need_frames) and (accel_des <= accel_cmd_th)
+
+        # 저속 차단
         if v_kph < 5.0:
             self.engine_brake_active = False
             self.force_accel_zero = False
             return TR_target
 
-        # === 컨텍스트 ===
+        # ===== 컨텍스트 =====
         try:
             ctx = self._collect_optional_ctx() or {}
         except Exception:
             ctx = {}
         is_hw = bool(ctx.get("is_highway", False))
 
-        # === 리드 EMA ===
+        # ===== 리드 EMA =====
         alpha = 0.35
         if not hasattr(self, "_ema_x_lead"):
             self._ema_x_lead = x_lead_raw
@@ -853,17 +853,14 @@ class DynamicFollow:
         a_lead = float(self._ema_a_lead)
         v_rel = v_lead - v_ego
 
-        # 최근 리드 속도 변화(0.6s 윈도우)
-        now = sec_since_boot()
+        # 최근 리드 속도 변화(0.6s)
         if not hasattr(self, "_v_lead_hist"):
             self._v_lead_hist = []
         self._v_lead_hist.append((now, v_lead))
         self._v_lead_hist = [(t, v) for (t, v) in self._v_lead_hist if now - t <= 0.6]
-        vlead_drop = 0.0
-        if len(self._v_lead_hist) >= 2:
-            vlead_drop = self._v_lead_hist[0][1] - self._v_lead_hist[-1][1]  # +면 감소
+        vlead_drop = (self._v_lead_hist[0][1] - self._v_lead_hist[-1][1]) if len(self._v_lead_hist) >= 2 else 0.0
 
-        # === 속도별 보간 유틸 ===
+        # ===== 속도별 보간 유틸 =====
         v_pts = (0.0, 40.0, 80.0, 130.0)
 
         def lin(x, xp, fp):
@@ -881,28 +878,22 @@ class DynamicFollow:
         TR_gain = lin(v_kph, v_pts, (0.95, 1.00, 1.05, 1.10))
         TR_min = lin(v_kph, v_pts, (0.60, 0.70, 0.80, 1.00))
 
-        # 리드 신뢰 거리
+        # 리드 신뢰 거리(보수 모드에서만 사용)
         EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (80.0, 100.0, 150.0, 200.0))
         EB_LEAD_MAX_DIST *= float(getattr(self, "eb_lead_conf_scale", 1.10))
-        EB_LEAD_MAX_DIST *= S['lead_dist']  # 레벨 스케일
+        EB_LEAD_MAX_DIST *= S['lead_dist']
 
         # 속도대별 기본 임계
         if is_hw:
             FZ_base_m = lin(v_kph, v_pts, (22.0, 32.0, 46.0, 58.0))
             FZ_gain_s = lin(v_kph, v_pts, (1.2, 1.6, 1.9, 2.2))
-            REL_CLOSE = 1.0
-            TTC_TH = 7.0
-            A_LEAD_TH = -0.25
-            CASE_TH = 3.0
+            REL_CLOSE, TTC_TH, A_LEAD_TH, CASE_TH = 1.0, 7.0, -0.25, 3.0
         else:
             FZ_base_m = lin(v_kph, v_pts, (14.0, 19.0, 25.0, 31.0))
             FZ_gain_s = lin(v_kph, v_pts, (0.8, 1.1, 1.4, 1.6))
-            REL_CLOSE = 0.6
-            TTC_TH = 5.0
-            A_LEAD_TH = -0.22
-            CASE_TH = 2.0
+            REL_CLOSE, TTC_TH, A_LEAD_TH, CASE_TH = 0.6, 5.0, -0.22, 2.0
 
-        # 레벨 스케일 적용
+        # 레벨 스케일
         FZ_DIST_SCALE = float(getattr(self, "eb_forcezero_dist_scale", 1.30))
         fz_trigger_dist = (FZ_base_m + v_ego * FZ_gain_s) * FZ_DIST_SCALE
         fz_trigger_dist *= S['dist']
@@ -911,151 +902,174 @@ class DynamicFollow:
         A_LEAD_TH += S['a_lead_off']
         CASE_TH += S['case_off']
 
-        # --- 기본 게이트 ---
-        lead_confident = (lead_valid and (x_lead < EB_LEAD_MAX_DIST))
+        # 공통: TTC
         ttc = (x_lead / (-v_rel)) if (v_rel < -1e-3) else math.inf
 
-        # 앞차 감속/닫힘: 신호 2개 이상 동시인 경우만 인정(노이즈 둔감화)
-        vlead_drop_th = 0.6  # m/s
-        flags = int(v_rel < -REL_CLOSE) + int(a_lead <= A_LEAD_TH) + int(vlead_drop >= vlead_drop_th)
-        lead_slowing = (flags >= 2)
+        # ===== 모드 선택 =====
+        USE_MINIMAL_EB = bool(getattr(self, "eb_minimal_checks", True))
 
-        near_enough = (x_lead < fz_trigger_dist)
+        if USE_MINIMAL_EB:
+            # --- 미니멀: 핵심 4체크만 ---
+            accel_gate = driver_wants_coast or (not gas_pressed and accel_des <= (0.04 if v_kph < 30.0 else 0.06))
+            near_enough = (x_lead < fz_trigger_dist * 1.10)  # 10% 완화
+            closing_gate = (v_rel < -REL_CLOSE * 0.90) or (math.isfinite(ttc) and ttc < TTC_TH * 1.10)
+            speed_gate = (v_kph >= 5.0)
 
-        # --- 케이스 점수 ---
-        case_score = 0.0
-        reasons = []
+            should_coast_raw = accel_gate and near_enough and closing_gate and speed_gate
 
-        cur_lim = ctx.get("speed_limit", None)
-        next_lim = ctx.get("speed_limit_ahead", None)
-        d_lim = ctx.get("dist_to_speed_limit", None)
-        if cur_lim and next_lim and (next_lim + 5.0 <= cur_lim):
-            if d_lim is not None and d_lim < max(20.0, v_ego * (3.5 if is_hw else 2.5)):
-                case_score += 1.5;
-                reasons.append("speed_limit_drop_near")
+            # === 래치/쿨다운(공격적으로 단축) ===
+            if not hasattr(self, "_fz_cooldown_frames"): self._fz_cooldown_frames = 0
+            if self._fz_cooldown_frames > 0:
+                self._fz_cooldown_frames = max(0, self._fz_cooldown_frames - 1)
+                should_coast_raw = False
+
+            arm_frames_need = max(1, int((0.15 * S['arm']) * loop_hz))  # 0.15s
+            base_hold_s = 0.8 * S['hold']  # 0.8s 기준
+            if v_kph < 30.0: base_hold_s *= 0.75  # 저속일수록 더 짧게
+            hold_frames = max(1, int(base_hold_s * loop_hz))
+
+            cooldown_s = 0.50 * S['cooldown']  # 0.5s
+            if v_kph < 30.0: cooldown_s = 0.35 * S['cooldown']  # 저속 0.35s
+            cooldown_frames = max(1, int(cooldown_s * loop_hz))
+
+            if not hasattr(self, "_fz_latch_frames"): self._fz_latch_frames = 0
+            if not hasattr(self, "_fz_arm_frames"):   self._fz_arm_frames = 0
+
+            if should_coast_raw:
+                self._fz_arm_frames = min(arm_frames_need, self._fz_arm_frames + 1)
             else:
-                case_score += 0.8;
-                reasons.append("speed_limit_drop_far")
+                self._fz_arm_frames = max(0, self._fz_arm_frames - 1)
 
-        if ctx.get("grade") is not None:
-            g = float(ctx["grade"])
-            if g <= -0.02:
-                case_score += (2.0 if g <= -0.04 else 1.0);
-                reasons.append("downhill")
+            latched = (self._fz_latch_frames > 0)
+            if (not latched) and (self._fz_arm_frames >= arm_frames_need):
+                self._fz_latch_frames = hold_frames
+                latched = True
+                self._eb_latch_start_t = now
 
-        if ctx.get("curvature") is not None:
-            k = abs(float(ctx["curvature"]))
-            k_th = 0.008 if is_hw else 0.012
-            if k >= k_th:
-                case_score += 1.2;
-                reasons.append("curve_ahead")
+            if latched:
+                self._fz_latch_frames = max(0, self._fz_latch_frames - 1)
 
-        if (not is_hw) and (15.0 <= v_kph <= 60.0) and (12.0 <= x_lead <= 70.0) and (-2.5 <= v_rel <= -0.3) and (
-                a_lead > -0.8):
-            case_score += 1.3;
-            reasons.append("city_soft_close")
+                if gas_pressed:
+                    self._fz_latch_frames = 0
 
-        if ctx.get("red_dist") is not None:
-            rd = float(ctx["red_dist"])
-            if rd < max(12.0, v_ego * 2.0):
-                case_score += 2.5;
-                reasons.append("red_ahead")
+                planner_wants_accel = (accel_des >= (0.03 if v_kph < 30.0 else 0.05)) or (a_ego > 0.05)
+                lead_opening = (v_rel >= -0.10) or (x_lead > fz_trigger_dist * 1.20) or (
+                            math.isfinite(ttc) and ttc > TTC_TH * 1.10)
+                if planner_wants_accel or lead_opening:
+                    self._fz_latch_frames = 0
+                    self._fz_cooldown_frames = max(self._fz_cooldown_frames,
+                                                   int((0.35 if v_kph < 30.0 else 0.50) * loop_hz))
 
-        if ctx.get("jam_factor") is not None:
-            jf = float(ctx["jam_factor"])
-            if jf >= 6.0:
-                case_score += 1.0;
-                reasons.append("jam_ahead")
+                # Anti-stall
+                latch_age = (now - getattr(self, "_eb_latch_start_t", now))
+                max_latch_s = 0.8 if v_kph < 30.0 else 1.0
+                if (self._fz_latch_frames > 0) and (latch_age >= max_latch_s) and (accel_des > 0.02):
+                    self._fz_latch_frames = 0
+                    self._fz_cooldown_frames = max(self._fz_cooldown_frames, int(0.30 * loop_hz))
 
-        should_coast_base = lead_confident and near_enough and (lead_slowing or (ttc < TTC_TH))
-        should_coast_cases = (case_score >= CASE_TH)
-        should_coast_raw = (should_coast_base or should_coast_cases) and driver_wants_coast
+                if self._fz_latch_frames == 0:
+                    self._fz_cooldown_frames = max(self._fz_cooldown_frames, cooldown_frames)
 
-        # --- 히스테리시스/래치 ---
-        # hold: 저속(30km/h↓)에서는 40% 단축 → 멍 방지
-        base_hold_s = 1.0 * S['hold']
-        if v_kph < 30.0:
-            base_hold_s *= 0.60
-        hold_frames = max(1, int(base_hold_s * loop_hz))
-        cooldown_frames = max(1, int(0.7 * loop_hz * S['cooldown']))
-        arm_frames_need = max(1, int(0.25 * loop_hz * S['arm']))
-
-        if not hasattr(self, "_fz_latch_frames"):    self._fz_latch_frames = 0
-        if not hasattr(self, "_fz_cooldown_frames"): self._fz_cooldown_frames = 0
-        if not hasattr(self, "_fz_arm_frames"):      self._fz_arm_frames = 0
-
-        # 쿨다운 중에는 암 금지
-        if self._fz_cooldown_frames > 0:
-            self._fz_cooldown_frames = max(0, self._fz_cooldown_frames - 1)
-            should_coast_raw = False
-
-        # ARM 적치
-        if should_coast_raw:
-            self._fz_arm_frames = min(arm_frames_need, self._fz_arm_frames + 1)
         else:
-            self._fz_arm_frames = max(0, self._fz_arm_frames - 1)
+            # --- 기존(보수) 게이트 ---
+            lead_confident = (lead_valid and (x_lead < EB_LEAD_MAX_DIST))
+            vlead_drop_th = 0.6
+            flags = int(v_rel < -REL_CLOSE) + int(a_lead <= A_LEAD_TH) + int(vlead_drop >= vlead_drop_th)
+            lead_slowing = (flags >= 2)
+            near_enough = (x_lead < fz_trigger_dist)
 
-        latched = (self._fz_latch_frames > 0)
-        if (not latched) and (self._fz_arm_frames >= arm_frames_need):
-            self._fz_latch_frames = hold_frames
-            latched = True
+            # 케이스 점수
+            case_score = 0.0
+            cur_lim = ctx.get("speed_limit")
+            next_lim = ctx.get("speed_limit_ahead")
+            d_lim = ctx.get("dist_to_speed_limit")
+            if cur_lim and next_lim and (next_lim + 5.0 <= cur_lim):
+                case_score += 1.5 if (d_lim is not None and d_lim < max(20.0, v_ego * (3.5 if is_hw else 2.5))) else 0.8
+            if ctx.get("grade") is not None:
+                g = float(ctx["grade"]);
+                case_score += (2.0 if g <= -0.04 else (1.0 if g <= -0.02 else 0.0))
+            if ctx.get("curvature") is not None:
+                k = abs(float(ctx["curvature"]));
+                k_th = 0.008 if is_hw else 0.012
+                if k >= k_th: case_score += 1.2
+            if (not is_hw) and (15.0 <= v_kph <= 60.0) and (12.0 <= x_lead <= 70.0) and (-2.5 <= v_rel <= -0.3) and (
+                    a_lead > -0.8):
+                case_score += 1.3
+            if ctx.get("red_dist") is not None:
+                rd = float(ctx["red_dist"]);
+                case_score += 2.5 if rd < max(12.0, v_ego * 2.0) else 0.0
+            if ctx.get("jam_factor") is not None:
+                jf = float(ctx["jam_factor"]);
+                case_score += (1.0 if jf >= 6.0 else 0.0)
 
-        if latched:
-            # hold 카운트다운
-            self._fz_latch_frames = max(0, self._fz_latch_frames - 1)
+            should_coast_base = lead_confident and near_enough and (lead_slowing or (ttc < TTC_TH))
+            should_coast_cases = (case_score >= CASE_TH)
+            should_coast_raw = (should_coast_base or should_coast_cases) and driver_wants_coast
 
-            # 운전자 가속페달 밟으면 즉시 해제
-            if gas_pressed:
-                self._fz_latch_frames = 0
+            # 래치(원래 파라미터)
+            base_hold_s = 1.0 * S['hold']
+            if v_kph < 20.0:
+                base_hold_s *= 0.40
+            elif v_kph < 30.0:
+                base_hold_s *= 0.55
+            hold_frames = max(1, int(base_hold_s * loop_hz))
 
-            # Early-Release: 컨트롤 가속 의지 또는 상황 해소 시 즉시 해제
-            planner_wants_accel = (accel_cmd >= 0.08) or (a_ego > 0.15)
-            situation_cleared = (
-                    (not lead_confident) or
-                    (math.isfinite(ttc) and ttc > (TTC_TH * 1.2) and v_rel >= -0.2) or
-                    (x_lead > fz_trigger_dist * 1.25)
-            )
-            if planner_wants_accel or situation_cleared:
-                self._fz_latch_frames = 0
-                # 재암 방지(짧은 쿨다운 보장)
-                self._fz_cooldown_frames = max(self._fz_cooldown_frames, int(0.5 * loop_hz))
+            cooldown_s = 0.70 * S['cooldown']
+            if v_kph < 20.0:
+                cooldown_s = 0.35 * S['cooldown']
+            elif v_kph < 40.0:
+                cooldown_s = 0.50 * S['cooldown']
+            cooldown_frames = max(1, int(cooldown_s * loop_hz))
 
-            # hold 종료 시 쿨다운 설정
-            if self._fz_latch_frames == 0:
-                self._fz_cooldown_frames = max(self._fz_cooldown_frames, cooldown_frames)
+            arm_frames_need = max(1, int(0.25 * loop_hz * S['arm']))
 
-        # 최종 EB 상태
+            if not hasattr(self, "_fz_latch_frames"):    self._fz_latch_frames = 0
+            if not hasattr(self, "_fz_cooldown_frames"): self._fz_cooldown_frames = 0
+            if not hasattr(self, "_fz_arm_frames"):      self._fz_arm_frames = 0
+
+            if self._fz_cooldown_frames > 0:
+                self._fz_cooldown_frames = max(0, self._fz_cooldown_frames - 1)
+                should_coast_raw = False
+
+            if should_coast_raw:
+                self._fz_arm_frames = min(arm_frames_need, self._fz_arm_frames + 1)
+            else:
+                self._fz_arm_frames = max(0, self._fz_arm_frames - 1)
+
+            latched = (self._fz_latch_frames > 0)
+            if (not latched) and (self._fz_arm_frames >= arm_frames_need):
+                self._fz_latch_frames = hold_frames
+                latched = True
+                self._eb_latch_start_t = now
+
+            if latched:
+                self._fz_latch_frames = max(0, self._fz_latch_frames - 1)
+                if gas_pressed:
+                    self._fz_latch_frames = 0
+
+                planner_wants_accel = (accel_des >= (0.03 if v_kph < 30.0 else 0.05)) or (a_ego > 0.05)
+                lead_opening = (v_rel >= -0.10 and (self._v_lead_hist[-1][1] - self._v_lead_hist[0][1]) > -0.30) or (
+                            x_lead > fz_trigger_dist * 1.20)
+                ttc_relaxed = math.isfinite(ttc) and (ttc > TTC_TH * 1.10)
+                if planner_wants_accel or (lead_opening and ttc_relaxed):
+                    self._fz_latch_frames = 0
+                    self._fz_cooldown_frames = max(self._fz_cooldown_frames,
+                                                   int((0.30 if v_kph < 30.0 else 0.50) * loop_hz))
+
+                latch_age = (now - getattr(self, "_eb_latch_start_t", now))
+                max_latch_s = 0.8 if v_kph < 30.0 else 1.0
+                if (self._fz_latch_frames > 0) and (latch_age >= max_latch_s) and (accel_des > 0.02):
+                    self._fz_latch_frames = 0
+                    self._fz_cooldown_frames = max(self._fz_cooldown_frames, int(0.30 * loop_hz))
+
+                if self._fz_latch_frames == 0:
+                    self._fz_cooldown_frames = max(self._fz_cooldown_frames, cooldown_frames)
+
+        # ===== 최종 EB 상태 =====
         self.force_accel_zero = (self._fz_latch_frames > 0)
         self.engine_brake_active = self.force_accel_zero
 
-        # 디버그
-        try:
-            if getattr(self, "debug", None) is not None:
-                self.debug.eb_reasons = {
-                    "base": bool(should_coast_base),
-                    "score": round(case_score, 2),
-                    "reasons": reasons[:],
-                    "ttc": (float(ttc) if math.isfinite(ttc) else 999.0),
-                    "near": bool(near_enough),
-                    "lead_conf": bool(lead_confident),
-                    "vrel": round(v_rel, 2),
-                    "xlead": round(x_lead, 1),
-                    "eb_level": eb_level,
-                    "accel_cmd": round(accel_cmd, 3),
-                    "driver_wants_coast": bool(driver_wants_coast),
-                    "latch_frames": int(getattr(self, "_fz_latch_frames", 0)),
-                    "arm_frames": int(getattr(self, "_fz_arm_frames", 0)),
-                    "cooldown_frames": int(getattr(self, "_fz_cooldown_frames", 0)),
-                    "flags": {
-                        "vrel": (v_rel < -REL_CLOSE),
-                        "a_lead": (a_lead <= A_LEAD_TH),
-                        "vdrop": (vlead_drop >= 0.6),
-                    },
-                }
-        except Exception:
-            pass
-
-        # === TR 보정(리니어 + 저역통과) ===
+        # ===== TR 보정 =====
         TR_cmd = max(TR_target * TR_gain, TR_min)
         alpha_tr = 0.25
         TR_new = alpha_tr * TR_cmd + (1.0 - alpha_tr) * TR_target
