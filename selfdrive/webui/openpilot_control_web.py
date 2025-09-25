@@ -473,6 +473,8 @@ DEFAULTS = {
     "DynTR_TTCGain":       "1.00",
     "DynTR_MaxDeltaHW":    "1.20",
     "DynTR_MaxDeltaUrban": "0.80",
+
+    "EngineBrakeLevel": 1,  # 1~3, 기본 1
 }
 
 # === Driver Personality (0.0 ~ 1.0) ===
@@ -2407,6 +2409,16 @@ def update_json():
                     norm = str(value)
                 data[mapped] = norm; params.put(mapped, norm)
 
+            # ▼ 여기 추가: 1~3 정수로 저장 + Params.put
+            elif mapped == "EngineBrakeLevel":
+                try:
+                    iv = int(value)
+                except Exception:
+                    iv = 1
+                iv = 1 if iv < 1 else (3 if iv > 3 else iv)
+                data[mapped] = iv
+                params.put(mapped, str(iv))
+
             else:
                 data[mapped] = str(value)
 
@@ -2415,7 +2427,48 @@ def update_json():
     save_params(data)
     return jsonify({"status":"ok"})
 
-@app.route("/gps_stream")
+@app.get('/api/params/EngineBrakeLevel')
+def get_engine_brake_level():
+    # 1) Params 에 있으면 우선
+    try:
+        v = params.get("EngineBrakeLevel", encoding="utf8")
+        if v is not None:
+            return jsonify({"value": str(int(v))})
+    except Exception:
+        pass
+
+    # 2) 파일(load_params)에서 폴백
+    try:
+        v = load_params().get("EngineBrakeLevel", 1)
+        return jsonify({"value": str(int(v))})
+    except Exception:
+        return jsonify({"value": "1"})
+
+@app.post('/api/params/EngineBrakeLevel')
+def set_engine_brake_level():
+    j = request.get_json(silent=True) or {}
+    raw = j.get("value", 1)
+    try:
+        iv = int(raw)
+    except Exception:
+        iv = 1
+    # 1~3으로 클램프
+    iv = 1 if iv < 1 else (3 if iv > 3 else iv)
+
+    # 파일 저장
+    data = load_params()
+    data["EngineBrakeLevel"] = iv
+    save_params(data)
+
+    # Params.put (문자열로)
+    try:
+        params.put("EngineBrakeLevel", str(iv))
+    except Exception as e:
+        print("[Params.put error] EngineBrakeLevel:", e)
+
+    return jsonify({"ok": True, "value": str(iv)})
+
+
 def gps_stream():
     # 튜닝 파라미터
     THRESH_SPEED_KMH = 0.2     # 속도 변화 임계
