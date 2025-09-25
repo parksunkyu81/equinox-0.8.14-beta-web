@@ -1174,33 +1174,51 @@ def traffic_fetcher(stop_evt):
         os.nice(10)
     except Exception:
         pass
+
     last_latlon = (None, None)
+    last_fetch_ts = 0.0  # ★ 추가: 마지막 시도 시각
+
     while not stop_evt.is_set():
         lat, lon = get_current_gps()
         if lat is None or lon is None:
             time.sleep(1.0)
             continue
-        # 동일 좌표 연속 fetch 방지: 약간 이동 시에만 가져오기
-        if last_latlon[0] is not None and _approx_dist_m(lat, lon, last_latlon[0], last_latlon[1]) < 20.0:
-            time.sleep(0.6); continue
+
+        now = time.time()
+        moved_enough = (
+                last_latlon[0] is None
+                or _approx_dist_m(lat, lon, last_latlon[0], last_latlon[1]) >= 20.0
+        )
+        aged_out = (now - last_fetch_ts) >= TRAFFIC_UPDATE_INTERVAL  # ★ 추가: 2분 폴백
+
+        if not (moved_enough or aged_out):
+            time.sleep(0.6)
+            continue
 
         t0 = time.perf_counter()
         try:
-            data = fetch_traffic(lat, lon)  # 내부에서 세션/압축/304 대응
+            data = fetch_traffic(lat, lon)
         except Exception as e:
             data = {"features": [], "error": str(e)}
         fetch_ms = int((time.perf_counter() - t0) * 1000)
 
-        # 최신만 남기기
+        # ★ 호출 시각 갱신(성공/실패 무관하게 시도 기준으로)
+        last_fetch_ts = now
+        last_latlon = (lat, lon)
+
+        # (선택) 왜 호출했는지 남기고 싶다면 패킷에 이유 포함
+        reason = "move" if moved_enough else "interval"
         while not _fetch_q.empty():
-            try: _fetch_q.get_nowait()
-            except queue.Empty: break
+            try:
+                _fetch_q.get_nowait()
+            except queue.Empty:
+                break
 
         _fetch_q.put({
             "lat": lat, "lon": lon, "data": data, "fetchMs": fetch_ms,
-            "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
+            "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+            "reason": reason,  # ★ 선택
         })
-        last_latlon = (lat, lon)
 
 def traffic_processor(stop_evt):
     """CPU 연산 전담(저우선/예산 가드)."""
