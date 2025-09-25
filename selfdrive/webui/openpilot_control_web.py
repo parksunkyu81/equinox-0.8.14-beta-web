@@ -1337,93 +1337,106 @@ def traffic_fetcher(stop_evt):
     last_fetch_ts = None  # ← None이면 즉시 aged_out 처리
     tmono = time.monotonic
 
-    while not stop_evt.is_set():
-        # 매 루프 동적으로 읽어 오도록(런타임 튜닝 반영)
-        interval_s = _to_seconds(globals().get("TRAFFIC_UPDATE_INTERVAL", 120.0), default=120.0)
-
-        lat, lon = get_current_gps()
-        if lat is None or lon is None:
-            # GPS 없을 때는 1초 후 재시도
-            if stop_evt.wait(1.0):
-                break
-            continue
-
-        now = tmono()
-        # 이동 조건(20m↑) — _approx_dist_m가 (lat,lon) 순서를 받는지 확인!
-        moved_enough = (
-                last_latlon[0] is None
-                or _approx_dist_m(lat, lon, last_latlon[0], last_latlon[1]) >= 20.0
-        )
-        # 시간 조건: 첫 실행(None) 또는 interval 경과
-        aged_out = (last_fetch_ts is None) or ((now - last_fetch_ts) >= interval_s)
-
-        if not (moved_enough or aged_out):
-            # 다음 만료 시점까지 혹은 0.6s 중 더 짧게 대기(조용히)
-            wait_left = (last_fetch_ts + interval_s - now) if last_fetch_ts is not None else 0.0
-            wait_for = max(0.0, min(0.6, wait_left))
-            if stop_evt.wait(wait_for):
-                break
-            continue
-
-        t0 = time.perf_counter()
+    def traffic_fetcher(stop_evt):
+        """HTTP fetch 전담(저우선). 2분 고정 주기(실패 시에도 2분)."""
         try:
-            data = fetch_traffic(lat, lon)
-            print("fetch_traffic data : ", data)
-            fetch_ms = int((time.perf_counter() - t0) * 1000)
-            last_fetch_ts = now  # 성공 시 현재 시각으로 마킹
-        except Exception as e:
-            print("Error msg : ", e)
-            fetch_ms = int((time.perf_counter() - t0) * 1000)
-            data = {"features": [], "error": str(e)}
-            # 실패 시 빠른 재시도(최대 15초 후 또는 간격의 25% 후)
-            fast_retry = 15.0 if interval_s >= 60.0 else max(5.0, 0.25 * interval_s)
-            last_fetch_ts = now - (interval_s - fast_retry)
-
-        last_latlon = (lat, lon)
-
-        # feature 슬림화
-        try:
-            feats = (data or {}).get("features", []) or []
-            data = {"features": _prefilter_features_for_queue(feats, lat, lon)} if feats else {"features": []}
+            os.nice(10)
         except Exception:
-            data = {"features": []}
+            pass
 
-        # 최신만 유지
-        while not _fetch_q.empty():
+        # === 설정: 절대 2분 간격으로만 돌게 강제 ===
+        FIXED_INTERVAL_S = 120.0
+        STRICT_EVERY_120S = True  # True면 '이동 20m↑'가 있어도 2분 주기만 허용
+        USE_MOVE_TRIGGER = False if STRICT_EVERY_120S else True
+
+        last_latlon = (None, None)
+        tmono = time.monotonic
+        last_fetch_ts = tmono() - FIXED_INTERVAL_S  # 시작 직후 1회 즉시 수행되게 설정
+
+        while not stop_evt.is_set():
+            lat, lon = get_current_gps()
+            if lat is None or lon is None:
+                if stop_evt.wait(1.0):  # 1초 후 재시도(중단 신호 감지)
+                    break
+                continue
+
+            now = tmono()
+
+            # 이동 조건(20m↑). STRICT 모드면 항상 False로 둠.
+            moved_enough = False
+            if USE_MOVE_TRIGGER:
+                moved_enough = (
+                        last_latlon[0] is None
+                        or _approx_dist_m(lat, lon, last_latlon[0], last_latlon[1]) >= 20.0
+                )
+
+            # 시간 조건(정확히 120초 주기)
+            aged_out = (now - last_fetch_ts) >= FIXED_INTERVAL_S
+
+            if not (moved_enough or aged_out):
+                # 다음 만료시점까지 대기(최대 1.0초씩 쪼개 대기; stop_evt로 즉시 깨어남)
+                wait_left = (last_fetch_ts + FIXED_INTERVAL_S - now)
+                wait_for = max(0.0, min(1.0, wait_left))
+                if stop_evt.wait(wait_for):
+                    break
+                continue
+
+            # === Fetch ===
+            t0 = time.perf_counter()
             try:
-                _fetch_q.get_nowait()
-            except queue.Empty:
-                break
+                data = fetch_traffic(lat, lon)
+                fetch_ms = int((time.perf_counter() - t0) * 1000)
+                last_fetch_ts = now  # 성공해도 다음은 정확히 120초 뒤
+                reason = "interval" if aged_out else "move"
+            except Exception as e:
+                fetch_ms = int((time.perf_counter() - t0) * 1000)
+                data = {"features": [], "error": str(e)}
+                last_fetch_ts = now  # 실패도 마찬가지로 120초 뒤
+                reason = "error"
 
-        reason = "move" if moved_enough else "interval"
+            last_latlon = (lat, lon)
 
-        # === 여기서 바로 보기 좋은 로그 출력 ===
-        feats_len = len(data.get("features", []) or [])
-        print(
-            "[TrafficFetch] ts={ts} reason={reason} lat={lat:.6f} lon={lon:.6f} "
-            "fetchMs={fetch}ms intervalS={ival:.2f}s "
-            "moved={moved} agedOut={aged} features={feats}".format(
-                ts=datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                reason=reason, lat=lat, lon=lon, fetch=fetch_ms,
-                ival=interval_s,
-                moved=bool(moved_enough), aged=bool(aged_out), feats=feats_len
+            # feature 슬림화(예외 안전)
+            try:
+                feats = (data or {}).get("features", []) or []
+                data = {"features": _prefilter_features_for_queue(feats, lat, lon)} if feats else {"features": []}
+            except Exception:
+                data = {"features": []}
+
+            # 최신만 유지
+            while not _fetch_q.empty():
+                try:
+                    _fetch_q.get_nowait()
+                except queue.Empty:
+                    break
+
+            # 보기 좋은 로그(실제 간격/다음 남은 시간까지 같이 출력)
+            since_last_s = max(0.0, now - (last_fetch_ts - FIXED_INTERVAL_S))
+            next_left_s = max(0.0, (last_fetch_ts + FIXED_INTERVAL_S) - tmono())
+            feats_len = len(data.get("features", []) or [])
+            print(
+                "[TrafficFetch] ts={ts} reason={reason} lat={lat:.6f} lon={lon:.6f} "
+                "fetchMs={fetch}ms intervalS={ival:.2f}s sinceLastS={since:.2f}s nextIn={next:.2f}s "
+                "features={feats}".format(
+                    ts=datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                    reason=reason, lat=lat, lon=lon, fetch=fetch_ms,
+                    ival=FIXED_INTERVAL_S, since=since_last_s, next=next_left_s, feats=feats_len
+                )
             )
-        )
 
-        _fetch_q.put({
-            "lat": lat, "lon": lon, "data": data, "fetchMs": fetch_ms,
-            "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-            "reason": reason,
-            "intervalS": round(interval_s, 2),  # ← 디버그 보강
-            "sinceLastS": None if last_fetch_ts is None else round(now - (last_fetch_ts or now), 2)
-        })
+            _fetch_q.put({
+                "lat": lat, "lon": lon, "data": data, "fetchMs": fetch_ms,
+                "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                "reason": reason,
+                "intervalS": FIXED_INTERVAL_S,
+                "sinceLastS": round(since_last_s, 2),
+            })
 
-        _soft_housekeeping(force=False)
+            _soft_housekeeping(force=False)
 
-        # 다음 루프까지 부하 줄여 대기 (이동 이벤트가 있어도 상한 0.6s)
-        # stop_evt로 깨울 수 있게 wait 사용
-        if stop_evt.wait(0.2):
-            break
+            # 루프 템포(가벼운 폴링, 중단 신호시 즉시 종료)
+            if stop_evt.wait(0.5):
+                break
 
 
 def traffic_processor(stop_evt):
