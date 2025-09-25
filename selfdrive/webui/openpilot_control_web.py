@@ -1176,7 +1176,8 @@ def traffic_fetcher(stop_evt):
         pass
 
     last_latlon = (None, None)
-    last_fetch_ts = 0.0  # ★ 추가: 마지막 시도 시각
+    last_fetch_ts = float("-inf")  # monotonic 기준
+    tmono = time.monotonic
 
     while not stop_evt.is_set():
         lat, lon = get_current_gps()
@@ -1184,12 +1185,12 @@ def traffic_fetcher(stop_evt):
             time.sleep(1.0)
             continue
 
-        now = time.time()
+        now = tmono()
         moved_enough = (
                 last_latlon[0] is None
                 or _approx_dist_m(lat, lon, last_latlon[0], last_latlon[1]) >= 20.0
         )
-        aged_out = (now - last_fetch_ts) >= TRAFFIC_UPDATE_INTERVAL  # ★ 추가: 2분 폴백
+        aged_out = (now - last_fetch_ts) >= TRAFFIC_UPDATE_INTERVAL  # 2분 폴백(모노토닉)
 
         if not (moved_enough or aged_out):
             time.sleep(0.6)
@@ -1256,7 +1257,12 @@ def traffic_processor(stop_evt):
            fixed = _ensure_location_fields(dict(reused), lat, lon, prev_payload=prev_payload)
            latest_traffic = fixed
            _store_last(lat, lon, fixed)
-           time.sleep(_adaptive_interval(last_gps_status.get("speed")))
+           # km/h -> m/s 변환 후 적응형 슬립
+           try:
+               v_mps = float(last_gps_status.get("speed") or 0.0) / 3.6
+           except Exception:
+               v_mps = 0.0
+           time.sleep(_adaptive_interval(v_mps))
            continue
 
         # 최신 fetch 수신(없으면 잠깐 대기)
@@ -1440,8 +1446,12 @@ def traffic_processor(stop_evt):
               f"feats={len(features)} cand={len(cand)} "
               f"avgSpeed={avg_speed} nearestSpeed={best_spd_log} minDist={min_dist_log}m")
 
-        # 속도 기반 적응형 주기
-        time.sleep( _adaptive_interval( last_gps_status.get("speed") ) )
+        # 속도 기반 적응형 주기 (km/h -> m/s)
+        try:
+            v_mps = float(last_gps_status.get("speed") or 0.0) / 3.6
+        except Exception:
+             v_mps = 0.0
+        time.sleep(_adaptive_interval(v_mps))
 
 # ----------------------- 통합 업데이터(시동/종료용) -----------------------
 def start_traffic_pipeline():
