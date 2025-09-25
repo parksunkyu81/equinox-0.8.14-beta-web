@@ -541,7 +541,12 @@ def segments_from_coords(coords):
 
 def get_current_gps():
     lat, lon = last_gps_status.get("lat"), last_gps_status.get("lon")
-    return (lat, lon) if lat is not None and lon is not None else (None, None)
+    if lat is not None and lon is not None:
+        return lat, lon
+    # ★ 부팅 직후/예외 상황 폴백: 마지막 성공 결과의 좌표 사용
+    if _last_result.get("lat") is not None and _last_result.get("lon") is not None:
+        return _last_result["lat"], _last_result["lon"]
+    return (None, None)
 
 # ------------------ SubMaster ------------------
 def sm_updater():
@@ -619,7 +624,10 @@ def gps_listener():
             print(f"[GPS] Error: {e}")
 
         if time.time() - last_received_time > 3:
-            set_last_gps(None, None, 0.0, None)  # ★ heading도 초기화
+           # ★ 좌표는 보존! 정지 상태만 반영
+           with GPS_LOCK:
+               last_gps_status["speed"] = 0.0
+               last_gps_status["heading"] = None
 
         time.sleep(0.05)  # 20Hz
 
@@ -1198,13 +1206,13 @@ def traffic_fetcher(stop_evt):
 
         t0 = time.perf_counter()
         try:
-            data = fetch_traffic(lat, lon)
+           data = fetch_traffic(lat, lon)
+           last_fetch_ts = now  # 성공 시 정상 주기
         except Exception as e:
             data = {"features": [], "error": str(e)}
-        fetch_ms = int((time.perf_counter() - t0) * 1000)
+            # ★ 실패 시엔 다음 재시도를 빠르게 (예: 15초 후)
+            last_fetch_ts = now - (TRAFFIC_UPDATE_INTERVAL - 15)
 
-        # ★ 호출 시각 갱신(성공/실패 무관하게 시도 기준으로)
-        last_fetch_ts = now
         last_latlon = (lat, lon)
 
         # (선택) 왜 호출했는지 남기고 싶다면 패킷에 이유 포함
@@ -1311,10 +1319,16 @@ def traffic_processor(stop_evt):
                 }
             }
             payload = _ensure_location_fields(payload, lat, lon,
-                                              prev_payload=latest_traffic if isinstance(latest_traffic, dict) else None)
+                                    prev_payload = latest_traffic if isinstance(latest_traffic, dict) else None)
+
             latest_traffic = payload
             _store_last(lat, lon, payload)
-            time.sleep(_adaptive_interval(last_gps_status.get("speed")))
+            # ★ _adaptive_interval는 m/s 기준이므로 변환 필요
+            try:
+                v_mps = float(last_gps_status.get("speed") or 0.0) / 3.6
+            except Exception:
+                v_mps = 0.0
+            time.sleep(_adaptive_interval(v_mps))
             continue
 
         # 통계 계산(가중 평균 속도, 혼잡/도로 타입)
