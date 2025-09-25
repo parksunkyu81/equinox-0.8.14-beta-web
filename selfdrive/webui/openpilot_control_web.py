@@ -709,25 +709,33 @@ def _pick_node_names_from_props(props):
 # 기존: 간단 이름 캐시
 @lru_cache(maxsize=512)
 def _reverse_geocode_cached(lon_r, lat_r):
-    try:
-        headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
-        params = {
-            "coordType": "WGS84GEO",
-            "addressType": "A10",
-            "lon": lon_r,
-            "lat": lat_r,
-        }
-        r = _http.get(TMAP_RG_URL, headers=headers, params=params, timeout=(3, 3))
-        r.raise_for_status()
-        j = r.json()
-        info = j.get("addressInfo") or {}
-        # 선호 순서
-        return (info.get("legalDong")
-                or info.get("dong")
-                or info.get("roadName")
-                or info.get("fullAddress"))
-    except Exception:
-        return None
+    headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
+    params = {
+        "coordType": "WGS84GEO",
+        "addressType": "A10",
+        "lon": lon_r,
+        "lat": lat_r,
+    }
+    for _ in range(2):  # 가벼운 재시도 2회
+        try:
+            r = _http.get(TMAP_RG_URL, headers=headers, params=params, timeout=(3, 3))
+            r.raise_for_status()
+            j = r.json() or {}
+            info = j.get("addressInfo") or {}
+            # 선호 순서 + 추가 폴백
+            name = (
+                info.get("adminDong") or
+                info.get("legalDong") or
+                info.get("dong") or
+                info.get("roadName") or
+                info.get("fullAddress")
+            )
+            if name and str(name).strip():
+                return str(name).strip()
+        except Exception:
+            pass
+    return None
+
 
 def reverse_geocode_name(lon, lat, round_digits=5):
     if lon is None or lat is None:
@@ -1225,9 +1233,13 @@ def traffic_processor(stop_evt):
         # 최근 결과 재사용 시도
         reused = _maybe_reuse_result(lat, lon)
         if reused is not None:
-            latest_traffic = reused
-            time.sleep( _adaptive_interval(last_gps_status.get("speed")) )
-            continue
+           # 재사용하더라도, 이름 필드가 "-" 이거나 비어 있으면 현 좌표로 강제 채움
+           prev_payload = reused if isinstance(reused, dict) else None
+           fixed = _ensure_location_fields(dict(reused), lat, lon, prev_payload=prev_payload)
+           latest_traffic = fixed
+           _store_last(lat, lon, fixed)
+           time.sleep(_adaptive_interval(last_gps_status.get("speed")))
+           continue
 
         # 최신 fetch 수신(없으면 잠깐 대기)
         try:
@@ -1246,18 +1258,39 @@ def traffic_processor(stop_evt):
                                   topk=CANDIDATE_TOPK,
                                   radius_m=CANDIDATE_RADIUS_M)
         if not cand:
-            proc_ms  = int((time.perf_counter() - t_proc0)*1000)
-            total_ms = int((time.perf_counter() - loop_t0)*1000)
+            proc_ms = int((time.perf_counter() - t_proc0) * 1000)
+            total_ms = int((time.perf_counter() - loop_t0) * 1000)
             p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
-            latest_traffic = {"features": [], "meta": {
-                "reason": "no_candidates",
-                "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
-                "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct},
-                "featuresCount": len(features)
-            }}
-            _store_last(lat, lon, latest_traffic)
-            time.sleep( _adaptive_interval(last_gps_status.get("speed")) )
+
+            # 최소 정보라도 채워서 UI가 "지역명"을 항상 표시하도록 구성
+            payload = {
+                "features": [{
+                    "speed": None,
+                    "nearestSpeed": None,
+                    "congestion": 0,
+                    "roadType": None,
+                    "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                    "distance": None,
+                    "startNodeName": "-",
+                    "endNodeName": "-",
+                    "localDong": "-",  # 아래 보정에서 채워짐
+                    "execMs": total_ms,
+                    "fetchMs": fetch_ms,
+                    "procMs": proc_ms,
+                }],
+                "meta": {
+                    "reason": "no_candidates",
+                    "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
+                    "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
+                    "featuresCount": len(features),
+                    "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
+                }
+            }
+            payload = _ensure_location_fields(payload, lat, lon,
+                                              prev_payload=latest_traffic if isinstance(latest_traffic, dict) else None)
+            latest_traffic = payload
+            _store_last(lat, lon, payload)
+            time.sleep(_adaptive_interval(last_gps_status.get("speed")))
             continue
 
         # 통계 계산(가중 평균 속도, 혼잡/도로 타입)
