@@ -1267,7 +1267,7 @@ def traffic_processor(stop_evt):
             continue
 
         # 최근 결과 재사용 시도
-        reused = _maybe_reuse_result(lat, lon)
+        """reused = _maybe_reuse_result(lat, lon)
         print("reused : ", reused)
 
         if reused is not None:
@@ -1282,8 +1282,7 @@ def traffic_processor(stop_evt):
            except Exception:
                v_mps = 0.0
            time.sleep(_adaptive_interval(v_mps))
-           print("if reused is not None : continue")
-           continue
+           continue"""
 
         # 최신 fetch 수신(없으면 잠깐 대기)
         try:
