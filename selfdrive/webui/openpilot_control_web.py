@@ -1205,6 +1205,9 @@ def traffic_fetcher(stop_evt):
             continue
 
         t0 = time.perf_counter()
+
+        print("TRAFFIC_UPDATE_INTERVAL :", aged_out)
+
         try:
            data = fetch_traffic(lat, lon)
            last_fetch_ts = now  # 성공 시 정상 주기
