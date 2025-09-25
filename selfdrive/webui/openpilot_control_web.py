@@ -975,23 +975,84 @@ def _dominant_dong(*dongs):
 
         time.sleep(TRAFFIC_UPDATE_INTERVAL)"""
 
+# --- CPU usage helpers (lightweight) -----------------------------------
+def _read_proc_stat():
+    """Returns (idle_all, total) from /proc/stat or None if not available."""
+    try:
+        with open("/proc/stat", "r") as f:
+            line = f.readline()
+        parts = line.split()
+        if not parts or parts[0] != "cpu":
+            return None
+        nums = list(map(int, parts[1:]))
+        # user nice system idle iowait irq softirq steal guest guest_nice ...
+        user=nums[0] if len(nums)>0 else 0
+        nice=nums[1] if len(nums)>1 else 0
+        system=nums[2] if len(nums)>2 else 0
+        idle=nums[3] if len(nums)>3 else 0
+        iowait=nums[4] if len(nums)>4 else 0
+        irq=nums[5] if len(nums)>5 else 0
+        softirq=nums[6] if len(nums)>6 else 0
+        steal=nums[7] if len(nums)>7 else 0
+        idle_all = idle + iowait
+        non_idle = user + nice + system + irq + softirq + steal
+        total = idle_all + non_idle
+        return (idle_all, total)
+    except Exception:
+        return None
+
+def _cpu_metrics(proc_t0, wall_t0, sys0):
+    """
+    Returns (proc_core_pct, proc_total_pct, sys_pct).
+    - proc_core_pct: 한 코어=100% 기준 프로세스 사용률
+    - proc_total_pct: 모든 코어 합산=100% 기준 프로세스 사용률
+    - sys_pct: 시스템 전체 CPU 사용률
+    """
+    wall_dt = max(1e-6, time.perf_counter() - wall_t0)
+    proc_dt = max(0.0, time.process_time() - proc_t0)
+    ncpu = os.cpu_count() or 1
+
+    # 한 코어 100% 기준(리눅스 top의 per-process %CPU와 유사; 멀티스레드면 100%↑ 가능)
+    proc_core_pct = (proc_dt / wall_dt) * 100.0
+    # 모든 코어 총합 100% 기준(멀티코어에서도 최대 100)
+    proc_total_pct = (proc_dt / wall_dt) * 100.0 / ncpu
+    if proc_total_pct > 100.0: proc_total_pct = 100.0
+
+    # 시스템 전체 CPU: /proc/stat 델타
+    sys_pct = None
+    try:
+        sys1 = _read_proc_stat()
+        if sys0 and sys1:
+            idle0, tot0 = sys0; idle1, tot1 = sys1
+            d_idle = max(0, idle1 - idle0); d_tot = max(1, tot1 - tot0)
+            sys_pct = (1.0 - (d_idle / d_tot)) * 100.0
+    except Exception:
+        sys_pct = None
+
+    return round(proc_core_pct, 1), round(proc_total_pct, 1), (round(sys_pct, 1) if sys_pct is not None else None)
+
+
 def traffic_updater():
     global latest_traffic
     while True:
         loop_t0 = time.perf_counter()
+        proc_t0 = time.process_time()
+        sys0    = _read_proc_stat()           # ★ 시스템 CPU 스냅샷
         wall_t0 = datetime.now(KST)
 
         lat, lon = get_current_gps()
         if lat is None or lon is None:
+            # CPU 측정(처리구간만)
+            p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
             total_ms = int((time.perf_counter() - loop_t0) * 1000)
             latest_traffic = {"features": [], "meta": {
                 "reason": "no_gps",
                 "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                "fetchMs": 0, "procMs": 0, "totalMs": total_ms
+                "fetchMs": 0, "procMs": 0, "totalMs": total_ms,
+                "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
             }}
-            # ★ 수행 시간 로그
-            print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} reason=no_gps totalMs={total_ms}ms")
-            # 주기 보정 슬립
+            print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} reason=no_gps "
+                  f"totalMs={total_ms}ms cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct})")
             time.sleep(max(0.0, TRAFFIC_UPDATE_INTERVAL - (time.perf_counter() - loop_t0)))
             continue
 
@@ -1006,15 +1067,18 @@ def traffic_updater():
             features = data.get("features", [])
             if not features:
                 proc_ms = int((time.perf_counter() - t_proc0) * 1000)
+                # CPU 측정
+                p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
                 total_ms = int((time.perf_counter() - loop_t0) * 1000)
                 latest_traffic = {"features": [], "meta": {
                     "reason": "no_features",
                     "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                    "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms
+                    "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
+                    "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
                 }}
-                # ★ 수행 시간 로그
                 print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} reason=no_features "
-                      f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms")
+                      f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms "
+                      f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct})")
                 time.sleep(max(0.0, TRAFFIC_UPDATE_INTERVAL - (time.perf_counter() - loop_t0)))
                 continue
 
@@ -1030,13 +1094,13 @@ def traffic_updater():
 
             for f in features:
                 props = f.get("properties", {}) or {}
-                geom = f.get("geometry", {}) or {}
+                geom  = f.get("geometry", {}) or {}
                 coords_list = segments_from_coords(geom.get("coordinates", []))
 
                 min_dist = float('inf'); nearest_seg = None; nearest_idx = None
                 for seg in coords_list:
                     for i, point in enumerate(seg):
-                        plat, plon = point[1], point[0]  # [lat, lon] 순서 주의
+                        plat, plon = point[1], point[0]
                         dist = haversine(lat, lon, plat, plon)
                         if dist < min_dist:
                             min_dist = dist; nearest_seg = seg; nearest_idx = i
@@ -1044,39 +1108,30 @@ def traffic_updater():
                 if min_dist <= 1000.0:
                     if min_dist < global_min_dist:
                         global_min_dist = min_dist
-                        best_props = props
-                        best_seg   = nearest_seg
-                        best_idx   = nearest_idx
+                        best_props = props; best_seg = nearest_seg; best_idx = nearest_idx
 
                     w = 1.0 / (min_dist + 1.0)
                     total_weight += w
                     sp = props.get("speed")
                     if sp is not None:
-                        try:
-                            weighted_speed_sum += float(sp) * w
-                        except Exception:
-                            pass
-
+                        try: weighted_speed_sum += float(sp) * w
+                        except: pass
                     cg = props.get("congestion")
-                    if cg in congestion_counts:
-                        congestion_counts[cg] += w
+                    if cg in congestion_counts: congestion_counts[cg] += w
                     rt = props.get("roadType")
-                    if rt:
-                        road_type_counts[rt] = road_type_counts.get(rt, 0.0) + w
+                    if rt: road_type_counts[rt] = road_type_counts.get(rt, 0.0) + w
 
             if total_weight > 0.0:
                 avg_speed = round(weighted_speed_sum / total_weight, 2)
                 max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
                 most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
 
-                start_name = None
-                end_name = None
+                start_name = None; end_name = None
                 local_dong = _dong_at(lon, lat)
 
                 if best_seg is not None and best_idx is not None:
                     gps_heading = last_gps_status.get("heading")
                     seg_brg = _seg_bearing_for_idx(best_seg, best_idx)
-
                     forward_step = +1
                     if gps_heading is not None and seg_brg is not None:
                         diff = abs(seg_brg - float(gps_heading)) % 360.0
@@ -1086,13 +1141,12 @@ def traffic_updater():
                         forward_step = +1
 
                     step_m = globals().get("LOCAL_NAMING_RANGE_M", 120)
-                    _walk_along_polyline(best_seg, best_idx, forward_step, step_m)
-                    _walk_along_polyline(best_seg, best_idx, -forward_step, step_m)
+                    _walk_along_polyline(best_seg, best_idx,  forward_step,  step_m)
+                    _walk_along_polyline(best_seg, best_idx, -forward_step,  step_m)
 
                     prop_s, prop_e = (None, None)
                     if best_props:
                         prop_s, prop_e = _pick_node_names_from_props(best_props)
-
                     dominant = _dong_majority_along(best_seg, best_idx, forward_step, lon, lat)
                     start_name = (local_dong or prop_s or dominant)
                     end_name   = (prop_e or dominant or local_dong)
@@ -1102,8 +1156,11 @@ def traffic_updater():
                 if not end_name:
                     end_name = local_dong or "-"
 
-                proc_ms = int((time.perf_counter() - t_proc0) * 1000)
+                proc_ms  = int((time.perf_counter() - t_proc0) * 1000)
                 total_ms = int((time.perf_counter() - loop_t0) * 1000)
+
+                # ★ CPU 측정(처리구간만)
+                p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
 
                 latest_traffic = {
                     "features": [{
@@ -1122,55 +1179,51 @@ def traffic_updater():
                     }],
                     "meta": {
                         "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                        "fetchMs": fetch_ms,
-                        "procMs": proc_ms,
-                        "totalMs": total_ms,
-                        "featuresCount": len(features)
+                        "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
+                        "featuresCount": len(features),
+                        "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
                     }
                 }
 
-                # ★ 수행 시간 로그
                 min_dist_log = "-" if global_min_dist == float('inf') else str(round(global_min_dist))
                 best_spd_log = best_props.get("speed") if best_props else None
                 print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} OK "
                       f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms "
+                      f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) "
                       f"feats={len(features)} avgSpeed={avg_speed} nearestSpeed={best_spd_log} "
                       f"minDist={min_dist_log}m")
-
             else:
-                proc_ms = int((time.perf_counter() - t_proc0) * 1000)
+                proc_ms  = int((time.perf_counter() - t_proc0) * 1000)
                 total_ms = int((time.perf_counter() - loop_t0) * 1000)
-                latest_traffic = {
-                    "features": [],
-                    "meta": {
-                        "reason": "no_weight",
-                        "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                        "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms
-                    }
-                }
-                # ★ 수행 시간 로그
+                p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
+                latest_traffic = {"features": [], "meta": {
+                    "reason": "no_weight",
+                    "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
+                    "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
+                    "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
+                }}
                 print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} reason=no_weight "
                       f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms "
+                      f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) "
                       f"feats={len(features)}")
 
         except Exception as e:
             total_ms = int((time.perf_counter() - loop_t0) * 1000)
+            p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
             print("[Traffic update error]", e)
-            # ★ 수행 시간 로그(예외)
             print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} reason=exception "
-                  f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms error={e}")
-            latest_traffic = {
-                "features": [],
-                "meta": {
-                    "reason": "exception",
-                    "error": str(e),
-                    "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
-                    "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms
-                }
-            }
+                  f"fetchMs=~ procMs=~ totalMs={total_ms}ms "
+                  f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) error={e}")
+            latest_traffic = {"features": [], "meta": {
+                "reason": "exception", "error": str(e),
+                "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
+                "fetchMs": 0, "procMs": 0, "totalMs": total_ms,
+                "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
+            }}
 
-        # 다음 주기까지 보정 슬립
+        # 주기 보정 슬립(처리 시간 제외)
         time.sleep(max(0.0, TRAFFIC_UPDATE_INTERVAL - (time.perf_counter() - loop_t0)))
+
 
 
 # ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
