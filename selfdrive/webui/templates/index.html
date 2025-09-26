@@ -111,6 +111,22 @@ input[type="range"][data-readonly] {
 .df_num { width:36px; text-align:right; font-variant-numeric: tabular-nums; color:#fff; }
 
 .df_error { color:#ffeb3b; font-size:13px; margin-top:6px; }
+
+/* === 엔진 브레이크 상태 박스 === */
+.eb-status {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid #555;
+  border-radius: 8px;
+  background: #333;       /* OFF(기본) */
+  color: #fff;
+  font-weight: 700;
+  text-align: center;
+}
+.eb-status.on {
+  background: #2e7d32;   /* ON 시 녹색 */
+  color: #fff;
+}
 </style>
 </head>
 <body>
@@ -179,6 +195,14 @@ input[type="range"][data-readonly] {
     <option value="15">15%</option>
   </select>
   <div class="small">* 가속 응답을 +0/5/10/15%로 상향합니다.</div>
+</div>
+
+<!-- Engine Brake Status -->
+<div class="section-box" id="engineBrakeStatus_section">
+  <h2>엔진 브레이크 상태</h2>
+  <div id="engineBrake_status" class="eb-status" role="status" aria-live="polite">
+    엔진 브레이크 상태 : OFF
+  </div>
 </div>
 
 <!-- Engine Brake Level -->
@@ -362,6 +386,9 @@ const GPS_SSE_MIN_PUSH_MS = 120; // UI 반영 최소 간격(ms) (과한 렌더 �
 
 // 공통: 최신 값을 UI에 반영
 function applyGpsToUI(gpsToPass, gpsErrorMsg=null){
+  if (gpsToPass && 'isEngineBrake' in gpsToPass) {
+    updateEngineBrakeStatus(!!gpsToPass.isEngineBrake); // ✅ 상태 반영
+  }
   if (!HYDRATING) refreshProfileButtonsByRoadType(gpsToPass);
 
   const selectedBtn = document.querySelector("#profile_buttons .selected");
@@ -373,14 +400,23 @@ function applyGpsToUI(gpsToPass, gpsErrorMsg=null){
   updateProfileDetails(profileKey, state, gpsToPass, gpsErrorMsg);
 }
 
+function updateEngineBrakeStatus(isOn){
+  const el = document.getElementById('engineBrake_status');
+  if (!el) return;
+  const on = !!isOn;
+  el.textContent = `엔진 브레이크 상태 : ${on ? 'ON' : 'OFF'}`;
+  el.classList.toggle('on', on);
+}
+
 // 숫자 파싱 유틸(서버가 문자열로 보내는 경우 대비)
 function parseGpsPayload(data){
   const lat = typeof data.lat==="number" ? data.lat : (parseFloat(data.lat) || null);
   const lon = typeof data.lon==="number" ? data.lon : (parseFloat(data.lon) || null);
   const speed = typeof data.speed==="number" ? data.speed : (parseFloat(data.speed) || null);
   const isHighway = !!(data.isHighway);
+  const isEngineBrake = !!(data.isEngineBrake);
   return (lat!=null && lon!=null && speed!=null)
-    ? { lat, lon, speed, isHighway, raw: data }
+    ? { lat, lon, speed, isHighway, isEngineBrake, raw: data }
     : null;
 }
 
@@ -2260,10 +2296,14 @@ async function onLoad(){
 
     if (isTmapSelected()) { fetchDecision().finally(()=>tryAutoApplyIfPossible()); }
 
-    //initHealthCheckButton();
+    // Health check 자동버튼
+    initHealthCheckButton();
 
     lastProfileSig = getProfileSignature();
     await loadDriverFeel();
+
+    // 엔진브레이크 사용여부
+    updateEngineBrakeStatus(false);
   } finally {
     // 하이드레이션 종료
     HYDRATING = false;

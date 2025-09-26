@@ -438,6 +438,7 @@ KST = timezone(timedelta(hours=9))
 # ------------------ 전역 변수 ------------------
 sm = messaging.SubMaster(['controlsState'])
 _latest_is_highway = False  # 항상 boolean
+_latest_is_engineBrake = False
 
 latest_traffic = {"features": []}
 # --- GPS 공유 상태 + 락 ---
@@ -682,14 +683,21 @@ def get_current_gps():
 # ------------------ SubMaster ------------------
 def sm_updater():
     global _latest_is_highway
+    global _latest_is_engineBrake
     while True:
         try:
             sm.update(0)  # 논블록킹
-            if sm.alive.get('controlsState'):
+            if sm.updated.get('controlsState'):
                 try:
-                    _latest_is_highway = bool(sm['controlsState'].isHighway)
+                    _latest_is_highway = bool(getattr(sm['controlsState'], 'isHighway', False))
+                    _latest_is_engineBrake = bool(getattr(sm['controlsState'], 'engineBrake', False))
                 except Exception:
                     _latest_is_highway = False
+                    _latest_is_engineBrake = False
+            """if sm.alive.get('controlsState'):
+                try:
+                    _latest_is_highway = bool(sm['controlsState'].isHighway)
+                    _latest_is_engineBrake = bool(sm['controlsState'].engineBrake)"""
         except Exception as e:
             print("[SM Error]", e)
         time.sleep(0.05)  # 20Hz 정도
@@ -704,6 +712,13 @@ def get_is_highway():
         return road_type in ["001", "002"]
     # 최종 fallback
     return False
+
+def get_is_engineBrake():
+    # 최신 업데이트 여부와 무관하게 캐시된 값을 우선 돌려주자
+    try:
+        return bool(_latest_is_engineBrake)
+    except Exception:
+        return False
 
 # ------------------ GPS Listener ------------------
 def gps_listener():
@@ -804,12 +819,18 @@ def driving_metrics_updater():
         time.sleep(0.10)  # 10Hz
 
 # ------------------ TMap Traffic ------------------
-# 전역 세션 하나 생성
-_http = requests.Session()
-_retry = Retry(total=3, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
-_adapter = HTTPAdapter(max_retries=_retry, pool_connections=10, pool_maxsize=10)
-_http.mount("http://", _adapter)
-_http.mount("https://", _adapter)
+# 전역 세션 하나 생성, 스레드세이프 보장
+_thread_local = threading.local()
+
+def http_session():
+    s = getattr(_thread_local, "session", None)
+    if s is None:
+        s = requests.Session()
+        retry = Retry(total=3, backoff_factor=0.5, status_forcelist=[429,500,502,503,504])
+        adapter = HTTPAdapter(max_retries=retry, pool_connections=10, pool_maxsize=10)
+        s.mount("http://", adapter); s.mount("https://", adapter)
+        _thread_local.session = s
+    return s
 
 def fetch_traffic(lat, lon):
     url = (f"https://apis.openapi.sk.com/tmap/traffic"
@@ -817,7 +838,7 @@ def fetch_traffic(lat, lon):
            f"&trafficType=AUTO&radius=4&zoomLevel={ZOOM_LEVEL}")
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     # (연결 3초, 응답 8초)로 분리 타임아웃
-    r = _http.get(url, headers=headers, timeout=(3, 8))
+    r = http_session().get(url, headers=headers, timeout=(3, 8))
     r.raise_for_status()
     return r.json()
 
@@ -857,7 +878,7 @@ def _reverse_geocode_cached(lon_r, lat_r):
     }
     for _ in range(2):  # 가벼운 재시도 2회
         try:
-            r = _http.get(TMAP_RG_URL, headers=headers, params=params, timeout=(3, 3))
+            r = http_session().get(TMAP_RG_URL, headers=headers, params=params, timeout=(3, 3))
             r.raise_for_status()
             j = r.json() or {}
             info = j.get("addressInfo") or {}
@@ -893,7 +914,7 @@ def _reverse_geocode_info_cached(lon_r, lat_r):
             "lon": lon_r,
             "lat": lat_r,
         }
-        r = _http.get(TMAP_RG_URL, headers=headers, params=params, timeout=(3, 3))
+        r = http_session().get(TMAP_RG_URL, headers=headers, params=params, timeout=(3, 3))
         r.raise_for_status()
         j = r.json() or {}
         info = j.get("addressInfo") or {}
@@ -2550,6 +2571,7 @@ def gps_stream():
                 "lon": round(cur["lon"], 6) if cur["lon"] is not None else None,
                 "speed": round(float(cur["speed"] or 0.0), 2),
                 "isHighway": bool(get_is_highway()),
+                "isEngineBrake": bool(get_is_engineBrake()),
                 "ts": cur.get("ts"),
             }
 
@@ -2590,6 +2612,7 @@ def gps_status():
     if last_gps_status["lat"] is not None and last_gps_status["lon"] is not None:
         response = last_gps_status.copy()
         response["isHighway"] = get_is_highway()
+        response["isEngineBrake"] = get_is_engineBrake()
         return jsonify(response)
     return jsonify({"error":"No GPS data"}),503
 
