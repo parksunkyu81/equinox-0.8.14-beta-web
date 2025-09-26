@@ -680,9 +680,9 @@ class DynamicFollow:
         TR_out = self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist, eb_level=None)
 
         # 앞차가 살짝이라도 움직이면 EB 즉시 해제
-        if lead_exists and (lead.v_lead or 0) > 0.05:
-            self.engine_brake_active = False
-            self.force_accel_zero = False
+        #if lead_exists and (lead.v_lead or 0) > 0.05:
+        #    self.engine_brake_active = False
+        #    self.force_accel_zero = False
 
         # ★ 최종: min_TR 바닥 → (TR_out) → globalDfMod * event_df 결합
         return max(self.min_TR, TR_out) * eff_dfscale
@@ -976,11 +976,13 @@ class DynamicFollow:
                 do_release("driver_gas", int(0.3 * loop_hz))
 
             # 2) Early-Release: 플래너/컨트롤 의지 + 리드 열림
-            planner_wants_accel = (accel_des >= (0.02 if v_kph < 30.0 else 0.04)) or (accel_cmd_raw >= 0.05) or (
-                        a_ego > 0.05)
-            lead_opening = (v_rel >= -0.10) or (x_lead > fz_trigger_dist * 1.10) or (
-                        math.isfinite(ttc) and ttc > TTC_TH * 1.05)
-            if self._fz_latch_frames > 0 and (planner_wants_accel or lead_opening):
+            planner_wants_accel = (accel_des >= (0.04 if v_kph < 30.0 else 0.06)) or \
+                                  (accel_cmd_raw >= 0.07) or (a_ego > 0.10)
+            lead_opening = (v_rel >= +0.10) or (x_lead > fz_trigger_dist * 1.15) or \
+                           (math.isfinite(ttc) and ttc > TTC_TH * 1.15)
+
+            # ✅ 둘 다 만족해야 조기 해제
+            if self._fz_latch_frames > 0 and planner_wants_accel and lead_opening:
                 do_release("early_release", int((0.35 if v_kph < 30.0 else 0.50) * loop_hz))
 
             # 3) 워치독: 닫힘 위협 소멸 시 즉시 해제(안전 여지 확인)
