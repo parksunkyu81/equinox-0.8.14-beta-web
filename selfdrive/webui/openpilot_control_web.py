@@ -1307,25 +1307,6 @@ def _adaptive_interval(veh_speed_mps):
 _fetch_q   = queue.Queue(maxsize=1)   # 최신만 유지 (덮어쓰기)
 _result_q  = queue.Queue(maxsize=1)
 
-# === helpers: 간격(초) 정규화 ===
-def _to_seconds(val, default=120.0):
-    # timedelta → 초
-    if hasattr(val, "total_seconds"):
-        try:
-            return float(val.total_seconds())
-        except Exception:
-            return default
-    # 숫자/문자 → 초
-    try:
-        v = float(val)
-        # 흔한 실수: 밀리초(예: 120000)로 들어오는 값 보정
-        # 10분(600초)보다 크면 ms로 간주해 s로 변환 (휴리스틱)
-        if v >= 600.0:
-            return v / 1000.0
-        return v
-    except Exception:
-        return default
-
 def traffic_fetcher(stop_evt):
     """HTTP fetch 전담(저우선). 간격은 '밀리초'로만 해석한다."""
     try:
