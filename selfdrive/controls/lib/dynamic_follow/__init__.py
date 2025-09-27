@@ -764,10 +764,12 @@ class DynamicFollow:
         """
         Engine Brake (=force_accel_zero) 트리거 로직
         - 멍때림 방지용 크리티컬 패치:
-          * 하드캡 Fail-safe 해제(도심 1.2s / 고속 1.8s)
+          * 하드캡 Fail-safe 완화/즉시해제 경로 강화
           * 해제 시 재암 방지: 쿨다운 + dwell 리셋
           * 플래너/컨트롤 가속의지 신호 확대(accel_cmd_raw 포함)
           * 래치 중 위협 소멸 워치독 즉시 해제
+          * 데드락 브레이커(래치 지속 + 가속의지) 추가
+          * 리드 미검출 디바운스 3프레임 즉시해제
         """
         import math, time
 
@@ -914,13 +916,10 @@ class DynamicFollow:
             flags = flags_any
             lead_slowing = (flags >= (1 if v_kph < 40.0 else 2))
             near_enough = (x_lead < fz_trigger_dist)
-            # 보수 케이스 점수는 생략(멍 이슈와 무관)
-
             should_coast_raw = lead_confident and near_enough and (
                         lead_slowing or (math.isfinite(ttc) and ttc < TTC_TH)) and driver_wants_coast
 
         # ===== 래치/쿨다운 =====
-        # 시간표(저속일수록 짧게)
         if USE_MINIMAL_EB:
             arm_frames_need = max(1, int(0.15 * S['arm'] * loop_hz))
             base_hold_s = 0.8 * S['hold'] * (0.75 if v_kph < 30.0 else 1.0)
@@ -937,13 +936,14 @@ class DynamicFollow:
         if not hasattr(self, "_fz_cooldown_frames"): self._fz_cooldown_frames = 0
         if not hasattr(self, "_fz_arm_frames"):      self._fz_arm_frames = 0
 
-        # === 공통 해제 함수(재암 방지 포함)
+        # ★ 리드 미검출 디바운스 카운터 추가
+        if not hasattr(self, "_lead_lost_frames"):   self._lead_lost_frames = 0
+        self._lead_lost_frames = (self._lead_lost_frames + 1) if (not lead_valid) else 0
+
         def do_release(reason: str, cd_frames: int):
-            # 즉시 해제 + 짧은 쿨다운 + dwell 리셋으로 재암 방지
             self._fz_latch_frames = 0
             self._fz_cooldown_frames = max(self._fz_cooldown_frames, cd_frames)
-            self._coast_release_frames = 0  # 중요! 다시 dwell을 채워야 재암 가능
-            # (옵션) 디버그 사유
+            self._coast_release_frames = 0
             try:
                 if getattr(self, "debug", None) is not None:
                     self.debug.eb_last_release_reason = reason
@@ -976,30 +976,43 @@ class DynamicFollow:
                 do_release("driver_gas", int(0.3 * loop_hz))
 
             # 2) Early-Release: 플래너/컨트롤 의지 + 리드 열림
-            planner_wants_accel = (accel_des >= (0.04 if v_kph < 30.0 else 0.06)) or \
-                                  (accel_cmd_raw >= 0.07) or (a_ego > 0.10)
-            lead_opening = (v_rel >= +0.10) or (x_lead > fz_trigger_dist * 1.15) or \
-                           (math.isfinite(ttc) and ttc > TTC_TH * 1.15)
+            #    → AND에서 OR 조건으로 완화 + 임계값 완화  // ★ 변경
+            planner_wants_accel = (accel_des >= (0.03 if v_kph < 30.0 else 0.05)) or \
+                                  (accel_cmd_raw >= 0.06) or (a_ego > 0.10)
 
-            # ✅ 둘 다 만족해야 조기 해제
-            if self._fz_latch_frames > 0 and planner_wants_accel and lead_opening:
-                do_release("early_release", int((0.35 if v_kph < 30.0 else 0.50) * loop_hz))
+            # 리드 '강한' 개방 판단 완화: 거리 히스테리시스 1.15 → 1.05, TTC 여유 1.15 → 1.05  // ★ 변경
+            lead_opening = (v_rel >= +0.05) or (x_lead > fz_trigger_dist * 1.05) or \
+                           (math.isfinite(ttc) and ttc > TTC_TH * 1.05)
 
-            # 3) 워치독: 닫힘 위협 소멸 시 즉시 해제(안전 여지 확인)
+            # OR로 완화: 둘 중 하나만 만족해도 해제  // ★ 변경
+            if self._fz_latch_frames > 0 and (planner_wants_accel or lead_opening):
+                do_release("early_release_relaxed", int((0.30 if v_kph < 30.0 else 0.45) * loop_hz))
+
+            # 3) 워치독: 닫힘 위협 소멸 시 즉시 해제(안전 여지 기준 완화)  // ★ 완화
             closing_now = (v_rel < -REL_CLOSE) or (math.isfinite(ttc) and ttc < TTC_TH * 0.95) or (vlead_drop >= 0.6)
-            safe_gap = (x_lead > max(8.0, fz_trigger_dist * 0.9)) or (math.isfinite(ttc) and ttc > 3.0)
+            safe_gap = (x_lead > max(7.0, fz_trigger_dist * 0.85)) or (math.isfinite(ttc) and ttc > 2.5)
             if self._fz_latch_frames > 0 and (not closing_now) and safe_gap:
-                do_release("watchdog_no_threat", int(0.4 * loop_hz))
+                do_release("watchdog_no_threat_relaxed", int(0.35 * loop_hz))
 
-            # 4) 하드캡 Fail-safe: 오래 잡고 있으면 강제 해제(도심 <40kph : 1.2s, 그 외 1.8s)
+            # 4) 데드락 브레이커: 래치 0.5s↑ + 가속의지 + 약한 개방 → 강제 해제  // ★ 추가
             latch_age = (now - getattr(self, "_eb_latch_start_t", now))
+            weak_opening = (v_rel >= 0.0) or (x_lead > fz_trigger_dist * 0.98) or (
+                        math.isfinite(ttc) and ttc > TTC_TH * 0.9)
+            if self._fz_latch_frames > 0 and latch_age >= 0.50 and planner_wants_accel and weak_opening:
+                do_release("deadlock_breaker", int((0.30 if v_kph < 30.0 else 0.45) * loop_hz))
+
+            # 5) 리드 상실 연속 3프레임 → 즉시 해제(짧은 쿨다운)  // ★ 추가
+            if self._fz_latch_frames > 0 and self._lead_lost_frames >= 3:
+                do_release("lead_lost", int(0.30 * loop_hz))
+
+            # 6) 하드캡 Fail-safe: 오래 잡고 있으면 강제 해제(도심 <40kph : 1.2s, 그 외 1.8s)
+            #    단, 안전여지 기준은 기존 유지
             hard_cap_s = 1.2 if v_kph < 40.0 else 1.8
-            # 안전여지: 리드 없음 or TTC>2.8s or 거리>10m or 닫힘 약함
             fail_safe_ok = (not lead_valid) or (math.isfinite(ttc) and ttc > 2.8) or (x_lead > 10.0) or (v_rel >= -0.4)
             if self._fz_latch_frames > 0 and latch_age >= hard_cap_s and fail_safe_ok:
                 do_release("failsafe_time_cap", int(0.5 * loop_hz))
 
-            # hold가 자연 종료되면 기본 쿨다운
+            # hold 자연 종료 시 기본 쿨다운
             if self._fz_latch_frames == 0:
                 self._fz_cooldown_frames = max(self._fz_cooldown_frames, cooldown_frames)
 
