@@ -608,10 +608,10 @@ function renderDriverFeel(df, errMsg=null){
   const strong = (t) => `<strong style="color:orange">${t}</strong>`;
 
   const line =
-    `${strong('가속')} ${n(s.accel)} ` +
-    `${strong('제동')} ${n(s.brake)} ` +
-    `${strong('차간')} ${n(s.distance)} ` +
-    `${strong('부드러움')} ${n(s.smoothness)}`;
+    `${strong('가속:')} ${n(s.accel)} &nbsp;` +
+    `${strong('제동:')} ${n(s.brake)} &nbsp;` +
+    `${strong('차간:')} ${n(s.distance)} &nbsp;` +
+    `${strong('부드러움:')} ${n(s.smoothness)}`;
 
   // 한줄 텍스트를 HTML(스트롱 오렌지)로 렌더
   elRows.innerHTML = line;
