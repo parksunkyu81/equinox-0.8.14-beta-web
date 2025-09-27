@@ -574,48 +574,20 @@ function normalizeDriverFeel(j){
 }
 
 function renderDriverFeel(df, errMsg=null){
-  const elRows = document.getElementById('df_rows');
-  const elLab  = document.getElementById('df_label');
-  const elTag  = document.getElementById('df_tagline');
-  const elErr  = document.getElementById('df_error');
-  if (!elRows || !elLab || !elTag || !elErr) return;
+  const root = document.getElementById('driver_feel');
+  const err  = document.getElementById('df_error');
+  if (!root || !err) return;
 
-  if (errMsg){
-    elErr.style.display = '';
-    elErr.textContent = errMsg;
-  } else {
-    elErr.style.display = 'none';
-    elErr.textContent = '';
-  }
+  if (errMsg){ err.style.display=''; err.textContent=errMsg; root.textContent='운전 체감: -'; return; }
+  err.style.display='none'; err.textContent='';
+  if (!df){ root.textContent='운전 체감: -'; return; }
 
-  if (!df){
-    elLab.textContent = '-';
-    elTag.textContent = '';
-    elRows.innerHTML = '';
-    return;
-  }
-
-  elLab.textContent = df.label || '-';
-  elTag.textContent = df.tagline || '';
-
-  const map = [
-    { key:'accel',      name:'가속' },
-    { key:'brake',      name:'제동' },
-    { key:'distance',   name:'차간' },
-    { key:'smoothness', name:'부드러움' },
-  ];
-  elRows.innerHTML = map.map(({key,name})=>{
-    const v = df.scores?.[key];
-    const pct = Number.isFinite(v) ? v : 0;
-    return `
-      <div class="df_row">
-        <div class="df_name">${name}</div>
-        <div class="df_bar"><div class="df_fill" style="width:${pct}%"></div></div>
-        <div class="df_num">${Number.isFinite(v) ? v : '-'}</div>
-      </div>
-    `;
-  }).join('');
+  const s=df.scores||{};
+  const n=v=>Number.isFinite(v)?v:'-';
+  root.textContent =
+    `운전 체감: 가속 ${n(s.accel)}/100 · 제동 ${n(s.brake)}/100 · 차간 ${n(s.distance)}/100 · 부드러움 ${n(s.smoothness)}/100`;
 }
+
 
 async function loadDriverFeel(){
   let timer, ctrl;
@@ -1168,7 +1140,7 @@ function setDecisionRoadLine(basis){
     const where = (sName || eName)
       ? `${sName || '-'} 에서 ${eName || '-'} 방면`
       : '현 구간';
-    l2b.innerHTML = `<b style="color:orange">교통 정보 :</b> ${where} ${congBadge} / ${speed}`;
+    l2b.innerHTML = `<b style="color:orange">교통 정보 :</b> ${where}`;
   }
 
   l3.innerHTML = `<b style="color:orange">업데이트 시간 : </b> ${stamp}`;
