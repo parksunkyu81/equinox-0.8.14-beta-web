@@ -17,6 +17,10 @@ from collections import deque     # ★ 추가
 # ★ 추가: 누수 방지/하우스키핑 유틸
 import gc
 import logging
+import subprocess, json
+
+# ====== KST를 최상단에서 정의(부팅 직후 엔드포인트 호출 대비) ======
+KST = timezone(timedelta(hours=9))
 
 # Flask/Werkzeug access log 끄기(200 OK 줄들 제거)
 logging.getLogger("werkzeug").setLevel(logging.ERROR)   # 또는 CRITICAL
@@ -29,7 +33,6 @@ for noisy in ("urllib3", "urllib3.connectionpool", "requests"):
 
 # ===================================================================== #
 # --- Healthcheck (once-per-boot) runner ---------------------------------
-import subprocess, json
 
 MONITOR_SCRIPT   = "/data/openpilot/selfdrive/webui/webui_root_monitor.sh"
 HEALTH_MARKER    = "/data/openpilot/selfdrive/webui/.healthcheck.boot"
@@ -43,7 +46,6 @@ ROLLBACK_FILE = "/data/openpilot/selfdrive/webui/last_apply.json"
 
 _last_apply_ts = 0.0            # 최근 적용 시각
 _last_apply_thread = None       # 스톨가드 쓰레드 핸들
-
 
 # 캐시/하우스키핑 정책
 DONG_CACHE_SOFT_MAX = 2048          # _dong_cache 소프트 상한
@@ -402,7 +404,7 @@ def _write_marker():
     try:
         with open(HEALTH_MARKER, "w") as f:
             f.write(_read_boot_id() + "\n")
-            # ↓ 여기만 교체
+            # ↓ 여기만 교체(현지 시간대 ISO)
             f.write(datetime.now(KST).isoformat() + "\n")
     except Exception as e:
         print("[HC] marker write error:", e)
@@ -413,7 +415,7 @@ def _start_monitor_bg() -> int:
     try:
         st = os.stat(MONITOR_SCRIPT)
         if (st.st_mode & 0o111) == 0:
-            os.chmod(MONITOR_SCRIPT, 0o755)
+            os.chmod(MONITOR_SCRIPT, 0.755)
     except Exception as e:
         print("[HC] chmod warn:", e)
 
@@ -429,11 +431,6 @@ def _start_monitor_bg() -> int:
         env=dict(os.environ, LANG="C", LC_ALL="C"),
     )
     return proc.pid
-
-
-# ===================================================================== #
-
-KST = timezone(timedelta(hours=9))
 
 # ------------------ 전역 변수 ------------------
 sm = messaging.SubMaster(['controlsState'])
@@ -694,24 +691,16 @@ def sm_updater():
                 except Exception:
                     _latest_is_highway = False
                     _latest_is_engineBrake = False
-            """if sm.alive.get('controlsState'):
-                try:
-                    _latest_is_highway = bool(sm['controlsState'].isHighway)
-                    _latest_is_engineBrake = bool(sm['controlsState'].engineBrake)"""
         except Exception as e:
             print("[SM Error]", e)
         time.sleep(0.05)  # 20Hz 정도
 
 def get_is_highway():
-    # 1순위: SubMaster 최신 값
-    if sm.alive.get('controlsState') and sm.updated.get('controlsState'):
-        return _latest_is_highway
-    # 2순위: TMap 기반 추정
-    if latest_traffic.get("features"):
-        road_type = latest_traffic["features"][0].get("roadType")
-        return road_type in ["001", "002"]
-    # 최종 fallback
-    return False
+    # ★ 캐시 우선(업데이트 플래그에 묶여 잘못 False 되는 문제 방지)
+    try:
+        return bool(_latest_is_highway)
+    except Exception:
+        return False
 
 def get_is_engineBrake():
     # 최신 업데이트 여부와 무관하게 캐시된 값을 우선 돌려주자
@@ -770,10 +759,10 @@ def gps_listener():
             print(f"[GPS] Error: {e}")
 
         if time.time() - last_received_time > 3:
-           # ★ 좌표는 보존! 정지 상태만 반영
-           with GPS_LOCK:
-               last_gps_status["speed"] = 0.0
-               last_gps_status["heading"] = None
+            # ★ 좌표는 보존! 정지 상태만 반영
+            with GPS_LOCK:
+                last_gps_status["speed"] = 0.0
+                last_gps_status["heading"] = None
 
         time.sleep(0.05)  # 20Hz
 
@@ -1000,149 +989,6 @@ def _dominant_dong(*dongs):
             best, cnt = d, c
     return best or cand[0]
 
-"""def traffic_updater():
-    global latest_traffic
-    while True:
-
-        lat, lon = get_current_gps()
-
-        if lat is None or lon is None:
-            time.sleep(TRAFFIC_UPDATE_INTERVAL)
-            continue
-
-        try:
-            data = fetch_traffic(lat, lon)
-            features = data.get("features", [])
-            if not features:
-                latest_traffic = {"features": []}
-                time.sleep(TRAFFIC_UPDATE_INTERVAL)
-                continue
-
-            weighted_speed_sum = 0.0
-            congestion_counts = {0:0,1:0,2:0,3:0,4:0}
-            road_type_counts = {}
-            total_weight = 0.0
-
-            # [추가] 전체 중 최단거리 및 세그/인덱스/props 추적
-            global_min_dist = float('inf')
-            best_props = None
-            best_seg = None
-            best_idx = None
-
-            for f in features:
-                props = f.get("properties", {})
-                geom = f.get("geometry", {})
-                coords_list = segments_from_coords(geom.get("coordinates", []))
-
-                min_dist = float('inf')
-                nearest_seg = None
-                nearest_idx = None
-
-                for seg in coords_list:
-                    for i, point in enumerate(seg):
-                        # point = [lon, lat]
-                        plat, plon = point[1], point[0]
-                        dist = haversine(lat, lon, plat, plon)
-                        if dist < min_dist:
-                            min_dist = dist
-                            nearest_seg = seg
-                            nearest_idx = i
-
-                if min_dist <= 1000:
-                    # [추가] 전체 최소거리 갱신 및 세그/인덱스 기억
-                    if min_dist < global_min_dist:
-                        global_min_dist = min_dist
-                        best_props = props
-                        best_seg   = nearest_seg
-                        best_idx   = nearest_idx
-
-                    weight = 1/(min_dist+1)
-                    total_weight += weight
-                    speed = props.get("speed")
-                    if speed is not None:
-                        try:
-                            weighted_speed_sum += float(speed) * weight
-                        except Exception:
-                            pass
-                    congestion = props.get("congestion")
-                    if congestion in congestion_counts:
-                        congestion_counts[congestion] += weight
-                    road_type = props.get("roadType")
-                    if road_type:
-                        road_type_counts[road_type] = road_type_counts.get(road_type, 0) + weight
-
-            if total_weight > 0:
-                avg_speed = round(weighted_speed_sum / total_weight, 2)
-                max_congestion = max(congestion_counts.items(), key=lambda x: x[1])[0]
-                most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
-
-                # === 이름/방향 결정 ===
-                start_name = None
-                end_name = None
-                local_dong = None
-
-                # 현위치 동(오버라이드 포함) 최우선 확보
-                local_dong = _dong_at(lon, lat)
-
-                if best_seg is not None and best_idx is not None:
-                    gps_heading = last_gps_status.get("heading")
-                    seg_brg = _seg_bearing_for_idx(best_seg, best_idx)
-
-                    # '앞' 방향 판정: GPS heading 우선, 없으면 세그 방향
-                    forward_step = +1
-                    if gps_heading is not None and seg_brg is not None:
-                        diff = abs(seg_brg - float(gps_heading)) % 360.0
-                        diff = diff if diff <= 180.0 else 360.0 - diff
-                        forward_step = +1 if diff <= 90.0 else -1
-                    elif seg_brg is not None:
-                        forward_step = +1  # heading 없으면 세그 진행을 정방향으로
-
-                    # 폴리라인을 따라 앞/뒤로 LOCAL_NAMING_RANGE_M 만큼 이동해 좌표 추출
-                    step_m = globals().get("LOCAL_NAMING_RANGE_M", 120)
-                    f_idx, f_coord = _walk_along_polyline(best_seg, best_idx, forward_step, step_m)
-                    b_idx, b_coord = _walk_along_polyline(best_seg, best_idx, -forward_step, step_m)
-
-                    # props의 노드명 먼저 시도
-                    prop_s, prop_e = (None, None)
-                    if best_props:
-                        prop_s, prop_e = _pick_node_names_from_props(best_props)
-
-                    # 다수결로 대표 동 산출
-                    dominant = _dong_majority_along(best_seg, best_idx, forward_step, lon, lat)
-
-                    # 출발 이름: 현위치 동 > prop_s > 다수결
-                    start_name = (local_dong or prop_s or dominant)
-
-                    # 방면 이름: prop_e > 다수결 > 현위치 동
-                    end_name = (prop_e or dominant or local_dong)
-
-                # 최종 안전망
-                if not start_name:
-                    start_name = local_dong or reverse_geocode_name(lon, lat) or "-"
-                if not end_name:
-                    end_name = local_dong or "-"
-
-                latest_traffic = {
-                    "features": [{
-                        "speed": avg_speed,
-                        "nearestSpeed": best_props.get("speed") if best_props else None,  # 가장 가까운 세그먼트의 원시 속도
-                        "congestion": max_congestion,
-                        "roadType": most_common_road_type,
-                        "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                        "distance": None if global_min_dist == float('inf') else round(global_min_dist),
-                        "startNodeName": start_name,
-                        "endNodeName": end_name,
-                        "localDong": local_dong,  # ★ 현위치 동 포함
-                    }]
-                }
-                print("latest_traffic ========== : ", latest_traffic)
-            else:
-                latest_traffic = {"features": []}
-        except Exception as e:
-            print("[Traffic update error]", e)
-
-        time.sleep(TRAFFIC_UPDATE_INTERVAL)"""
-
 # --- CPU usage helpers (lightweight) -----------------------------------
 def _read_proc_stat():
     """Returns (idle_all, total) from /proc/stat or None if not available."""
@@ -1198,24 +1044,6 @@ def _cpu_metrics(proc_t0, wall_t0, sys0):
         sys_pct = None
 
     return round(proc_core_pct, 1), round(proc_total_pct, 1), (round(sys_pct, 1) if sys_pct is not None else None)
-
-
-# =========================[ 튜닝 파라미터 ]=========================
-CANDIDATE_TOPK          = 120      # 후보 축소 K (3741 → 120)
-CANDIDATE_RADIUS_M      = 1800     # 후보 반경(대표점 기준), 넓히면 정확↑/부하↑
-STRIDE_NEAR_M           = 8        # 0~300m에서 점 간격(고정밀)
-STRIDE_MID_M            = 18       # 300~900m
-STRIDE_FAR_M            = 35       # 900m+
-MAX_POINTS_PER_SEG      = 64       # 세그당 최대 샘플 포인트 수
-MIN_MOVE_M              = 40       # 이 거리 미만 이동이면 결과 재사용
-REUSE_WINDOW_S          = 8        # 이 시간 이내면 결과 재사용
-CPU_BUDGET_MS           = 45       # 한 주기 처리 예산(명명 단계 전)
-NAME_BUDGET_MS          = 25       # 명명(동/노드) 예산
-ADAPT_MIN_INTERVAL_S    = 1.5      # 최소 주기(빠른 주행)
-ADAPT_MAX_INTERVAL_S    = 4.0      # 최대 주기(정지/저속)
-SPEED_FAST_THRESHOLD    = 18.0     # m/s ~= 65km/h
-SPEED_SLOW_THRESHOLD    = 5.0      # m/s ~= 18km/h
-# ================================================================
 
 # ----- 내부 상태 캐시 -----
 _last_result = {"ts": 0.0, "lat": None, "lon": None, "payload": None}
@@ -1435,6 +1263,8 @@ def traffic_fetcher(stop_evt):
             "reason": reason,
             "intervalMs": interval_ms,
             "sinceLastMs": since_last_ms,
+            # ★ 패킷 신선도 계산을 위한 monotonic 타임스탬프 추가
+            "mono": time.monotonic(),
         })
 
         last_latlon = (lat, lon)
@@ -1443,8 +1273,6 @@ def traffic_fetcher(stop_evt):
         # 루프 폴링(가벼운 휴식). 중단 신호 시 즉시 탈출
         if stop_evt.wait(0.5):
             break
-
-
 
 def traffic_processor(stop_evt):
     """CPU 연산 전담(저우선/예산 가드) + 객체 정리/하우스키핑 통합."""
@@ -1728,8 +1556,6 @@ def traffic_processor(stop_evt):
             v_mps = 0.0
         time.sleep(_adaptive_interval(v_mps))
 
-
-
 # ----------------------- 통합 업데이터(시동/종료용) -----------------------
 def start_traffic_pipeline():
     stop_evt = threading.Event()
@@ -1743,7 +1569,6 @@ def stop_traffic_pipeline(stop_evt, threads):
     for th in threads:
         try: th.join(timeout=1.0)
         except: pass
-
 
 # ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
 # === TMAP 표/규칙 적용용 하드 캡(절대상한) ===
@@ -1935,7 +1760,6 @@ def decide_params_from_traffic(tr):
         minTR, df = 1.30, 1.00
 
     # ---- 저속/정체 추종성 강화 & 페달 킥 부스트 -------------------------
-    # decide_params_from_traffic 내부 저속 블록(교체)
     if speed_ok and speed < 25.0:
         ped = dict(ped or {})
 
@@ -1990,7 +1814,7 @@ def decide_params_from_traffic(tr):
                 ab = 0.02
             ped["AgilityBump"] = f"{max(ab, 0.08):.2f}"
 
-    # 최종 안전 클램프(감소 방향만 있었지만 한 번 더 보장)
+    # 최종 안전 클램프
     try:
         minTR = max(0.50, min(ABS_MINTR_MAX, float(minTR)))
         df    = max(1.00,  min(ABS_GDF_MAX,   float(df)))
@@ -2052,7 +1876,6 @@ def _rate_limit_seconds():
         cong = 0
 
     # 지체/정체 또는 저속이면 짧게, 그 외는 길게
-    # 효과: 막힐수록 빨리 재튜닝. 원활/고속에선 튐 방지.
     if v < 10.0 or cong >= 4:   # 정체
         return 15
     if v < 25.0 or cong == 3:   # 지체
@@ -2093,7 +1916,6 @@ def _ensure_location_fields(payload, lat, lon, prev_payload=None):
     # 3차: 역지오/동 찾기 시도(가벼운 쪽 먼저)
     if not local_dong or local_dong == "-":
         try:
-            # 아주 가벼운 동 추정이 있다면 우선
             local_dong = _dong_at(lon, lat) or local_dong
         except:
             pass
@@ -2117,7 +1939,6 @@ def _ensure_location_fields(payload, lat, lon, prev_payload=None):
     f0["startNodeName"] = sname
     f0["endNodeName"]   = ename
     return payload
-
 
 # --------- 운전자 성향 → 콤마페달/제동 파라미터 매핑 ---------
 def _compute_pedal_overrides():
@@ -2415,9 +2236,6 @@ def apply_traffic_decision():
         },
         "decision": dec
     })
-
-
-
 
 @app.route("/update_json", methods=["POST"])
 def update_json():
@@ -2793,7 +2611,6 @@ def main():
     stop_evt, threads = start_traffic_pipeline()
 
     threading.Thread(target=gps_listener, daemon=True).start()
-    #threading.Thread(target=traffic_updater, daemon=True).start()
     threading.Thread(target=sm_updater, daemon=True).start()
     threading.Thread(target=_heartbeat_writer, daemon=True).start()   # ★ 추가
     threading.Thread(target=driving_metrics_updater, daemon=True).start()  # ★ 추가
