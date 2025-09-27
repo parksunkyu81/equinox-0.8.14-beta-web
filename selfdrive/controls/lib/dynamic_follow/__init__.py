@@ -762,12 +762,11 @@ class DynamicFollow:
     # ===[DROP-IN 교체] EB(coast) 트리거 고도화 버전 ===============================
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None, eb_level=None):
         """
-        Engine Brake (=force_accel_zero) 트리거 로직 (Smooth Stop 튜닝/버그픽스)
-        - EB ‘진입(ARM)’ 완화 + ‘정지 접근(near stop)’ 전용 경로 추가
-        - 리드 재획득 시 EMA 즉시 리셋(9e9 오염 방지)
-        - loop_hz 클램프/자가보정으로 시간 파라메타 안정화
-        - 엔게이지/릴리즈 히스테리시스 분리 → 흔들림 없이 스무스 감속
-        - 이탈 시 조기해제(기존 로직 유지/완화) + 데드락 브레이커 유지
+        EB(=force_accel_zero) 스무스·프리퀀트 튜닝
+        - ARM 완화(가벼운 +가속 허용) + 거리/닫힘 허들 완화
+        - 운전자 브레이크 연동: brake_pressed 시 즉시-짧게 래치
+        - 정지 접근(near-stop) 전용 ARM 경로 강화
+        - 짧은 최소 유지시간(anti-chatter) + 짧은 쿨다운으로 자주·자연스럽게
         """
         import math, time
 
@@ -782,11 +781,11 @@ class DynamicFollow:
 
         SCALE = {
             1: dict(dist=1.00, ttc=1.00, rel_close=1.00, a_lead_off=0.00,
-                    case_off=0.00, lead_dist=1.00, dwell=1.00, hold=1.00, cooldown=1.00, arm=1.00),
+                    lead_dist=1.00, dwell=1.00, hold=1.00, cooldown=1.00, arm=1.00),
             2: dict(dist=1.10, ttc=1.10, rel_close=0.90, a_lead_off=+0.03,
-                    case_off=-0.40, lead_dist=1.10, dwell=0.90, hold=1.10, cooldown=0.90, arm=0.90),
+                    lead_dist=1.10, dwell=0.90, hold=1.10, cooldown=0.90, arm=0.90),
             3: dict(dist=1.20, ttc=1.20, rel_close=0.80, a_lead_off=+0.06,
-                    case_off=-0.70, lead_dist=1.20, dwell=0.80, hold=1.20, cooldown=0.85, arm=0.85),
+                    lead_dist=1.20, dwell=0.80, hold=1.20, cooldown=0.85, arm=0.85),
         }
         S = SCALE[eb_level]
 
@@ -800,26 +799,27 @@ class DynamicFollow:
         v_kph = v_ego * 3.6
 
         gas_pressed = bool(getattr(self.car_data, "gas_pressed", False))
+        brake_pressed = bool(getattr(self.car_data, "brake_pressed", False))  # ★ 브레이크 연동
+
         accel_cmd_raw = float(getattr(self, "accel_cmd", 0.0))
         accel_des = float(getattr(self, "accel_cmd_desired", getattr(self, "accel_cmd_plan", accel_cmd_raw)))
 
-        # ===== 루프 주기 보정 =====
-        # (일부 환경에서 loop_hz가 잘못 세팅되어 타이밍이 엉키는 문제 완화)
+        # ===== 루프 주기 =====
         loop_hz_cfg = float(getattr(self, "loop_hz", 50.0))
-        loop_hz = max(20.0, min(100.0, loop_hz_cfg))  # ★ 안전 클램프(20~100Hz)
+        loop_hz = max(20.0, min(100.0, loop_hz_cfg))
 
         try:
             now = sec_since_boot()
         except:
             now = time.monotonic()
 
-        # ===== 운전자 coast 의지(dwell + 가변 임계) =====
-        # (초기 ARM이 너무 빡빡했던 부분 완화: 약한 +가속까지 허용)
+        # ===== 운전자 coast 의지(dwell) =====
         accel_cmd_th = 0.02 if v_kph < 30.0 else 0.04
-        accel_gate_arm = (not gas_pressed) and (accel_des <= (0.10 if v_kph < 50.0 else 0.08))  # ★ 완화(ARM용)
+        # ★ ARM용 완화(가벼운 +가속도 허용)
+        accel_gate_arm = (not gas_pressed) and (accel_des <= (0.12 if v_kph < 50.0 else 0.10))
 
         need_frames = max(1, int(getattr(self, "eb_coast_release_ms", 150) / 1000.0 * loop_hz))
-        need_frames = max(need_frames, int(0.15 * loop_hz))  # 0.20 → 0.15로 약간 완화  # ★
+        need_frames = max(need_frames, int(0.12 * loop_hz))  # ★ 0.20 → 0.12
         need_frames = max(1, int(need_frames * S['dwell']))
 
         if not hasattr(self, "_coast_release_frames"): self._coast_release_frames = 0
@@ -829,8 +829,8 @@ class DynamicFollow:
             self._coast_release_frames = min(need_frames, self._coast_release_frames + 1)
         driver_wants_coast = (self._coast_release_frames >= need_frames) and (accel_des <= accel_cmd_th)
 
-        # 저속 차단(엔브는 초저속 효과 미미) → 3kph로 완화  # ★
-        if v_kph < 3.0:
+        # 초저속 차단 완화
+        if v_kph < 2.0:  # ★ 5 → 2 kph
             self.engine_brake_active = False
             self.force_accel_zero = False
             return TR_target
@@ -842,20 +842,19 @@ class DynamicFollow:
             ctx = {}
         is_hw = bool(ctx.get("is_highway", False))
 
-        # ===== 리드 EMA (오염 방지 + 재획득시 즉시 리셋) =====
+        # ===== 리드 EMA(재획득 즉시 리셋) =====
         alpha = 0.35
         if not hasattr(self, "_ema_x_lead"):
             self._ema_x_lead = x_lead_raw;
             self._ema_v_lead = v_lead_raw;
             self._ema_a_lead = a_lead_raw
             self._lead_prev_valid = lead_valid
-        # 리드 유효성 변화 감지: False→True면 즉시 RAW로 리셋(9e9 잔상 제거)  # ★
         if lead_valid and (not getattr(self, "_lead_prev_valid", False)):
-            self._ema_x_lead = x_lead_raw
-            self._ema_v_lead = v_lead_raw
+            # ★ 9e9 오염 제거: 재획득 즉시 RAW로 리셋
+            self._ema_x_lead = x_lead_raw;
+            self._ema_v_lead = v_lead_raw;
             self._ema_a_lead = a_lead_raw
         else:
-            # 9e9 같은 센티넬은 EMA에 넣지 않음  # ★
             if lead_valid and (x_lead_raw < 1e6):
                 self._ema_x_lead = (1 - alpha) * self._ema_x_lead + alpha * x_lead_raw
                 self._ema_v_lead = (1 - alpha) * self._ema_v_lead + alpha * v_lead_raw
@@ -887,26 +886,21 @@ class DynamicFollow:
                     return y0 + t * (y1 - y0)
             return fp[-1]
 
-        # TR 보정 파라미터
-        TR_gain = lin(v_kph, v_pts, (0.95, 1.00, 1.05, 1.10))
+        # TR 보정
+        TR_gain = lin(v_kph, v_pts, (0.98, 1.03, 1.08, 1.12))  # ★ 살짝 여유
         TR_min = lin(v_kph, v_pts, (0.60, 0.70, 0.80, 1.00))
 
-        # 임계/스케일 (중저속 접근 강화)
-        EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (80.0, 100.0, 150.0, 200.0)) * float(
-            getattr(self, "eb_lead_conf_scale", 1.10)) * S['lead_dist']
+        # 임계/스케일 (조기 ARM 쪽으로 완화)
+        EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (90.0, 120.0, 170.0, 220.0)) * float(
+            getattr(self, "eb_lead_conf_scale", 1.10)) * S['lead_dist']  # ★ 살짝 확대
         if is_hw:
             FZ_base_m, FZ_gain_s = lin(v_kph, v_pts, (22.0, 32.0, 46.0, 58.0)), lin(v_kph, v_pts, (1.2, 1.6, 1.9, 2.2))
-            REL_CLOSE_E = 1.0;
-            TTC_TH_E = 7.0;
-            A_LEAD_TH_E = -0.25
+            REL_CLOSE_E, TTC_TH_E, A_LEAD_TH_E = 1.0, 7.0, -0.25
         else:
             FZ_base_m, FZ_gain_s = lin(v_kph, v_pts, (14.0, 19.0, 25.0, 31.0)), lin(v_kph, v_pts, (0.8, 1.1, 1.4, 1.6))
-            REL_CLOSE_E = 0.6;
-            TTC_TH_E = 5.0;
-            A_LEAD_TH_E = -0.22
+            REL_CLOSE_E, TTC_TH_E, A_LEAD_TH_E = 0.6, 5.0, -0.22
 
-        # 기본 스케일 + 약간 더 공격적(진입용)  # ★
-        FZ_DIST_SCALE = float(getattr(self, "eb_forcezero_dist_scale", 1.35))  # 1.30 → 1.35
+        FZ_DIST_SCALE = float(getattr(self, "eb_forcezero_dist_scale", 1.38))  # ★ 1.30→1.38
         fz_trigger_dist = (FZ_base_m + v_ego * FZ_gain_s) * FZ_DIST_SCALE * S['dist']
 
         REL_CLOSE = REL_CLOSE_E * S['rel_close']
@@ -916,60 +910,60 @@ class DynamicFollow:
         # 공통: TTC
         ttc = (x_lead / (-v_rel)) if (v_rel < -1e-3) else math.inf
 
-        # ===== 미니멀 모드 (기본) : ARM 경로 보강 =====
+        # ===== 미니멀(기본) : ARM 경로 강화 =====
         USE_MINIMAL_EB = bool(getattr(self, "eb_minimal_checks", True))
-        vlead_drop_th = 0.35  # 약간 완화  # ★
+        vlead_drop_th = 0.30  # ★ 0.4→0.30
         flags_any = int(v_rel < -REL_CLOSE) + int(a_lead <= A_LEAD_TH) + int(vlead_drop >= vlead_drop_th)
 
-        # ★ 정지 접근(near-stop) 전용 ARM 경로:
-        #    리드가 거의 정지(v_lead ~ 0m/s)이고 TTC가 충분히 짧으면 운전자 의지와 무관하게 EB ARM
-        near_stop = (abs(v_lead) < 0.8) and math.isfinite(ttc) and (ttc < max(3.0, 0.12 * v_kph))
-        # ★ 강한 닫힘(초기 진입 가속): v_rel이 충분히 음수거나, TTC가 기준보다 빡빡
-        strong_closing = (v_rel < -(REL_CLOSE * 1.2)) or (math.isfinite(ttc) and ttc < TTC_TH * 0.9)
+        near_stop = (abs(v_lead) < 0.9) and math.isfinite(ttc) and (ttc < max(3.5, 0.14 * v_kph))  # ★ 강화
+        strong_closing = (v_rel < -(REL_CLOSE * 1.1)) or (math.isfinite(ttc) and ttc < TTC_TH * 0.95)  # ★ 약완화
 
         if USE_MINIMAL_EB:
-            # ARM 게이트: 운전자 coast 원래 경로 + 완화 경로 + near_stop/strong_closing 우선권
-            accel_gate = driver_wants_coast or accel_gate_arm  # ★ 완화 적용
-            near_enough = (x_lead < fz_trigger_dist * 1.12)  # 1.10 → 1.12  # ★
-            closing_low = (v_kph < 45.0) and (flags_any >= 1)  # 40 → 45  # ★
+            accel_gate = driver_wants_coast or accel_gate_arm
+            near_enough = (x_lead < fz_trigger_dist * 1.18)  # ★ 1.10→1.18
+            closing_low = (v_kph < 50.0) and (flags_any >= 1)  # ★ 40→50
             closing_nom = (v_rel < -REL_CLOSE) or (math.isfinite(ttc) and ttc < TTC_TH)
-            closing_gate = closing_low or closing_nom or strong_closing  # ★
-            speed_gate = (v_kph >= 3.0)
+            closing_gate = closing_low or closing_nom or strong_closing
+
+            # ★ 브레이크 연동: 브레이크 밟는 순간 ARM 최우선(리드 유효 & 충분히 가까움)
+            brake_path = brake_pressed and lead_valid and (x_lead < fz_trigger_dist * 1.25)
+
+            speed_gate = (v_kph >= 2.0)
 
             should_coast_raw = (
-                    (near_stop and near_enough and speed_gate) or  # ★ 정지 접근 우선 ARM
-                    (accel_gate and near_enough and closing_gate and speed_gate) or  # 기본 경로(완화)
-                    (strong_closing and near_enough and speed_gate)  # ★ 강한 닫힘 보조 ARM
+                    brake_path or  # ★ 운전자 브레이크 우선 ARM
+                    (near_stop and near_enough and speed_gate) or
+                    (accel_gate and near_enough and closing_gate and speed_gate) or
+                    (strong_closing and near_enough and speed_gate)
             )
         else:
             lead_confident = (lead_valid and (x_lead < EB_LEAD_MAX_DIST))
-            flags = flags_any
-            lead_slowing = (flags >= (1 if v_kph < 40.0 else 2))
             near_enough = (x_lead < fz_trigger_dist)
-            should_coast_raw = (near_stop and near_enough) or \
-                               (lead_confident and near_enough and (
-                                           lead_slowing or (math.isfinite(ttc) and ttc < TTC_TH)) and (
-                                            driver_wants_coast or accel_gate_arm))  # ★
+            should_coast_raw = (
+                    (brake_pressed and lead_valid and near_enough) or
+                    (near_stop and near_enough) or
+                    (lead_confident and near_enough and ((flags_any >= (1 if v_kph < 40.0 else 2)) or (
+                                math.isfinite(ttc) and ttc < TTC_TH)) and (driver_wants_coast or accel_gate_arm))
+            )
 
         # ===== 래치/쿨다운 =====
-        if USE_MINIMAL_EB:
-            arm_frames_need = max(1, int(0.12 * S['arm'] * loop_hz))  # 0.15→0.12로 ARM 빨라짐  # ★
-            base_hold_s = 0.85 * S['hold'] * (0.75 if v_kph < 30.0 else 1.0)  # 소폭 증가  # ★
-            cooldown_s = (0.35 if v_kph < 30.0 else 0.50) * S['cooldown']
-        else:
-            arm_frames_need = max(1, int(0.22 * S['arm'] * loop_hz))  # 0.25→0.22  # ★
-            base_hold_s = 1.0 * S['hold'] * (0.45 if v_kph < 30.0 else 1.0)  # 저속에서 조금 더 잡아줌  # ★
-            cooldown_s = (0.35 if v_kph < 20.0 else (0.50 if v_kph < 40.0 else 0.70)) * S['cooldown']
+        # ★ 자주·부드럽게: ARM 빨리, 최소 유지 조금, 쿨다운 짧게
+        arm_frames_need = max(1, int(0.08 * S['arm'] * loop_hz))  # 0.15→0.08
+        base_hold_s = (0.60 if v_kph < 30.0 else 0.70) * S['hold']  # 부드럽게 유지
+        cooldown_s = (0.25 if v_kph < 40.0 else 0.35) * S['cooldown']
+
+        # 최소 유지 보호(막 래치 후 즉시 해제 방지)
+        min_hold_guard_s = 0.20  # ★
 
         hold_frames = max(1, int(base_hold_s * loop_hz))
         cooldown_frames = max(1, int(cooldown_s * loop_hz))
+        min_hold_guard = max(1, int(min_hold_guard_s * loop_hz))
 
         if not hasattr(self, "_fz_latch_frames"):    self._fz_latch_frames = 0
         if not hasattr(self, "_fz_cooldown_frames"): self._fz_cooldown_frames = 0
         if not hasattr(self, "_fz_arm_frames"):      self._fz_arm_frames = 0
         if not hasattr(self, "_lead_lost_frames"):   self._lead_lost_frames = 0
 
-        # 리드 미검출 디바운스
         self._lead_lost_frames = (self._lead_lost_frames + 1) if (not lead_valid) else 0
 
         def do_release(reason: str, cd_frames: int):
@@ -982,12 +976,12 @@ class DynamicFollow:
             except:
                 pass
 
-        # 쿨다운이면 암 금지
+        # 쿨다운이면 금지
         if self._fz_cooldown_frames > 0:
             self._fz_cooldown_frames = max(0, self._fz_cooldown_frames - 1)
             should_coast_raw = False
 
-        # 히스테리시스: 진입(ENGAGE) 기준은 보수, 해제(RELEASE)는 관대
+        # ARM 적치
         if should_coast_raw:
             self._fz_arm_frames = min(arm_frames_need, self._fz_arm_frames + 1)
         else:
@@ -995,48 +989,60 @@ class DynamicFollow:
 
         latched = (self._fz_latch_frames > 0)
         if (not latched) and (self._fz_arm_frames >= arm_frames_need):
-            self._fz_latch_frames = hold_frames
+            # ★ 브레이크 밟고 있으면 짧게 래치(수동 제동과 부드럽게 조합)
+            first_hold = int(0.35 * loop_hz) if brake_pressed else hold_frames
+            self._fz_latch_frames = max(1, first_hold)
             latched = True
             self._eb_latch_start_t = now
+            self._eb_min_release_t = now + min_hold_guard_s  # ★ 최소 유지 보호
+
+            try:
+                if getattr(self, "debug", None) is not None:
+                    self.debug.eb_last_arm_reason = ("driver_brake" if brake_pressed else "auto_arm")
+            except:
+                pass
 
         if latched:
             # hold 카운트다운
             self._fz_latch_frames = max(0, self._fz_latch_frames - 1)
 
-            # 1) 가속페달 → 즉시 해제
-            if gas_pressed:
-                do_release("driver_gas", int(0.3 * loop_hz))
+            # 1) 운전자 가속페달 → 즉시 해제
+            if gas_pressed and (now >= getattr(self, "_eb_min_release_t", 0.0)):  # ★ 최소유지 이후
+                do_release("driver_gas", int(0.25 * loop_hz))
 
-            # 2) 조기 해제(완화 OR 조건 유지)
-            planner_wants_accel = (accel_des >= (0.03 if v_kph < 30.0 else 0.05)) or (accel_cmd_raw >= 0.06) or (
-                        a_ego > 0.10)
-            lead_opening = (v_rel >= +0.05) or (x_lead > fz_trigger_dist * 1.05) or (
-                        math.isfinite(ttc) and ttc > TTC_TH * 1.05)
-            if self._fz_latch_frames > 0 and (planner_wants_accel or lead_opening):
-                do_release("early_release_relaxed", int((0.30 if v_kph < 30.0 else 0.45) * loop_hz))
+            # 2) 조기 해제(완화 OR) — 단, 최소유지 이후에만
+            if now >= getattr(self, "_eb_min_release_t", 0.0):
+                planner_wants_accel = (accel_des >= (0.04 if v_kph < 30.0 else 0.06)) or (accel_cmd_raw >= 0.07) or (
+                            a_ego > 0.10)
+                lead_opening = (v_rel >= +0.05) or (x_lead > fz_trigger_dist * 1.05) or (
+                            math.isfinite(ttc) and ttc > TTC_TH * 1.05)
+                if self._fz_latch_frames > 0 and (planner_wants_accel or lead_opening):
+                    do_release("early_release_relaxed", int((0.28 if v_kph < 30.0 else 0.40) * loop_hz))
 
-            # 3) 워치독: 위협 소멸 시 해제
+            # 3) 위협 소멸 워치독
             closing_now = (v_rel < -REL_CLOSE) or (math.isfinite(ttc) and ttc < TTC_TH * 0.95) or (vlead_drop >= 0.6)
             safe_gap = (x_lead > max(7.0, fz_trigger_dist * 0.85)) or (math.isfinite(ttc) and ttc > 2.5)
-            if self._fz_latch_frames > 0 and (not closing_now) and safe_gap:
-                do_release("watchdog_no_threat_relaxed", int(0.35 * loop_hz))
+            if (self._fz_latch_frames > 0) and (not closing_now) and safe_gap and (
+                    now >= getattr(self, "_eb_min_release_t", 0.0)):
+                do_release("watchdog_no_threat_relaxed", int(0.30 * loop_hz))
 
-            # 4) 데드락 브레이커
+            # 4) 데드락 브레이커(보수 유지)
             latch_age = (now - getattr(self, "_eb_latch_start_t", now))
             weak_opening = (v_rel >= 0.0) or (x_lead > fz_trigger_dist * 0.98) or (
                         math.isfinite(ttc) and ttc > TTC_TH * 0.9)
-            if self._fz_latch_frames > 0 and latch_age >= 0.50 and planner_wants_accel and weak_opening:
-                do_release("deadlock_breaker", int((0.30 if v_kph < 30.0 else 0.45) * loop_hz))
+            if self._fz_latch_frames > 0 and latch_age >= 0.45 and weak_opening:
+                do_release("deadlock_breaker", int(0.28 * loop_hz))
 
             # 5) 리드 상실 연속 3프레임 → 해제
-            if self._fz_latch_frames > 0 and self._lead_lost_frames >= 3:
-                do_release("lead_lost", int(0.30 * loop_hz))
+            if self._fz_latch_frames > 0 and self._lead_lost_frames >= 3 and (
+                    now >= getattr(self, "_eb_min_release_t", 0.0)):
+                do_release("lead_lost", int(0.25 * loop_hz))
 
-            # 6) 하드캡 Fail-safe
+            # 6) 하드캡(안전 여지 동일)
             hard_cap_s = 1.2 if v_kph < 40.0 else 1.8
             fail_safe_ok = (not lead_valid) or (math.isfinite(ttc) and ttc > 2.8) or (x_lead > 10.0) or (v_rel >= -0.4)
             if self._fz_latch_frames > 0 and latch_age >= hard_cap_s and fail_safe_ok:
-                do_release("failsafe_time_cap", int(0.5 * loop_hz))
+                do_release("failsafe_time_cap", int(0.45 * loop_hz))
 
             # 자연 종료 시 기본 쿨다운
             if self._fz_latch_frames == 0:
@@ -1046,8 +1052,9 @@ class DynamicFollow:
         self.force_accel_zero = (self._fz_latch_frames > 0)
         self.engine_brake_active = self.force_accel_zero
 
-        # ===== TR 보정 =====
-        TR_cmd = max(TR_target * TR_gain, TR_min)
+        # ===== TR 보정 (EB 중 약간 늘려서 접근을 더 일찍 시작) =====
+        tr_boost = 1.00 + (0.08 if self.engine_brake_active else 0.00)  # ★ EB 중 여유
+        TR_cmd = max(TR_target * TR_gain * tr_boost, TR_min)
         alpha_tr = 0.25
         TR_new = alpha_tr * TR_cmd + (1.0 - alpha_tr) * TR_target
         return TR_new
