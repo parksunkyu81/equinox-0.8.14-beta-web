@@ -583,6 +583,8 @@ function renderDriverFeel(df, errMsg=null){
   if (errMsg){
     elErr.style.display = '';
     elErr.textContent = errMsg;
+    elRows.textContent = '';
+    return;
   } else {
     elErr.style.display = 'none';
     elErr.textContent = '';
@@ -591,31 +593,30 @@ function renderDriverFeel(df, errMsg=null){
   if (!df){
     elLab.textContent = '-';
     elTag.textContent = '';
-    elRows.innerHTML = '';
+    elRows.textContent = '';
     return;
   }
 
   elLab.textContent = df.label || '-';
   elTag.textContent = df.tagline || '';
 
-  const map = [
-    { key:'accel',      name:'가속' },
-    { key:'brake',      name:'제동' },
-    { key:'distance',   name:'차간' },
-    { key:'smoothness', name:'부드러움' },
-  ];
-  elRows.innerHTML = map.map(({key,name})=>{
-    const v = df.scores?.[key];
-    const pct = Number.isFinite(v) ? v : 0;
-    return `
-      <div class="df_row">
-        <div class="df_name">${name}</div>
-        <div class="df_bar"><div class="df_fill" style="width:${pct}%"></div></div>
-        <div class="df_num">${Number.isFinite(v) ? v : '-'}</div>
-      </div>
-    `;
-  }).join('');
+  const s = df.scores || {};
+  const n = (v) => {
+    const num = Number(v);
+    return Number.isFinite(num) ? Math.max(0, Math.min(100, Math.round(num))) : '-';
+  };
+  const strong = (t) => `<strong style="color:orange">${t}</strong>`;
+
+  const line =
+    `${strong('가속')} ${n(s.accel)}/100 · ` +
+    `${strong('제동')} ${n(s.brake)}/100 · ` +
+    `${strong('차간')} ${n(s.distance)}/100 · ` +
+    `${strong('부드러움')} ${n(s.smoothness)}/100`;
+
+  // 한줄 텍스트를 HTML(스트롱 오렌지)로 렌더
+  elRows.innerHTML = line;
 }
+
 
 async function loadDriverFeel(){
   let timer, ctrl;
