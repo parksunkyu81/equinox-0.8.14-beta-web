@@ -1184,16 +1184,18 @@ function setDecisionValues(dec){
   const minTR = String(dec?.minTR ?? "1.0");
   const gdf   = String(dec?.globalDfMod ?? "1.0");
 
-  /* const key = `${acc}|${dist}|${minTR}|${gdf}`;
+  const key = `${acc}|${dist}|${minTR}|${gdf}`;
   if (lastRenderKeys.values !== key){
     el.innerHTML = `
-      <div><strong style="color:orange;">추천 accelProfile:</strong> ${acc}</div>
+      /*<div><strong style="color:orange;">추천 accelProfile:</strong> ${acc}</div>
       <div><strong style="color:orange;">추천 distanceProfile:</strong> ${dist}</div>
       <div><strong style="color:orange;">추천 minTR:</strong> ${minTR}</div>
       <div><strong style="color:orange;">추천 globalDfMod:</strong> ${gdf}</div>
+      */
+      <div>acc:${acc},dist:${dist},minTR:${minTR},gdf:${gdf}</div>
     `;
     lastRenderKeys.values = key;
-  } */
+  }
 }
 function setDecisionStatus(msg){
   const box = ensureDecisionBoxSkeleton(); if (!box) return;
