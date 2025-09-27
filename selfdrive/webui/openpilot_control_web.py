@@ -73,11 +73,6 @@ SPEED_FAST_THRESHOLD    = 18.0   # m/s ~= 65km/h
 SPEED_SLOW_THRESHOLD    = 5.0    # m/s ~= 18km/h
 # ===============================================================================#
 
-# === Adaptive CPU tuning (추가) ===
-CPU_HOT_SYS_PCT = 60.0   # 이 이상이면 연산 축소
-CPU_COLD_SYS_PCT = 35.0  # 이 이하면 여유로 간주 (미사용 가능)
-_ADAPT = {"sys_pct": 0.0}
-
 def _read_meminfo_kb():
     """현재 프로세스 메모리 사용량(kB) 요약."""
     rss = vms = None
@@ -340,7 +335,7 @@ def _restore_params(snap):
         # 파일+Params 동시 반영(가능한 키만)
         data[k] = v
         try:
-            params.put(k, str(v))
+            put_param_safe(k, v)  # ★ 변경: bytes/미지원키 안전 put
         except Exception:
             pass
     save_params(data)
@@ -398,7 +393,7 @@ def _stall_guard_after_apply(start_ts, snapshot_keys):
         _restore_params(snap)
         try:
             # 루프 방지: 프로파일을 custom으로 돌려놓기
-            params.put("currentProfile", "custom")
+            put_param_safe("currentProfile", "custom")
         except Exception:
             pass
     else:
@@ -457,6 +452,30 @@ PARAM_FILE = "/data/params.json"
 save_lock = threading.Lock()
 app = Flask(__name__)
 params = Params()
+
+# ---- Params.put 호환 래퍼 (bytes 인코딩 + 키 화이트리스트) ----
+PARAMS_WHITELIST = {
+    "AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
+    "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
+    "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
+    "EngineBrakeLevel",
+}
+def put_param_safe(key: str, value) -> bool:
+    # 빌드에 따라 미지원 키일 수 있음 → 파일 저장만 하고 조용히 리턴
+    if key not in PARAMS_WHITELIST:
+        return False
+    try:
+        # 많은 빌드에서 bytes 요구
+        params.put(key, str(value).encode("utf-8"))
+        return True
+    except Exception as e:
+        try:
+            if isinstance(e, (bytes, bytearray)) and e.decode("utf-8", "ignore") == key:
+                return False
+        except Exception:
+            pass
+        print("[Params.put warn]", key, e)
+        return False
 
 # ------------------ 기본값 & 유틸 ------------------
 DEFAULTS = {
@@ -698,7 +717,7 @@ def sm_updater():
                     _latest_is_engineBrake = False
         except Exception as e:
             print("[SM Error]", e)
-        time.sleep(0.10)  # 20Hz -> 10Hz (CPU 절약)
+        time.sleep(0.05)  # 20Hz 정도
 
 def get_is_highway():
     # ★ 캐시 우선(업데이트 플래그에 묶여 잘못 False 되는 문제 방지)
@@ -718,7 +737,7 @@ def get_is_engineBrake():
 def gps_listener():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("", GPS_PORT))
-    sock.settimeout(0.25)  # <= non-blocking 폴링 대신, 최대 250ms만 블록
+    sock.setblocking(False)
     last_received_time = 0
     print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
@@ -727,7 +746,7 @@ def gps_listener():
 
     while True:
         try:
-            data, _ = sock.recvfrom(1024)  # timeout 내 수신 시에만 깨어남
+            data, _ = sock.recvfrom(1024)
             line = data.decode("utf-8", errors="ignore").strip()
             if line.startswith("$GPRMC"):
                 parts = line.split(",")
@@ -757,7 +776,7 @@ def gps_listener():
                     prev_lat, prev_lon = lat, lon
                     last_received_time = time.time()
                     prev_speed = speed_kmh
-        except socket.timeout:
+        except BlockingIOError:
             pass
         except Exception as e:
             set_last_gps(None, None, 0.0, None)  # ★ heading도 초기화
@@ -769,8 +788,7 @@ def gps_listener():
                 last_gps_status["speed"] = 0.0
                 last_gps_status["heading"] = None
 
-        # blocking recv 덕분에 추가 sleep은 최소화
-        time.sleep(0.01)
+        time.sleep(0.05)  # 20Hz
 
 # ------------------ 주행 메트릭(브레이크 빈도) ------------------
 def driving_metrics_updater():
@@ -811,7 +829,7 @@ def driving_metrics_updater():
 
         last_v = v_ms
         last_t = now
-        time.sleep(0.20)  # 10Hz -> 5Hz (CPU 절약)
+        time.sleep(0.10)  # 10Hz
 
 # ------------------ TMap Traffic ------------------
 # 전역 세션 하나 생성, 스레드세이프 보장
@@ -1032,9 +1050,9 @@ def _cpu_metrics(proc_t0, wall_t0, sys0):
     proc_dt = max(0.0, time.process_time() - proc_t0)
     ncpu = os.cpu_count() or 1
 
-    # 한 코어 100% 기준
+    # 한 코어 100% 기준(리눅스 top의 per-process %CPU와 유사; 멀티스레드면 100%↑ 가능)
     proc_core_pct = (proc_dt / wall_dt) * 100.0
-    # 모든 코어 총합 100% 기준
+    # 모든 코어 총합 100% 기준(멀티코어에서도 최대 100)
     proc_total_pct = (proc_dt / wall_dt) * 100.0 / ncpu
     if proc_total_pct > 100.0: proc_total_pct = 100.0
 
@@ -1076,11 +1094,10 @@ def _segment_representative(seg):
     lat = (a[1]+b[1]) * 0.5
     return (lat, lon)
 
-def _decide_stride(dist_m, scale=1.0):  # <= scale 추가
-    if dist_m <= 300: base = STRIDE_NEAR_M
-    elif dist_m <= 900: base = STRIDE_MID_M
-    else: base = STRIDE_FAR_M
-    return int(max(4, base * float(scale)))
+def _decide_stride(dist_m):
+    if dist_m <= 300: return STRIDE_NEAR_M
+    if dist_m <= 900: return STRIDE_MID_M
+    return STRIDE_FAR_M
 
 def _segment_min_dist_strided(seg, lat, lon, stride_m, max_pts=MAX_POINTS_PER_SEG):
     # 폴리라인 점들 간격을 stride_m 근사로 샘플링하여 최소 거리 계산
@@ -1298,7 +1315,7 @@ def traffic_processor(stop_evt):
         loop_t0 = time.perf_counter()
         proc_t0 = time.process_time()
         sys0    = _read_proc_stat()
-        wall_t0 = datetime.now(KST)
+        wall_t0 = time.perf_counter()
 
         try:
             _soft_housekeeping(force=False)
@@ -1354,35 +1371,16 @@ def traffic_processor(stop_evt):
             # 현재 위치와 100m↑ 벌어지면 버림
             continue
 
-        # === (여기 추가) CPU/속도 기반 로컬 튜닝 ===
-        try:
-            v_mps_for_topk = float(last_gps_status.get("speed") or 0.0) / 3.6
-        except Exception:
-            v_mps_for_topk = 0.0
-        last_sys = float(_ADAPT.get("sys_pct", 0.0) or 0.0)
-
-        local_topk = CANDIDATE_TOPK
-        stride_scale = 1.0
-
-        if last_sys >= CPU_HOT_SYS_PCT:
-            local_topk = max(40, CANDIDATE_TOPK // 2)  # 120 -> 60
-            stride_scale = 1.25                        # 샘플 간격 25% 증가
-        elif v_mps_for_topk >= 22.0:                   # 고속 주행 시 비용 축소
-            local_topk = min(CANDIDATE_TOPK, 80)
-            stride_scale = 1.15
-
         # 후보 축소(패킷 좌표 기준)
         t_proc0 = time.perf_counter()
         cand = _select_candidates(features, lat, lon,
-                                  topk=local_topk,
+                                  topk=CANDIDATE_TOPK,
                                   radius_m=CANDIDATE_RADIUS_M)
 
         if not cand:
             proc_ms = int((time.perf_counter() - t_proc0) * 1000)
             total_ms = int((time.perf_counter() - loop_t0) * 1000)
             p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
-            if s_pct is not None:
-                _ADAPT["sys_pct"] = s_pct
 
             payload = {
                 "features": [{
@@ -1403,7 +1401,7 @@ def traffic_processor(stop_evt):
                     "reason": "no_candidates",
                     "fetchReason": fetch_reason,
                     "pktAgeMs": pkt_age_ms,
-                    "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
+                    "startedAt": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
                     "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
                     "featuresCount": len(features),
                     "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
@@ -1415,8 +1413,7 @@ def traffic_processor(stop_evt):
             _store_last(lat, lon, payload)
 
             try:
-                # 바쁠 때는 GC 생략
-                if (p_core <= 40.0 and p_tot <= 40.0) and ((total_ms > GC_HEAVY_PROC_MS) or (len(features) > GC_HEAVY_FEATURES)):
+                if (total_ms > GC_HEAVY_PROC_MS) or (len(features) > GC_HEAVY_FEATURES):
                     gc.collect()
                 features = None
                 cand = None
@@ -1446,7 +1443,7 @@ def traffic_processor(stop_evt):
         for d_coarse, f, coords_list in cand:
             props = f.get("properties", {}) or {}
             seg = coords_list[0]
-            stride = _decide_stride(d_coarse, scale=stride_scale)  # <= 변경
+            stride = _decide_stride(d_coarse)
             dmin, idx, _pt = _segment_min_dist_strided(seg, lat, lon, stride_m=stride)
 
             if dmin <= 1000.0:
@@ -1518,8 +1515,6 @@ def traffic_processor(stop_evt):
         proc_ms  = int((time.perf_counter() - t_proc0)*1000)
         total_ms = int((time.perf_counter() - loop_t0)*1000)
         p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
-        if s_pct is not None:
-            _ADAPT["sys_pct"] = s_pct
 
         min_dist_log = "-" if global_min_dist == float('inf') else str(round(global_min_dist))
         best_spd_log = best_props.get("speed") if best_props else None
@@ -1543,7 +1538,7 @@ def traffic_processor(stop_evt):
                 "reason": "ok",
                 "fetchReason": fetch_reason,
                 "pktAgeMs": pkt_age_ms,
-                "startedAt": wall_t0.strftime("%Y-%m-%d %H:%M:%S"),
+                "startedAt": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
                 "fetchMs": fetch_ms, "procMs": proc_ms, "totalMs": total_ms,
                 "featuresCount": len(features),
                 "cpu": {"procCorePct": p_core, "procTotalPct": p_tot, "sysPct": s_pct}
@@ -1556,7 +1551,7 @@ def traffic_processor(stop_evt):
         latest_traffic = payload
         _store_last(lat, lon, payload)
 
-        print(f"[Traffic] {wall_t0.strftime('%H:%M:%S')} OK "
+        print(f"[Traffic] {datetime.now(KST).strftime('%H:%M:%S')} OK "
               f"fetchMs={fetch_ms}ms procMs={proc_ms}ms totalMs={total_ms}ms "
               f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) "
               f"feats={len(features)} cand={len(cand)} "
@@ -1572,8 +1567,7 @@ def traffic_processor(stop_evt):
         road_type_counts = None; congestion_counts = None
 
         try:
-            # 바쁠 땐 GC 생략
-            if (p_core <= 40.0 and p_tot <= 40.0) and ((total_ms > GC_HEAVY_PROC_MS) or (feats_cnt > GC_HEAVY_FEATURES)):
+            if (total_ms > GC_HEAVY_PROC_MS) or (feats_cnt > GC_HEAVY_FEATURES):
                 gc.collect()
             _soft_housekeeping(force=False)
         except Exception:
@@ -1709,7 +1703,7 @@ def decide_params_from_traffic(tr):
     is_hw = bool(get_is_highway())
 
     # ---- baseline table --------------------------------------------------------
-    # 효과: TR 약간 짧게, df 약간 낮게 → 추종/재가속 빨라짐.
+    # 효과: TR 약간 짧게, df 약간 낮게 → 추종/재가속 빨라짐. (브레이크는 직접 밟으시니 df 하향이 유리)
     URBAN_TABLE = {
         1: dict(d="MEDIUM", a="NORMAL", min=1.35, min_cap=1.55, df=1.25, df_cap=1.35),
         2: dict(d="LONG", a="TRAFFIC", min=1.55, min_cap=1.75, df=1.45, df_cap=1.55),
@@ -2130,11 +2124,11 @@ def apply_traffic_decision():
     want_df = _f(gdf)
 
     want_pedal = {
-        "AccelControl": str(ped.get("AccelControl", cur_pedal["AccelControl"])),
-        "accelBoost": int(ped.get("accelBoost", cur_pedal["accelBoost"])),
+        "AccelControl":        str(ped.get("AccelControl",        cur_pedal["AccelControl"])),
+        "accelBoost":          int(ped.get("accelBoost",          cur_pedal["accelBoost"])),
         "GlideAggressiveness": _fmt2(ped.get("GlideAggressiveness", cur_pedal["GlideAggressiveness"])),
-        "AgilityBump": _fmt2(ped.get("AgilityBump", cur_pedal["AgilityBump"])),
-        "JerkLimit": _fmt2(ped.get("JerkLimit", cur_pedal["JerkLimit"])),
+        "AgilityBump":         _fmt2(ped.get("AgilityBump",         cur_pedal["AgilityBump"])),
+        "JerkLimit":           _fmt2(ped.get("JerkLimit",           cur_pedal["JerkLimit"])),
     }
 
     dyn = dec.get("dyntr", {}) or {}
@@ -2218,27 +2212,21 @@ def apply_traffic_decision():
     data["currentProfile"] = "tmap"
     save_params(data)
 
-    def _safe_put(k, v):
-        try:
-            params.put(k, str(v))
-        except Exception as e:
-            print("[Params.put error]", k, e)
-
     # pedal
     if pedal_changed:
-        _safe_put("AccelControl",        want_pedal["AccelControl"])
-        _safe_put("accelBoost",          int(want_pedal["accelBoost"]))
-        _safe_put("GlideAggressiveness", want_pedal["GlideAggressiveness"])
-        _safe_put("AgilityBump",         want_pedal["AgilityBump"])
-        _safe_put("JerkLimit",           want_pedal["JerkLimit"])
+        put_param_safe("AccelControl",        want_pedal["AccelControl"])
+        put_param_safe("accelBoost",          want_pedal["accelBoost"])
+        put_param_safe("GlideAggressiveness", want_pedal["GlideAggressiveness"])
+        put_param_safe("AgilityBump",         want_pedal["AgilityBump"])
+        put_param_safe("JerkLimit",           want_pedal["JerkLimit"])
 
     # DynTR/TTC/THW/ΔTR
     if dyn_changed:
-        _safe_put("DynTR_TTCGateS",      want_dyn["DynTR_TTCGateS"])
-        _safe_put("DynTR_THWGain",       want_dyn["DynTR_THWGain"])
-        _safe_put("DynTR_TTCGain",       want_dyn["DynTR_TTCGain"])
-        _safe_put("DynTR_MaxDeltaHW",    want_dyn["DynTR_MaxDeltaHW"])
-        _safe_put("DynTR_MaxDeltaUrban", want_dyn["DynTR_MaxDeltaUrban"])
+        put_param_safe("DynTR_TTCGateS",      want_dyn["DynTR_TTCGateS"])
+        put_param_safe("DynTR_THWGain",       want_dyn["DynTR_THWGain"])
+        put_param_safe("DynTR_TTCGain",       want_dyn["DynTR_TTCGain"])
+        put_param_safe("DynTR_MaxDeltaHW",    want_dyn["DynTR_MaxDeltaHW"])
+        put_param_safe("DynTR_MaxDeltaUrban", want_dyn["DynTR_MaxDeltaUrban"])
 
     # --- 스톨가드 시작(차가 못 움직이면 자동 롤백)
     _last_apply_ts = time.time()
@@ -2298,33 +2286,33 @@ def update_json():
             mapped = param_key_map.get(key, key)
 
             if mapped in ["AccelControl","DynamicTRGap","currentProfile"]:
-                data[mapped] = str(value); params.put(mapped, str(value))
+                data[mapped] = str(value); put_param_safe(mapped, value)
 
             elif mapped == "minTR":
                 norm = _clamp_float(value, 0.50, ABS_MINTR_MAX, digits=2)
-                data[mapped] = norm; params.put(mapped, norm)
+                data[mapped] = norm; put_param_safe(mapped, norm)
 
             elif mapped == "globalDfMod":
                 norm = _clamp_float(value, 1.00, ABS_GDF_MAX, digits=2)
-                data[mapped] = norm; params.put(mapped, norm)
+                data[mapped] = norm; put_param_safe(mapped, norm)
 
             elif mapped == "accelBoost":
                 try: iv = int(value)
                 except Exception: iv = 0
                 iv = iv if iv in (0,5,10,15) else 0
-                data[mapped] = iv; params.put(mapped, str(iv))
+                data[mapped] = iv; put_param_safe(mapped, iv)
 
             elif mapped == "AgilityBump":
                 norm = _clamp_float(value, 0.00, 0.10, digits=2)
-                data[mapped] = norm; params.put(mapped, norm)
+                data[mapped] = norm; put_param_safe(mapped, norm)
 
             elif mapped == "GlideAggressiveness":
                 norm = _clamp_float(value, 0.00, 1.00, digits=2)
-                data[mapped] = norm; params.put(mapped, norm)
+                data[mapped] = norm; put_param_safe(mapped, norm)
 
             elif mapped == "JerkLimit":
                 norm = _nonneg_float(value, default=DEFAULTS["JerkLimit"], digits=2, hi=10.0)
-                data[mapped] = norm; params.put(mapped, norm)
+                data[mapped] = norm; put_param_safe(mapped, norm)
 
             elif mapped in ["DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban"]:
                 # 간단 범위 방어
@@ -2338,7 +2326,7 @@ def update_json():
                     norm = _clamp_float(value, 0.50, 1.50, digits=2)
                 else:
                     norm = str(value)
-                data[mapped] = norm; params.put(mapped, norm)
+                data[mapped] = norm; put_param_safe(mapped, norm)
 
             # ▼ 여기 추가: 1~3 정수로 저장 + Params.put
             elif mapped == "EngineBrakeLevel":
@@ -2348,7 +2336,7 @@ def update_json():
                     iv = 1
                 iv = max(1, min(3, iv))
                 data[mapped] = str(iv)
-                params.put(mapped, str(iv))  # ★ 반드시 put
+                put_param_safe(mapped, iv)  # ★ 반드시 put
 
             else:
                 data[mapped] = str(value)
@@ -2393,7 +2381,7 @@ def set_engine_brake_level():
 
     # Params.put (문자열로)
     try:
-        params.put("EngineBrakeLevel", str(iv))
+        put_param_safe("EngineBrakeLevel", iv)
     except Exception as e:
         print("[Params.put error] EngineBrakeLevel:", e)
 
@@ -2401,11 +2389,11 @@ def set_engine_brake_level():
 
 @app.route("/gps_stream")
 def gps_stream():
-    # 튜닝 파라미터 (빈도 낮춤)
-    THRESH_SPEED_KMH = 0.3     # 속도 변화 임계 소폭 상향
-    THRESH_MOVE_M    = 6.0     # 위치 변화 임계 소폭 상향
-    FORCE_INTERVAL_S = 0.50    # 강제 전송 주기 상한 0.5s
-    LOOP_SLEEP_S     = 0.20    # 5Hz
+    # 튜닝 파라미터
+    THRESH_SPEED_KMH = 0.2     # 속도 변화 임계
+    THRESH_MOVE_M    = 5.0     # 위치 변화 임계
+    FORCE_INTERVAL_S = 0.25    # 강제 전송 주기 상한
+    LOOP_SLEEP_S     = 0.10    # 10Hz
 
     def event_stream():
         prev = None
@@ -2488,33 +2476,33 @@ def update_params():
         val = new_data[key]
         try:
             if key in ["AccelControl","DynamicTRGap","currentProfile"]:
-                data[key] = str(val); params.put(key, str(val))
+                data[key] = str(val); put_param_safe(key, val)
 
             elif key == "minTR":
                 norm = _clamp_float(val, 0.50, ABS_MINTR_MAX, digits=2)
-                data[key] = norm; params.put(key, norm)
+                data[key] = norm; put_param_safe(key, norm)
 
             elif key == "globalDfMod":
                 norm = _clamp_float(val, 1.00, ABS_GDF_MAX, digits=2)
-                data[key] = norm; params.put(key, norm)
+                data[key] = norm; put_param_safe(key, norm)
 
             elif key == "accelBoost":
                 try: iv = int(val)
                 except Exception: iv = 0
                 iv = iv if iv in (0,5,10,15) else 0
-                data[key] = iv; params.put(key, str(iv))
+                data[key] = iv; put_param_safe(key, iv)
 
             elif key == "AgilityBump":
                 norm = _clamp_float(val, 0.00, 0.10, digits=2)
-                data[key] = norm; params.put(key, norm)
+                data[key] = norm; put_param_safe(key, norm)
 
             elif key == "GlideAggressiveness":
                 norm = _clamp_float(val, 0.00, 1.00, digits=2)
-                data[key] = norm; params.put(key, norm)
+                data[key] = norm; put_param_safe(key, norm)
 
             elif key == "JerkLimit":
                 norm = _nonneg_float(val, default=DEFAULTS["JerkLimit"], digits=2, hi=10.0)
-                data[key] = norm; params.put(key, norm)
+                data[key] = norm; put_param_safe(key, norm)
 
             elif key in ["DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban"]:
                 if key == "DynTR_TTCGateS":
@@ -2527,7 +2515,7 @@ def update_params():
                     norm = _clamp_float(val, 0.50, 1.50, digits=2)
                 else:
                     norm = str(val)
-                data[key] = norm; params.put(key, norm)
+                data[key] = norm; put_param_safe(key, norm)
 
             elif key == "EngineBrakeLevel":
                 try:
@@ -2536,7 +2524,7 @@ def update_params():
                     iv = 1
                 iv = max(1, min(3, iv))  # 1~3으로 클램프
                 data[key] = str(iv)
-                params.put("EngineBrakeLevel", str(iv))  # ★ 컨트롤러가 읽는 저장소에 기록
+                put_param_safe("EngineBrakeLevel", iv)  # ★ 컨트롤러가 읽는 저장소에 기록
 
         except Exception as e:
             print(f"Error updating {key}: {e}")
