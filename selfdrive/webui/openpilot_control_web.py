@@ -17,7 +17,7 @@ from collections import deque     # ★ 추가
 # ★ 추가: 누수 방지/하우스키핑 유틸
 import gc
 import logging
-import subprocess, json
+import subprocess
 
 # ====== KST를 최상단에서 정의(부팅 직후 엔드포인트 호출 대비) ======
 KST = timezone(timedelta(hours=9))
@@ -72,6 +72,11 @@ ADAPT_MAX_INTERVAL_S    = 4.0
 SPEED_FAST_THRESHOLD    = 18.0   # m/s ~= 65km/h
 SPEED_SLOW_THRESHOLD    = 5.0    # m/s ~= 18km/h
 # ===============================================================================#
+
+# === Adaptive CPU tuning (추가) ===
+CPU_HOT_SYS_PCT = 60.0   # 이 이상이면 연산 축소
+CPU_COLD_SYS_PCT = 35.0  # 이 이하면 여유로 간주 (미사용 가능)
+_ADAPT = {"sys_pct": 0.0}
 
 def _read_meminfo_kb():
     """현재 프로세스 메모리 사용량(kB) 요약."""
@@ -693,7 +698,7 @@ def sm_updater():
                     _latest_is_engineBrake = False
         except Exception as e:
             print("[SM Error]", e)
-        time.sleep(0.05)  # 20Hz 정도
+        time.sleep(0.10)  # 20Hz -> 10Hz (CPU 절약)
 
 def get_is_highway():
     # ★ 캐시 우선(업데이트 플래그에 묶여 잘못 False 되는 문제 방지)
@@ -713,7 +718,7 @@ def get_is_engineBrake():
 def gps_listener():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("", GPS_PORT))
-    sock.setblocking(False)
+    sock.settimeout(0.25)  # <= non-blocking 폴링 대신, 최대 250ms만 블록
     last_received_time = 0
     print(f"[GPS] Listening on UDP port {GPS_PORT}...")
 
@@ -722,7 +727,7 @@ def gps_listener():
 
     while True:
         try:
-            data, _ = sock.recvfrom(1024)
+            data, _ = sock.recvfrom(1024)  # timeout 내 수신 시에만 깨어남
             line = data.decode("utf-8", errors="ignore").strip()
             if line.startswith("$GPRMC"):
                 parts = line.split(",")
@@ -752,7 +757,7 @@ def gps_listener():
                     prev_lat, prev_lon = lat, lon
                     last_received_time = time.time()
                     prev_speed = speed_kmh
-        except BlockingIOError:
+        except socket.timeout:
             pass
         except Exception as e:
             set_last_gps(None, None, 0.0, None)  # ★ heading도 초기화
@@ -764,7 +769,8 @@ def gps_listener():
                 last_gps_status["speed"] = 0.0
                 last_gps_status["heading"] = None
 
-        time.sleep(0.05)  # 20Hz
+        # blocking recv 덕분에 추가 sleep은 최소화
+        time.sleep(0.01)
 
 # ------------------ 주행 메트릭(브레이크 빈도) ------------------
 def driving_metrics_updater():
@@ -805,7 +811,7 @@ def driving_metrics_updater():
 
         last_v = v_ms
         last_t = now
-        time.sleep(0.10)  # 10Hz
+        time.sleep(0.20)  # 10Hz -> 5Hz (CPU 절약)
 
 # ------------------ TMap Traffic ------------------
 # 전역 세션 하나 생성, 스레드세이프 보장
@@ -1026,9 +1032,9 @@ def _cpu_metrics(proc_t0, wall_t0, sys0):
     proc_dt = max(0.0, time.process_time() - proc_t0)
     ncpu = os.cpu_count() or 1
 
-    # 한 코어 100% 기준(리눅스 top의 per-process %CPU와 유사; 멀티스레드면 100%↑ 가능)
+    # 한 코어 100% 기준
     proc_core_pct = (proc_dt / wall_dt) * 100.0
-    # 모든 코어 총합 100% 기준(멀티코어에서도 최대 100)
+    # 모든 코어 총합 100% 기준
     proc_total_pct = (proc_dt / wall_dt) * 100.0 / ncpu
     if proc_total_pct > 100.0: proc_total_pct = 100.0
 
@@ -1070,10 +1076,11 @@ def _segment_representative(seg):
     lat = (a[1]+b[1]) * 0.5
     return (lat, lon)
 
-def _decide_stride(dist_m):
-    if dist_m <= 300: return STRIDE_NEAR_M
-    if dist_m <= 900: return STRIDE_MID_M
-    return STRIDE_FAR_M
+def _decide_stride(dist_m, scale=1.0):  # <= scale 추가
+    if dist_m <= 300: base = STRIDE_NEAR_M
+    elif dist_m <= 900: base = STRIDE_MID_M
+    else: base = STRIDE_FAR_M
+    return int(max(4, base * float(scale)))
 
 def _segment_min_dist_strided(seg, lat, lon, stride_m, max_pts=MAX_POINTS_PER_SEG):
     # 폴리라인 점들 간격을 stride_m 근사로 샘플링하여 최소 거리 계산
@@ -1347,16 +1354,35 @@ def traffic_processor(stop_evt):
             # 현재 위치와 100m↑ 벌어지면 버림
             continue
 
+        # === (여기 추가) CPU/속도 기반 로컬 튜닝 ===
+        try:
+            v_mps_for_topk = float(last_gps_status.get("speed") or 0.0) / 3.6
+        except Exception:
+            v_mps_for_topk = 0.0
+        last_sys = float(_ADAPT.get("sys_pct", 0.0) or 0.0)
+
+        local_topk = CANDIDATE_TOPK
+        stride_scale = 1.0
+
+        if last_sys >= CPU_HOT_SYS_PCT:
+            local_topk = max(40, CANDIDATE_TOPK // 2)  # 120 -> 60
+            stride_scale = 1.25                        # 샘플 간격 25% 증가
+        elif v_mps_for_topk >= 22.0:                   # 고속 주행 시 비용 축소
+            local_topk = min(CANDIDATE_TOPK, 80)
+            stride_scale = 1.15
+
         # 후보 축소(패킷 좌표 기준)
         t_proc0 = time.perf_counter()
         cand = _select_candidates(features, lat, lon,
-                                  topk=CANDIDATE_TOPK,
+                                  topk=local_topk,
                                   radius_m=CANDIDATE_RADIUS_M)
 
         if not cand:
             proc_ms = int((time.perf_counter() - t_proc0) * 1000)
             total_ms = int((time.perf_counter() - loop_t0) * 1000)
             p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
+            if s_pct is not None:
+                _ADAPT["sys_pct"] = s_pct
 
             payload = {
                 "features": [{
@@ -1389,7 +1415,8 @@ def traffic_processor(stop_evt):
             _store_last(lat, lon, payload)
 
             try:
-                if (total_ms > GC_HEAVY_PROC_MS) or (len(features) > GC_HEAVY_FEATURES):
+                # 바쁠 때는 GC 생략
+                if (p_core <= 40.0 and p_tot <= 40.0) and ((total_ms > GC_HEAVY_PROC_MS) or (len(features) > GC_HEAVY_FEATURES)):
                     gc.collect()
                 features = None
                 cand = None
@@ -1419,7 +1446,7 @@ def traffic_processor(stop_evt):
         for d_coarse, f, coords_list in cand:
             props = f.get("properties", {}) or {}
             seg = coords_list[0]
-            stride = _decide_stride(d_coarse)
+            stride = _decide_stride(d_coarse, scale=stride_scale)  # <= 변경
             dmin, idx, _pt = _segment_min_dist_strided(seg, lat, lon, stride_m=stride)
 
             if dmin <= 1000.0:
@@ -1491,6 +1518,8 @@ def traffic_processor(stop_evt):
         proc_ms  = int((time.perf_counter() - t_proc0)*1000)
         total_ms = int((time.perf_counter() - loop_t0)*1000)
         p_core, p_tot, s_pct = _cpu_metrics(proc_t0, loop_t0, sys0)
+        if s_pct is not None:
+            _ADAPT["sys_pct"] = s_pct
 
         min_dist_log = "-" if global_min_dist == float('inf') else str(round(global_min_dist))
         best_spd_log = best_props.get("speed") if best_props else None
@@ -1543,7 +1572,8 @@ def traffic_processor(stop_evt):
         road_type_counts = None; congestion_counts = None
 
         try:
-            if (total_ms > GC_HEAVY_PROC_MS) or (feats_cnt > GC_HEAVY_FEATURES):
+            # 바쁠 땐 GC 생략
+            if (p_core <= 40.0 and p_tot <= 40.0) and ((total_ms > GC_HEAVY_PROC_MS) or (feats_cnt > GC_HEAVY_FEATURES)):
                 gc.collect()
             _soft_housekeeping(force=False)
         except Exception:
@@ -1679,7 +1709,7 @@ def decide_params_from_traffic(tr):
     is_hw = bool(get_is_highway())
 
     # ---- baseline table --------------------------------------------------------
-    # 효과: TR 약간 짧게, df 약간 낮게 → 추종/재가속 빨라짐. (브레이크는 직접 밟으시니 df 하향이 유리)
+    # 효과: TR 약간 짧게, df 약간 낮게 → 추종/재가속 빨라짐.
     URBAN_TABLE = {
         1: dict(d="MEDIUM", a="NORMAL", min=1.35, min_cap=1.55, df=1.25, df_cap=1.35),
         2: dict(d="LONG", a="TRAFFIC", min=1.55, min_cap=1.75, df=1.45, df_cap=1.55),
@@ -2100,11 +2130,11 @@ def apply_traffic_decision():
     want_df = _f(gdf)
 
     want_pedal = {
-        "AccelControl":        str(ped.get("AccelControl",        cur_pedal["AccelControl"])),
-        "accelBoost":          int(ped.get("accelBoost",          cur_pedal["accelBoost"])),
+        "AccelControl": str(ped.get("AccelControl", cur_pedal["AccelControl"])),
+        "accelBoost": int(ped.get("accelBoost", cur_pedal["accelBoost"])),
         "GlideAggressiveness": _fmt2(ped.get("GlideAggressiveness", cur_pedal["GlideAggressiveness"])),
-        "AgilityBump":         _fmt2(ped.get("AgilityBump",         cur_pedal["AgilityBump"])),
-        "JerkLimit":           _fmt2(ped.get("JerkLimit",           cur_pedal["JerkLimit"])),
+        "AgilityBump": _fmt2(ped.get("AgilityBump", cur_pedal["AgilityBump"])),
+        "JerkLimit": _fmt2(ped.get("JerkLimit", cur_pedal["JerkLimit"])),
     }
 
     dyn = dec.get("dyntr", {}) or {}
@@ -2371,11 +2401,11 @@ def set_engine_brake_level():
 
 @app.route("/gps_stream")
 def gps_stream():
-    # 튜닝 파라미터
-    THRESH_SPEED_KMH = 0.2     # 속도 변화 임계
-    THRESH_MOVE_M    = 5.0     # 위치 변화 임계
-    FORCE_INTERVAL_S = 0.25    # 강제 전송 주기 상한
-    LOOP_SLEEP_S     = 0.10    # 10Hz
+    # 튜닝 파라미터 (빈도 낮춤)
+    THRESH_SPEED_KMH = 0.3     # 속도 변화 임계 소폭 상향
+    THRESH_MOVE_M    = 6.0     # 위치 변화 임계 소폭 상향
+    FORCE_INTERVAL_S = 0.50    # 강제 전송 주기 상한 0.5s
+    LOOP_SLEEP_S     = 0.20    # 5Hz
 
     def event_stream():
         prev = None
