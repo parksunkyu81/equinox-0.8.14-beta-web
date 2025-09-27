@@ -150,6 +150,14 @@ input[type="range"][data-readonly] {
   </div>
 </div>
 
+<!-- Engine Brake Status (단일 div) -->
+<div id="engineBrake_status"
+     class="section-box eb-status"
+     role="status"
+     aria-live="polite">
+  엔진 브레이크 상태 : OFF
+</div>
+
 <div class="section-box" id="tmap_section" style="display:none;">
   <h2>T맵 교통 권고</h2>
   <div id="decision_box" class="decision-details" style="display:none;"></div>
@@ -195,13 +203,6 @@ input[type="range"][data-readonly] {
     <option value="15">15%</option>
   </select>
   <div class="small">* 가속 응답을 +0/5/10/15%로 상향합니다.</div>
-</div>
-
-<!-- Engine Brake Status -->
-<div class="section-box" id="engineBrakeStatus_section">
-  <div id="engineBrake_status" class="eb-status" role="status" aria-live="polite">
-    <h2>엔진 브레이크 상태 : OFF</h2>
-  </div>
 </div>
 
 <!-- Engine Brake Level -->
