@@ -409,6 +409,96 @@ def _write_marker():
     except Exception as e:
         print("[HC] marker write error:", e)
 
+# ========================== 부팅 레포트 =========================== #
+BOOT_REPORT_DIR = "/data/openpilot/boot_reports"   # ← 추가
+
+# ( _read_boot_id(), _atomic_write_json() 가 정의된 *뒤쪽*에 이 함수 전체를 붙여 넣기)
+def collect_boot_report():
+    os.makedirs(BOOT_REPORT_DIR, exist_ok=True)
+    boot_id = _read_boot_id()
+    now = datetime.now(KST).strftime("%Y%m%d-%H%M%S")
+    rep = {
+        "ts": datetime.now(KST).isoformat(),
+        "boot_id": boot_id,
+        "bootreason": None,
+        "uptime_s": None,
+        "heartbeat_age_s": None,
+        "battery": {},
+        "thermal": [],
+        "pstore_head": {},
+    }
+    def _read(path):
+        try:
+            with open(path) as f: return f.read().strip()
+        except Exception:
+            return None
+
+    # bootreason (있을 때만)
+    try:
+        import subprocess, shlex
+        def _sh(cmd):
+            return subprocess.check_output(shlex.split(cmd), timeout=2).decode("utf-8","ignore").strip()
+        rep["bootreason_all"] = {}
+        for k in ("ro.boot.bootreason","sys.boot.reason","sys.boot.reason.last"):
+            try: rep["bootreason_all"][k] = _sh(f"getprop {k}")
+            except Exception: pass
+        rep["bootreason"] = rep.get("bootreason_all", {}).get("ro.boot.bootreason")
+    except Exception:
+        pass
+
+    # uptime
+    try:
+        with open("/proc/uptime") as f:
+            rep["uptime_s"] = float((f.read().split() or ["0"])[0])
+    except Exception:
+        pass
+
+    # 마지막 하트비트 파일 시각과의 간격
+    try:
+        st = os.stat(HEARTBEAT_FILE)
+        rep["heartbeat_age_s"] = max(0, time.time() - st.st_mtime)
+    except Exception:
+        rep["heartbeat_age_s"] = None
+
+    # 배터리/전원
+    rep["battery"] = {
+        "voltage_now": _read("/sys/class/power_supply/battery/voltage_now"),
+        "current_now": _read("/sys/class/power_supply/battery/current_now"),
+        "temp":        _read("/sys/class/power_supply/battery/temp"),
+        "status":      _read("/sys/class/power_supply/battery/status"),
+    }
+
+    # thermal zones
+    try:
+        tz_root = "/sys/class/thermal"
+        for z in sorted([p for p in os.listdir(tz_root) if p.startswith("thermal_zone")]):
+            rep["thermal"].append({
+                "zone": z,
+                "type": _read(f"{tz_root}/{z}/type"),
+                "temp": _read(f"{tz_root}/{z}/temp"),
+            })
+    except Exception:
+        pass
+
+    # pstore 헤드
+    try:
+        pstore = "/sys/fs/pstore"
+        if os.path.isdir(pstore):
+            for f in os.listdir(pstore):
+                full = os.path.join(pstore, f)
+                try:
+                    with open(full, "rb") as fd:
+                        rep.setdefault("pstore_head", {})[f] = fd.read(4096).decode("utf-8","ignore")
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    # 저장
+    path = os.path.join(BOOT_REPORT_DIR, f"{now}_{boot_id}.json")
+    _atomic_write_json(path, rep)
+    return path
+# ================================================================ #
 def _start_monitor_bg() -> int:
     if not os.path.isfile(MONITOR_SCRIPT):
         raise FileNotFoundError(MONITOR_SCRIPT)
@@ -2625,6 +2715,7 @@ def save_params(data):
 
 # ------------------ 서버 실행 ------------------
 def main():
+    collect_boot_report()  # ← 추가: 가장 먼저 호출
     # 앱/서비스 초기화 시점에 한 번만
     stop_evt, threads = start_traffic_pipeline()
 
