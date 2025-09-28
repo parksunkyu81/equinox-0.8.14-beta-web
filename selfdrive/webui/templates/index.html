@@ -520,14 +520,9 @@ async function loadEngineBrakeLevel() {
   try {
     const res = await fetch('/api/params/EngineBrakeLevel');
     if (!res.ok) throw new Error('get failed');
-
     const js = await res.json();
-    // 0을 포함해 유효 숫자면 그대로 사용, 없거나 파싱 실패면 '1'
-    const raw = (js && ('value' in js)) ? js.value : null;
-    const n = window.parseInt((v == null ? '' : String(v)), 10);
-    const v = Number.isFinite(n) ? String(Math.max(0, Math.min(3, n))) : '1';
+    const v = (js && js.value) ? js.value : '1';
     document.getElementById('engineBrakeLevel_select').value = v;
-
   } catch (e) {
     // 서버에 값이 없으면 1로 표시
     document.getElementById('engineBrakeLevel_select').value = '1';
@@ -541,9 +536,7 @@ async function saveEngineBrakeLevel(v) {
     await fetch('/api/params/EngineBrakeLevel', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      const n = window.parseInt((v == null ? '' : String(v)), 10);
-      const vv = Number.isFinite(n) ? String(Math.max(0, Math.min(3, n))) : '1';
-      body: JSON.stringify({ value: vv })
+      body: JSON.stringify({ value: String(v) })
     });
   } catch (e) {
     console.error('EngineBrakeLevel save failed:', e);
