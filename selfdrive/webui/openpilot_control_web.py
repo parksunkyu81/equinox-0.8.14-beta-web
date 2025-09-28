@@ -586,7 +586,7 @@ DEFAULTS = {
     "DynTR_MaxDeltaHW":    "1.20",
     "DynTR_MaxDeltaUrban": "0.80",
 
-    "EngineBrakeLevel": 1,  # 1~3, 기본 1
+    "EngineBrakeLevel": 0,  # 0~3, 기본 0
 }
 
 # === Driver Personality (0.0 ~ 1.0) ===
@@ -2423,8 +2423,8 @@ def update_json():
                 try:
                     iv = int(value)
                 except Exception:
-                    iv = 1
-                iv = max(1, min(3, iv))
+                    iv = 0
+                iv = max(0, min(3, iv))
                 data[mapped] = str(iv)
                 put_param_safe(mapped, iv)  # ★ 반드시 put
 
@@ -2448,21 +2448,21 @@ def get_engine_brake_level():
 
     # 2) 파일(load_params)에서 폴백
     try:
-        v = load_params().get("EngineBrakeLevel", 1)
+        v = load_params().get("EngineBrakeLevel", 0)
         return jsonify({"value": str(int(v))})
     except Exception:
-        return jsonify({"value": "1"})
+        return jsonify({"value": "0"})
 
 @app.post('/api/params/EngineBrakeLevel')
 def set_engine_brake_level():
     j = request.get_json(silent=True) or {}
-    raw = j.get("value", 1)
+    raw = j.get("value", 0)
     try:
         iv = int(raw)
     except Exception:
-        iv = 1
+        iv = 0
     # 1~3으로 클램프
-    iv = 1 if iv < 1 else (3 if iv > 3 else iv)
+    iv = 0 if iv < 0 else (3 if iv > 3 else iv)
 
     # 파일 저장
     data = load_params()
@@ -2611,8 +2611,8 @@ def update_params():
                 try:
                     iv = int(val)
                 except Exception:
-                    iv = 1
-                iv = max(1, min(3, iv))  # 1~3으로 클램프
+                    iv = 0
+                iv = max(0, min(3, iv))  # 0~3으로 클램프
                 data[key] = str(iv)
                 put_param_safe("EngineBrakeLevel", iv)  # ★ 컨트롤러가 읽는 저장소에 기록
 
