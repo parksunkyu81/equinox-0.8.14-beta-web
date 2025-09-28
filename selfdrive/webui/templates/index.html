@@ -541,7 +541,7 @@ async function saveEngineBrakeLevel(v) {
     await fetch('/api/params/EngineBrakeLevel', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      const n = parseInt((v ?? '').toString(), 10);
+      const n = window.parseInt((v == null ? '' : String(v)), 10);
       const vv = Number.isFinite(n) ? String(Math.max(0, Math.min(3, n))) : '1';
       body: JSON.stringify({ value: vv })
     });
