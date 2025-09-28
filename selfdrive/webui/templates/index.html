@@ -521,11 +521,12 @@ async function loadEngineBrakeLevel() {
     const res = await fetch('/api/params/EngineBrakeLevel');
     if (!res.ok) throw new Error('get failed');
     const js = await res.json();
-    const v = (js && js.value) ? js.value : '1';
+    // value가 0이어도 정상 인식되도록 truthy 검사 대신 키 존재 여부로 확인
+    const v = (js && Object.prototype.hasOwnProperty.call(js, 'value')) ? String(js.value) : '0';
     document.getElementById('engineBrakeLevel_select').value = v;
   } catch (e) {
-    // 서버에 값이 없으면 1로 표시
-    document.getElementById('engineBrakeLevel_select').value = '1';
+    // 서버에 값이 없으면 0으로 표시(디폴트)
+    document.getElementById('engineBrakeLevel_select').value = '0';
     console.warn('EngineBrakeLevel load failed:', e);
   }
 }
