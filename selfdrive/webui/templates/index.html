@@ -533,30 +533,26 @@ async function loadEngineBrakeLevel() {
 
 // 변경 시 즉시 서버로 전송 (JSON)
 async function saveEngineBrakeLevel(v) {
-  // 0~3 범위로 안전 클램프  숫자형 보장(0 허용)
   const n = Math.max(0, Math.min(3, parseInt(v, 10) || 0));
   try {
     const r = await fetch('/api/params/EngineBrakeLevel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ value: n })   // ← 숫자 그대로 전송
+      body: JSON.stringify({ value: n })
     });
-    if (!r.ok) throw new Error('http '  r.status);
+    if (!r.ok) throw new Error(`http ${r.status}`);
   } catch (e) {
-    // 일부 서버가 JSON 숫자 0을 누락하는 경우를 대비한 폴백
     try {
       const fd = new FormData();
-      fd.append('value', String(n));       // ← 문자열로도 한 번 더 시도
-      const r2 = await fetch('/api/params/EngineBrakeLevel', {
-        method: 'POST',
-        body: fd
-      });
-      if (!r2.ok) throw new Error('http '  r2.status);
+      fd.append('value', String(n));
+      const r2 = await fetch('/api/params/EngineBrakeLevel', { method: 'POST', body: fd });
+      if (!r2.ok) throw new Error(`http ${r2.status}`);
     } catch (e2) {
       console.error('EngineBrakeLevel save failed:', e2);
     }
   }
 }
+
 
 document.addEventListener('DOMContentLoaded', () => {
   loadEngineBrakeLevel();
