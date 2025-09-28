@@ -830,6 +830,7 @@ class DynamicFollow:
             # 로그 실패는 주행에 영향 없도록 무시
             pass
 
+    # =================================== [EB 시작] ==================================== #
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None, eb_level=None):
         """
         EB(=force_accel_zero) Distance-Commit 튜닝
@@ -850,7 +851,7 @@ class DynamicFollow:
             except:
                 return None
 
-        def _ctx_with_gps_fallback(ctx0: dict):
+        def _ctx_with_gps_fallback(ctx0):
             """ctx(lat/lon) 보강 시도: self.gps() / self.gps_provider()"""
             out = dict(ctx0 or {})
             if out.get("lat") is None or out.get("lon") is None:
@@ -881,12 +882,11 @@ class DynamicFollow:
                 pass
             today = time.strftime("%Y-%m-%d")
             path = os.path.join(EB_LOG_DIR, f"eb_events_{today}.log")
-            # 날짜 바뀌면 경로 갱신(선택)
             if getattr(self, "_eb_log_path", None) != path:
                 setattr(self, "_eb_log_path", path)
             return path
 
-        def _eb_log(event: str, now_boot: float, ctx: dict, payload: dict):
+        def _eb_log(event, now_boot, ctx, payload):
             """상태 전환 시 한 줄 JSON 로깅."""
             try:
                 path = _ensure_eb_logpath()
@@ -1069,8 +1069,10 @@ class DynamicFollow:
         # 히스테리시스
         T_ENG = lin(v_kph, v_pts, (1.2, 1.6, 1.9, 2.1))
         T_HOLD = lin(v_kph, v_pts, (1.0, 1.4, 1.7, 1.9))
+
+        # ★ 유지 기준을 속도 가중으로 더 타이트하게
         TR_eng = max(TR_target * TR_gain * 1.00, TR_min)
-        TR_rel = max(TR_target * TR_gain * 0.94, TR_min)
+        TR_rel = max(TR_target * TR_gain * lin(v_kph, v_pts, (0.88, 0.90, 0.92, 0.94)), TR_min)
 
         # EB 가능/유지 판단
         gap_eng_ok = lead_valid and (v_rel < -0.02) and (predict_gap(T_ENG) >= headway_m(TR_eng))
@@ -1107,9 +1109,10 @@ class DynamicFollow:
 
         # ===== 래치/쿨다운 =====
         arm_frames_need = max(1, int(0.06 * S['arm'] * loop_hz))  # 빠른 ARM
-        base_hold_s = (0.48 if v_kph < 30.0 else 0.58) * S['hold']
+        # ★ 유지 시간/가드 강화
+        base_hold_s = lin(v_kph, v_pts, (0.55, 0.60, 0.65, 0.70)) * S['hold']
         cooldown_s = (0.18 if v_kph < 40.0 else 0.28) * S['cooldown']
-        min_hold_guard_s = 0.10
+        min_hold_guard_s = lin(v_kph, v_pts, (0.20, 0.24, 0.26, 0.28))
 
         hold_frames = max(1, int(base_hold_s * loop_hz))
         cooldown_frames = max(1, int(cooldown_s * loop_hz))
@@ -1122,8 +1125,37 @@ class DynamicFollow:
 
         self._lead_lost_frames = (self._lead_lost_frames + 1) if (not lead_valid) else 0
 
+        # --- 리드 거리/ttc 변화량(0.5s 기준) ---------------------------------
+        if not hasattr(self, "_x_lead_hist"): self._x_lead_hist = []
+        self._x_lead_hist.append((now, x_lead))
+        self._x_lead_hist = [(t, x) for (t, x) in self._x_lead_hist if now - t <= 0.8]
+
+        def _delta_over(hist, dt):
+            t0, v0 = None, None
+            for (t, v) in hist:
+                if now - t >= dt:
+                    t0, v0 = t, v
+                    break
+            if t0 is None:
+                return 0.0, 0.0
+            return hist[-1][1] - v0, now - t0
+
+        dx_05, dt_05 = _delta_over(self._x_lead_hist, 0.5)
+
+        if not hasattr(self, "_ttc_hist"): self._ttc_hist = []
+        self._ttc_hist.append((now, ttc))
+        self._ttc_hist = [(t, v) for (t, v) in self._ttc_hist if now - t <= 1.0]
+        dttc_05 = 0.0
+        for (t0, v0) in self._ttc_hist:
+            if now - t0 >= 0.5:
+                if math.isfinite(ttc) and math.isfinite(v0):
+                    dttc_05 = ttc - v0
+                break
+
+        # ---------------------------------------------------------------------
+
         # 해제 함수 (★ EB_END 로깅 포함)
-        def do_release(reason: str, cd_frames: int):
+        def do_release(reason, cd_frames):
             # --- EB_END 로그 ---
             try:
                 dur_s = None
@@ -1131,6 +1163,17 @@ class DynamicFollow:
                     dur_s = now - getattr(self, "_eb_latch_start_t", now)
                 except:
                     pass
+
+                # go_lead 플래그 계산(로그용)
+                open_dx_need = 0.8 + 0.04 * (v_kph) / 1.0
+                dttc_need = 0.8
+                go_lead_flags = {
+                    "v_rel_pos": bool(v_rel >= +0.25),
+                    "vlead_rise_ge": bool(vlead_rise >= 0.50),
+                    "a_lead_pos": bool(a_lead >= +0.30),
+                    "dx05_ge": bool(dx_05 >= open_dx_need),
+                    "dttc05_ge": bool(dttc_05 >= dttc_need),
+                }
 
                 _eb_log("EB_END", now, ctx, payload={
                     "reason": str(reason),
@@ -1148,6 +1191,9 @@ class DynamicFollow:
                     "TR_target": _safe_round(TR_target, 2),
                     "accel_des": _safe_round(accel_des, 3),
                     "accel_cmd_raw": _safe_round(accel_cmd_raw, 3),
+                    "dx05_m": _safe_round(dx_05, 3),
+                    "dttc05_s": _safe_round(dttc_05, 3),
+                    "go_lead_flags": go_lead_flags,
                 })
             except:
                 pass
@@ -1224,11 +1270,17 @@ class DynamicFollow:
 
             # ===== ★ EB 지속 조건: '가능거리 유지'면 래치 연장 =====
             if gap_hold_ok:
-                # 래치를 살짝씩 연장해 끊김 방지(최소 0.2s 남기기)
-                self._fz_latch_frames = max(self._fz_latch_frames, int(0.20 * loop_hz))
+                # ★ 최소 0.30s 남기기(깜빡임 제거)
+                self._fz_latch_frames = max(self._fz_latch_frames, int(0.30 * loop_hz))
 
             # ===== 빠른 해제(앞차가 더 빠르거나 벌어질 때) =====
-            go_lead = (v_rel >= +0.12) or (a_lead >= +0.15) or (vlead_rise >= 0.30) or (v_lead >= 1.2)
+            # (기존 절대속도(v_lead>=1.2) 조건 삭제 → 헛해제 방지)
+            open_dx_need = 0.8 + 0.04 * (v_kph) / 1.0  # 0.5s 동안 이만큼↑이면 "실개방"
+            dttc_need = 0.8  # 0.5s 동안 TTC 0.8s↑
+            lead_open_fast = (v_rel >= +0.25) or (vlead_rise >= 0.50) or (a_lead >= +0.30)
+            lead_open_sustain = (dx_05 >= open_dx_need) or (dttc_05 >= dttc_need)
+            go_lead = lead_open_fast or lead_open_sustain
+
             if (now >= getattr(self, "_eb_min_release_t", 0.0)) and go_lead:
                 do_release("lead_go_now", int(0.18 * loop_hz))
 
@@ -1271,7 +1323,8 @@ class DynamicFollow:
         self.engine_brake_active = self.force_accel_zero
 
         # ===== TR 보정 =====
-        tr_active_bias = 0.95 if self.engine_brake_active else 1.00
+        # EB 중엔 더 타이트, 해제 직후엔 펀치(빠른 가속)의지
+        tr_active_bias = (lin(v_kph, v_pts, (0.92, 0.95, 0.98, 1.00)) if self.engine_brake_active else 1.00)
         try:
             release_age = now - getattr(self, "_eb_last_release_t", -1.0)
         except:
