@@ -1101,7 +1101,7 @@ class DynamicFollow:
         # ★ EB 진입: 롱-호라이즌 커밋도 허용(원거리에서 선제 EB)
         commit_arm_short = gap_eng_ok and (x_lead < EB_LEAD_MAX_DIST)
         commit_arm_long = lead_valid and (predict_gap(T_SUST) >= headway_m(TR_eng)) and (
-                    x_lead < EB_LEAD_MAX_DIST * 1.20)
+                x_lead < EB_LEAD_MAX_DIST * 1.20)
         commit_arm = commit_arm_short or commit_arm_long
 
         should_coast_raw = (
@@ -1276,9 +1276,9 @@ class DynamicFollow:
             # ===== 조기 해제 — 지속 OK면 금지 =====
             if (not gap_sustain_ok) and (now >= getattr(self, "_eb_min_release_t", 0.0)):
                 planner_wants_accel = (accel_des >= (0.03 if v_kph < 30.0 else 0.05)) or (accel_cmd_raw >= 0.06) or (
-                            a_ego > 0.10)
+                        a_ego > 0.10)
                 lead_opening = (v_rel >= +0.10) or (x_lead > fz_trigger_dist * 1.025) or (
-                            math.isfinite(ttc) and ttc > TTC_TH * 1.05)
+                        math.isfinite(ttc) and ttc > TTC_TH * 1.05)
                 if self._fz_latch_frames > 0 and (planner_wants_accel or lead_opening):
                     do_release("early_release_fast", int((0.22 if v_kph < 30.0 else 0.32) * loop_hz))
 
@@ -1314,7 +1314,7 @@ class DynamicFollow:
         except:
             release_age = None
         tr_punch = 0.84 if (
-                    release_age is not None and 0.0 <= release_age < 0.80 and not self.engine_brake_active) else 1.00
+                release_age is not None and 0.0 <= release_age < 0.80 and not self.engine_brake_active) else 1.00
 
         TR_cmd_base = TR_target * TR_gain * tr_active_bias * tr_punch
         TR_floor = TR_min
