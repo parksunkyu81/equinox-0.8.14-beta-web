@@ -833,11 +833,20 @@ class DynamicFollow:
     # =================================== [EB 시작] ==================================== #
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None, eb_level=None):
         """
-        EB(=force_accel_zero) Distance-Commit 튜닝 (지속 EB 최적화 버전)
-        - EB 가능거리(예측갭) 기반 '지속 EB': 될 거리면 래치 유지 (롱-호라이즌 T_SUST 추가)
+        EB(=force_accel_zero) Distance-Commit 튜닝 (지속 EB 최적화 + 과원거리 진입 완화 통합판)
+        - EB 가능거리(예측갭) 기반 '지속 EB': 될 거리면 래치 유지 (롱-호라이즌 T_SUST 포함)
         - 리드가 더 빨라져 '실개방'될 때만 해제(히스테리시스 강화, 지속 판정 필요)
         - 브레이크 연동, 정지 접근, 워치독/쿨다운 포함
         - EB_START / EB_END 이벤트를 JSON 라인으로 로깅 (전환 시에만)
+
+        [주요 통합 튜닝]
+          * [TUNE] 시내 거리 스케일 완화(FZ_DIST_SCALE=1.40), NEAR_MULT=1.25
+          * [TUNE] 롱커밋 최대거리 스케일 기본값 0.95 (기존 1.10)
+          * [TUNE] T_SUST 단축 + 원거리 가산 축소(최대 +0.25s)
+          * [TUNE] 홀드/리필 약화(괜히 오래 끌지 않도록)
+          * [TUNE] 저속(≤30kph)에서 명확한 TTC 없으면 EB 억제
+          * [TUNE] TR 피드포워드(TR_eff_now)로 같은 프레임의 판정에 반영 → 과원거리 EB 진입 감소
+          * [TUNE] 레벨1(컴포트) 스케일 소폭 보수화(dist/ttc/lead_dist/hold)
         """
         import math, time, os, json
         from datetime import datetime
@@ -912,8 +921,9 @@ class DynamicFollow:
         eb_level = 1 if eb_level < 1 else (3 if eb_level > 3 else eb_level)
 
         SCALE = {
-            1: dict(dist=1.00, ttc=1.00, rel_close=1.00, a_lead_off=0.00,
-                    lead_dist=1.00, dwell=1.00, hold=1.00, cooldown=1.00, arm=1.00),
+            # [TUNE] L1 컴포트 보수화: 과원거리 진입·홀드 약화
+            1: dict(dist=0.92, ttc=0.95, rel_close=1.00, a_lead_off=0.00,
+                    lead_dist=0.92, dwell=1.00, hold=0.90, cooldown=1.00, arm=1.00),
             2: dict(dist=1.12, ttc=1.10, rel_close=0.90, a_lead_off=+0.03,
                     lead_dist=1.10, dwell=0.90, hold=1.05, cooldown=0.90, arm=0.90),
             3: dict(dist=1.25, ttc=1.20, rel_close=0.80, a_lead_off=+0.06,
@@ -935,6 +945,9 @@ class DynamicFollow:
 
         accel_cmd_raw = float(getattr(self, "accel_cmd", 0.0))
         accel_des = float(getattr(self, "accel_cmd_desired", getattr(self, "accel_cmd_plan", accel_cmd_raw)))
+
+        # 이전 EB 활성상태(피드포워드용)
+        engine_brake_active_prev = bool(getattr(self, "engine_brake_active", False))
 
         # ===== 루프 주기 =====
         loop_hz_cfg = float(getattr(self, "loop_hz", 50.0))
@@ -1018,13 +1031,25 @@ class DynamicFollow:
                     return y0 + t * (y1 - y0)
             return fp[-1]
 
-        # ===== TR 보정 =====
+        # ===== TR 보정 기본(경계/바닥) =====
         TR_gain = lin(v_kph, v_pts, (0.98, 1.03, 1.08, 1.12))
         TR_min = lin(v_kph, v_pts, (0.60, 0.70, 0.80, 1.00))
 
-        # ===== 거리 임계(EB 조기 ARM 확대) =====
+        # [TUNE] TR 피드포워드: 현재 프레임에도 반영
+        try:
+            release_age = now - getattr(self, "_eb_last_release_t", -1.0)
+        except:
+            release_age = None
+        tr_active_bias_now = 0.95 if engine_brake_active_prev else 1.00
+        tr_punch_now = 0.84 if ((not engine_brake_active_prev) and (
+                    release_age is not None) and 0.0 <= release_age < 0.80) else 1.00
+        TR_eff_now = max(TR_target * TR_gain * tr_active_bias_now * tr_punch_now, TR_min)  # 같은 프레임 판정에 사용
+
+        # ===== 거리 임계(EB 조기 ARM 확대/완화) =====
+        # [TUNE] 롱커밋 신뢰 스케일 기본 0.95(기존 1.10)
+        eb_lead_conf_scale = float(getattr(self, "eb_lead_conf_scale", 0.95))
         EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (100.0, 140.0, 190.0, 240.0)) \
-                           * float(getattr(self, "eb_lead_conf_scale", 1.10)) * S['lead_dist']
+                           * eb_lead_conf_scale * S['lead_dist']
 
         if is_hw:
             FZ_base_m, FZ_gain_s = lin(v_kph, v_pts, (22.0, 32.0, 46.0, 58.0)), lin(v_kph, v_pts, (1.2, 1.6, 1.9, 2.2))
@@ -1034,8 +1059,9 @@ class DynamicFollow:
         else:
             FZ_base_m, FZ_gain_s = lin(v_kph, v_pts, (14.0, 19.0, 25.0, 31.0)), lin(v_kph, v_pts, (0.8, 1.1, 1.4, 1.6))
             REL_CLOSE_E, TTC_TH_E, A_LEAD_TH_E = 0.6, 5.0, -0.22
-            NEAR_MULT = 1.35
-            FZ_DIST_SCALE = float(getattr(self, "eb_forcezero_dist_scale", 1.56))
+            # [TUNE] 시내 완화
+            NEAR_MULT = 1.25  # 1.35 → 1.25
+            FZ_DIST_SCALE = float(getattr(self, "eb_forcezero_dist_scale", 1.40))  # 1.56 → 1.40
 
         fz_trigger_dist = (FZ_base_m + v_ego * FZ_gain_s) * FZ_DIST_SCALE * S['dist']
         REL_CLOSE = REL_CLOSE_E * S['rel_close']
@@ -1062,22 +1088,21 @@ class DynamicFollow:
         def headway_m(tr: float):
             return (v_ego * tr) + 1.5
 
-        # ===== 진입/유지(기존) + 지속(신규) 히스테리시스 =====
+        # ===== 진입/유지 + 지속 히스테리시스 =====
         T_ENG = lin(v_kph, v_pts, (1.2, 1.6, 1.9, 2.1))
         T_HOLD = lin(v_kph, v_pts, (1.0, 1.4, 1.7, 1.9))
-        # ★ 지속 판정 창(롱-호라이즌): 고속/원거리에서 EB 계속 유지하도록 확장
-        T_SUST = lin(v_kph, v_pts, (1.8, 2.4, 3.1, 3.6))
-        # 멀수록 추가 가산(최대 +0.6s)
+        # [TUNE] 지속 판정 창 단축 + 원거리 가산 축소
+        T_SUST = lin(v_kph, v_pts, (1.6, 2.2, 2.8, 3.2))  # (기존 1.8/2.4/3.1/3.6)
         if x_lead > 60.0:
-            T_SUST += min(0.6, 0.006 * (x_lead - 60.0))
+            T_SUST += min(0.25, 0.003 * (x_lead - 60.0))  # (기존 +최대0.6s, 0.006)
 
-        TR_eng = max(TR_target * TR_gain * 1.00, TR_min)
-        TR_rel = max(TR_target * TR_gain * 0.94, TR_min)
+        # [TUNE] TR_eff_now를 같은 프레임의 TR로 사용
+        TR_eng = max(TR_eff_now * 1.00, TR_min)
+        TR_rel = max(TR_eff_now * 0.94, TR_min)
 
         # EB 가능/유지 판단
         gap_eng_ok = lead_valid and (v_rel < -0.02) and (predict_gap(T_ENG) >= headway_m(TR_eng))
         gap_hold_ok = lead_valid and (v_rel < +0.05) and (predict_gap(T_HOLD) >= headway_m(TR_rel))
-        # ★ 지속 EB 유지 판단(롱-호라이즌)
         gap_sustain_ok = lead_valid and (predict_gap(T_SUST) >= headway_m(TR_rel))
 
         # ===== ARM 경로 =====
@@ -1098,27 +1123,37 @@ class DynamicFollow:
         brake_path = brake_pressed and lead_valid and (x_lead < fz_trigger_dist * 1.30)
         speed_gate = (v_kph >= 2.0)
 
-        # ★ EB 진입: 롱-호라이즌 커밋도 허용(원거리에서 선제 EB)
+        # [TUNE] 롱-호라이즌 커밋 거리 완화 (1.20 → 1.00)
         commit_arm_short = gap_eng_ok and (x_lead < EB_LEAD_MAX_DIST)
         commit_arm_long = lead_valid and (predict_gap(T_SUST) >= headway_m(TR_eng)) and (
-                x_lead < EB_LEAD_MAX_DIST * 1.20)
+                    x_lead < EB_LEAD_MAX_DIST * 1.00)
         commit_arm = commit_arm_short or commit_arm_long
 
-        should_coast_raw = (
-                brake_path or
-                (commit_arm and speed_gate) or
-                (near_stop and near_enough and speed_gate) or
-                (accel_gate and near_enough and (closing_gate or far_ttc_gate) and speed_gate)
-        )
+        # [TUNE] 저속 구간(≤30kph)에서는 명확한 TTC가 없으면 EB 억제
+        near_ttc_gate = math.isfinite(ttc) and (ttc < TTC_TH)
+        if v_kph <= 30.0:
+            should_coast_raw = (
+                    brake_path or
+                    (commit_arm and speed_gate and near_ttc_gate) or
+                    ((near_stop and accel_gate) and near_enough and speed_gate) or
+                    (accel_gate and near_enough and near_ttc_gate and speed_gate)
+            )
+        else:
+            should_coast_raw = (
+                    brake_path or
+                    (commit_arm and speed_gate) or
+                    (near_stop and near_enough and speed_gate) or
+                    (accel_gate and near_enough and (closing_gate or far_ttc_gate) and speed_gate)
+            )
 
         # ===== 래치/쿨다운 =====
         arm_frames_need = max(1, int(0.06 * S['arm'] * loop_hz))  # 빠른 ARM
 
-        # ★ 거리/속도 기반 홀드 가변화 (원거리일수록 길게)
-        base_hold_s = (0.55 if v_kph < 30.0 else 0.70) * S['hold']
+        # [TUNE] 거리/속도 기반 홀드 가변화 완화
+        base_hold_s = (0.50 if v_kph < 30.0 else 0.60) * S['hold']  # (기존 0.55/0.70)
         hold_xgain = 0.0
         if x_lead > 20.0:
-            hold_xgain = min(0.90, 0.008 * (x_lead - 20.0))  # +0~0.9s
+            hold_xgain = min(0.50, 0.004 * (x_lead - 20.0))  # 최대 +0.5s (기존 +0.9s, 0.008)
         base_hold_s += hold_xgain
 
         cooldown_s = (0.18 if v_kph < 40.0 else 0.28) * S['cooldown']
@@ -1136,7 +1171,7 @@ class DynamicFollow:
 
         self._lead_lost_frames = (self._lead_lost_frames + 1) if (not lead_valid) else 0
 
-        # 해제 함수 (★ EB_END 로깅 포함)
+        # 해제 함수 (EB_END 로깅 포함)
         def do_release(reason: str, cd_frames: int):
             try:
                 dur_s = None
@@ -1161,6 +1196,7 @@ class DynamicFollow:
                     "gap_sustain_ok": bool(gap_sustain_ok),
                     "T_SUST": _safe_round(T_SUST, 2),
                     "TR_target": _safe_round(TR_target, 2),
+                    "TR_eff_now": _safe_round(TR_eff_now, 2),
                     "accel_des": _safe_round(accel_des, 3),
                     "accel_cmd_raw": _safe_round(accel_cmd_raw, 3),
                     "go_open_frames": int(getattr(self, "_go_open_frames", 0)),
@@ -1220,6 +1256,7 @@ class DynamicFollow:
                     "REL_CLOSE": _safe_round(REL_CLOSE, 2),
                     "TTC_TH": _safe_round(TTC_TH, 2),
                     "TR_target": _safe_round(TR_target, 2),
+                    "TR_eff_now": _safe_round(TR_eff_now, 2),
                     "T_SUST": _safe_round(T_SUST, 2),
                     "sustain_gap_m": _safe_round(predict_gap(T_SUST), 2),
                     "sustain_headway_m": _safe_round(headway_m(TR_rel), 2),
@@ -1241,10 +1278,10 @@ class DynamicFollow:
             # 기본 카운트다운
             self._fz_latch_frames = max(0, self._fz_latch_frames - 1)
 
-            # ★ ‘가능거리 유지’면 래치 연장: 지속 판정창(T_SUST)도 함께 본다
+            # [TUNE] ‘가능거리 유지’면 래치 연장: 리필 약화
             if gap_hold_ok or gap_sustain_ok:
-                # 최소 0.25s + 거리 가산(최대 +0.35s) 남기기
-                refill = int(0.25 * loop_hz) + int(min(0.35, max(0.0, (x_lead - 30.0) * 0.006)) * loop_hz)
+                # 0.20s + 거리 가산(최대 +0.20s)
+                refill = int(0.20 * loop_hz) + int(min(0.20, max(0.0, (x_lead - 30.0) * 0.004)) * loop_hz)
                 self._fz_latch_frames = max(self._fz_latch_frames, refill)
 
             # ===== 리드 오프닝 해제(완화 + 지속 필요) =====
@@ -1276,9 +1313,9 @@ class DynamicFollow:
             # ===== 조기 해제 — 지속 OK면 금지 =====
             if (not gap_sustain_ok) and (now >= getattr(self, "_eb_min_release_t", 0.0)):
                 planner_wants_accel = (accel_des >= (0.03 if v_kph < 30.0 else 0.05)) or (accel_cmd_raw >= 0.06) or (
-                        a_ego > 0.10)
+                            a_ego > 0.10)
                 lead_opening = (v_rel >= +0.10) or (x_lead > fz_trigger_dist * 1.025) or (
-                        math.isfinite(ttc) and ttc > TTC_TH * 1.05)
+                            math.isfinite(ttc) and ttc > TTC_TH * 1.05)
                 if self._fz_latch_frames > 0 and (planner_wants_accel or lead_opening):
                     do_release("early_release_fast", int((0.22 if v_kph < 30.0 else 0.32) * loop_hz))
 
@@ -1307,14 +1344,15 @@ class DynamicFollow:
         self.force_accel_zero = (self._fz_latch_frames > 0)
         self.engine_brake_active = self.force_accel_zero
 
-        # ===== TR 보정 =====
+        # ===== TR 보정(리턴값) =====
+        # 주: 판정에는 TR_eff_now를 이미 사용했으므로, 리턴은 기존 구조 유지하되 값은 자연히 수렴
         tr_active_bias = 0.95 if self.engine_brake_active else 1.00
         try:
-            release_age = now - getattr(self, "_eb_last_release_t", -1.0)
+            release_age2 = now - getattr(self, "_eb_last_release_t", -1.0)
         except:
-            release_age = None
+            release_age2 = None
         tr_punch = 0.84 if (
-                release_age is not None and 0.0 <= release_age < 0.80 and not self.engine_brake_active) else 1.00
+                    release_age2 is not None and 0.0 <= release_age2 < 0.80 and not self.engine_brake_active) else 1.00
 
         TR_cmd_base = TR_target * TR_gain * tr_active_bias * tr_punch
         TR_floor = TR_min
