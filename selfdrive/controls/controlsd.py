@@ -883,15 +883,18 @@ class Controls:
 
             # 엔진브레이크 적용 accel = 0.0 (20250908)
             if bool(self.sm['dynamicFollowData'].engineBrake):
-                if int(Params().get("EngineBrakeLevel", encoding="utf8")) == 1:
-                    actuators.accel *= 0.90  # 10% 감소, 차량 제어 명령 차단
-                    self.comma_pedal *= 0.90  # 10% 감소, 표시도 0으로 맞춤
+                if int(Params().get("EngineBrakeLevel", encoding="utf8")) == 0:
+                    actuators.accel *= 1.0  # 0% 감소
+                    self.comma_pedal *= 1.0  # 0% 감소
+                elif int(Params().get("EngineBrakeLevel", encoding="utf8")) == 1:
+                    actuators.accel *= 0.90  # 10% 감소
+                    self.comma_pedal *= 0.90  # 10% 감소
                 elif int(Params().get("EngineBrakeLevel", encoding="utf8")) == 2:
-                    actuators.accel *= 0.80  # 20% 감소, 차량 제어 명령 차단
-                    self.comma_pedal *= 0.80  # 20% 감소, 표시도 0으로 맞춤
+                    actuators.accel *= 0.85  # 20% 감소
+                    self.comma_pedal *= 0.85  # 20% 감소
                 elif int(Params().get("EngineBrakeLevel", encoding="utf8")) == 3:
-                    actuators.accel *= 0.70  # 30% 감소, 차량 제어 명령 차단
-                    self.comma_pedal *= 0.70  # 30% 감소, 표시도 0으로 맞춤
+                    actuators.accel *= 0.80  # 30% 감소
+                    self.comma_pedal *= 0.80  # 30% 감소
 
             # ======================================================================================= #
 
