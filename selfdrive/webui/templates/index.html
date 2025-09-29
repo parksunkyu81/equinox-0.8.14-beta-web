@@ -127,6 +127,25 @@ input[type="range"][data-readonly] {
   background: #2e7d32;   /* ON 시 녹색 */
   color: #fff;
 }
+/* 제목 옆 인라인 배치용 */
+.header-inline {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+}
+
+/* 이 클래스가 붙은 셀렉트만 가로 폭 자동 */
+.inline-select {
+  width:auto !important;     /* 전역 width:100% 무력화 */
+  min-width:110px;
+  flex:0 0 auto;
+}
+
+@media (max-width:480px){
+  .header-inline { flex-wrap:wrap; }
+  .inline-select { min-width:100px; }
+}
 </style>
 </head>
 <body>
@@ -207,15 +226,18 @@ input[type="range"][data-readonly] {
 </div>
 
 <div class="section-box">
-  <h2>가속 부스트 (accelBoost)</h2>
-  <select id="accelBoost_select">
-    <option value="0">0%</option>
-    <option value="5">5%</option>
-    <option value="10">10%</option>
-    <option value="15">15%</option>
-  </select>
+  <div class="header-inline">
+    <h2 style="margin:0;">가속 부스트 (accelBoost)</h2>
+    <select id="accelBoost_select" class="inline-select" aria-label="가속 부스트">
+      <option value="0">0%</option>
+      <option value="5">5%</option>
+      <option value="10">10%</option>
+      <option value="15">15%</option>
+    </select>
+  </div>
   <div class="small">* 가속 응답을 +0/5/10/15%로 상향합니다.</div>
 </div>
+
 
 
 <div class="section-box">
