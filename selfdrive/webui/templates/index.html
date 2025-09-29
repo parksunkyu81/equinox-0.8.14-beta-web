@@ -146,9 +146,6 @@ input[type="range"][data-readonly] {
   .header-inline { flex-wrap:wrap; }
   .inline-select { min-width:100px; }
 }
-
-
-
 </style>
 </head>
 <body>
@@ -182,15 +179,21 @@ input[type="range"][data-readonly] {
 
 <!-- Engine Brake Level -->
 <div class="section-box">
-  <h2>엔진 브레이크 레벨 (EngineBrakeLevel)</h2>
-  <select id="engineBrakeLevel_select">
-    <option value="0">0</option>
-    <option value="1">1</option>
-    <option value="2">2</option>
-    <option value="3">3</option>
-  </select>
+  <div class="header-inline">
+    <h2 style="margin:0;">엔진 브레이크 레벨</h2>
+    <select id="engineBrakeLevel_select" class="inline-select" aria-label="가속 부스트">
+      <option value="0">0</option>
+      <option value="1">1</option>
+      <option value="2">2</option>
+      <option value="3">3</option>
+    </select>
+  </div>
   <div class="small">* 높을수록 엔진브레이크 개입이 더 빠르고 적극적</div>
 </div>
+
+
+
+
 
 <div class="section-box" id="tmap_section" style="display:none;">
   <h2>T맵 교통 권고</h2>
@@ -251,29 +254,22 @@ input[type="range"][data-readonly] {
 <div class="section-box">
   <h2 style="font-size:16px; color:#4caf50; margin-bottom:8px;">차간거리 / 안전 그룹</h2>
 
-  <!-- Min TR -->
   <div class="box" style="margin-bottom:10px;">
-    <div class="inline-row">
-      <div class="inline-label">Min TR (0.6 ~ 2.4)
-      <select id="minTR_select" class="inline-select"></select></div>
-    </div>
+    <div style="font-weight:bold; margin-bottom:6px; color:orange;">Min TR (0.6 ~ 2.4)</div>
+    <select id="minTR_select"></select>
     <div class="small" style="margin-top:6px;">
       * 최소 차간시간(Time Ratio) 하한값입니다. 낮을수록 촘촘, 높을수록 여유.
     </div>
   </div>
 
-  <!-- TR SAFETY SCALE -->
   <div class="box">
-    <div class="inline-row">
-      <div class="inline-label">TR SAFETY SCALE (1.0 ~ 2.5)</div>
-      <select id="globalDF_select" class="inline-select"></select>
-    </div>
+    <div style="font-weight:bold; margin-bottom:6px; color:orange;">TR SAFETY SCALE (1.0 ~ 2.5)</div>
+    <select id="globalDF_select"></select>
     <div class="small" style="margin-top:6px;">
       * 전체적인 안전 스케일(보수성) 계수입니다. 값이 클수록 더 보수적으로 유지합니다.
     </div>
   </div>
 </div>
-
 
 <div class="section-box">
   <h2>필터/보정 모듈</h2>
