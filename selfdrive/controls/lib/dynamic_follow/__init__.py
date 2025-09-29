@@ -927,9 +927,9 @@ class DynamicFollow:
         # 요청하신 기본값을 중심으로 안전범위 클램프
         LEVEL_PRESET = {
             0: {"fz": 1.18, "lead": 1.02, "dwell": 190},  # 의미상 유지(EB 비활성)
-            1: {"fz": 1.16, "lead": 1.00, "dwell": 200},  # 보수(가까워야 EB)
-            2: {"fz": 1.18, "lead": 1.02, "dwell": 190},  # 밸런스
-            3: {"fz": 1.20, "lead": 1.05, "dwell": 170},  # 액티브
+            1: {"fz": 1.14, "lead": 1.00, "dwell": 220},  # 보수(가까워야 EB)
+            2: {"fz": 1.16, "lead": 1.02, "dwell": 200},  # 밸런스
+            3: {"fz": 1.18, "lead": 1.05, "dwell": 190},  # 액티브
         }
         base = LEVEL_PRESET.get(eb_level, LEVEL_PRESET[2])
 
@@ -1103,7 +1103,7 @@ class DynamicFollow:
         else:
             FZ_base_m, FZ_gain_s = lin(v_kph, v_pts, (14.0, 19.0, 25.0, 31.0)), lin(v_kph, v_pts, (0.8, 1.1, 1.4, 1.6))
             REL_CLOSE_E, TTC_TH_E, A_LEAD_TH_E = 0.6, 5.0, -0.22
-            NEAR_MULT = 1.35
+            NEAR_MULT = 1.25
 
         # 트리거 거리(EB_ENV_DIST=1.0), df-연동 near 보정
         fz_trigger_dist = (FZ_base_m + v_ego * FZ_gain_s) * FZ_DIST_SCALE * EB_ENV_DIST * S['dist']
