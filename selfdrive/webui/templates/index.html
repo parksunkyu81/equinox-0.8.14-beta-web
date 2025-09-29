@@ -146,6 +146,24 @@ input[type="range"][data-readonly] {
   .header-inline { flex-wrap:wrap; }
   .inline-select { min-width:100px; }
 }
+
+.inline-row{
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+}
+.inline-label{
+  font-weight:bold; color:orange; font-size:16px;
+}
+.inline-select{
+  padding:8px 10px; font-size:16px; border-radius:6px;
+  border:1px solid #888; background:#444; color:#fff;
+  /* 자동폭 계산이 반영되기 전 기본 최소폭 */
+  min-width: 100px;
+}
+@media (max-width:480px){
+  .inline-label{ font-size:14px; }
+  .inline-select{ font-size:14px; }
+}
+
 </style>
 </head>
 <body>
