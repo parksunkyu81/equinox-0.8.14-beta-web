@@ -834,18 +834,21 @@ class DynamicFollow:
 
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None, eb_level=None):
         """
-        EB(=force_accel_zero) Distance-Commit 튜닝 (지속 EB 최적화 버전)
-        - EB 가능거리(예측갭) 기반 '지속 EB': 될 거리면 래치 유지 (롱-호라이즌 T_SUST 추가)
-        - 리드가 더 빨라져 '실개방'될 때만 해제(히스테리시스 강화, 지속 판정 필요)
-        - 브레이크 연동, 정지 접근, 워치독/쿨다운 포함
-        - EB_START / EB_END 이벤트를 JSON 라인으로 로깅 (전환 시에만)
-        - eb_level: 0~3 (0=완전 비활성화)
-        - [TUNE] eb_city_dist_scale: 시내(비고속)에서 거리 기반 임계를 몇 배로 볼지 (기본 0.70 = 30% 단축)
+        EB(=force_accel_zero) Distance-Commit 튜닝 (지속 EB 최적화 버전, 환경스케일 제거판)
+        - eb_city_dist_scale 미사용(=항상 1.0). 시내/고속 동일한 거리계 스케일 적용
+        - 레벨(L0~L3)과 fz/lead/dwell(3파라미터)로만 EB 진입/유지/해제 특성 제어
+        - EB_START/EB_END JSON 라인 로깅 유지
+        - L0: 완전 비활성(바로 TR_target 반환)
         """
-        import math, time, os, json
-        from datetime import datetime
 
-        # ====== 로깅 유틸 ====================================
+        import os, time, json, math
+        from datetime import datetime
+        try:
+            from common.realtime import sec_since_boot
+        except Exception:
+            sec_since_boot = None
+
+        # ========================= 로깅 유틸 =========================
         EB_LOG_DIR = getattr(self, "eb_log_dir", "/data/openpilot/eb_logs")
 
         def _safe_round(x, n=3):
@@ -857,22 +860,15 @@ class DynamicFollow:
         def _ctx_with_gps_fallback(ctx0: dict):
             out = dict(ctx0 or {})
             if out.get("lat") is None or out.get("lon") is None:
-                try:
-                    g = getattr(self, "gps", None)
-                    if callable(g):
-                        gl = g() or {}
-                        out.setdefault("lat", gl.get("lat"))
-                        out.setdefault("lon", gl.get("lon"))
-                except:
-                    pass
-                try:
-                    gp = getattr(self, "gps_provider", None)
-                    if callable(gp):
-                        gl = gp() or {}
-                        out.setdefault("lat", gl.get("lat"))
-                        out.setdefault("lon", gl.get("lon"))
-                except:
-                    pass
+                for getter_name in ("gps", "gps_provider"):
+                    try:
+                        g = getattr(self, getter_name, None)
+                        if callable(g):
+                            gl = g() or {}
+                            out.setdefault("lat", gl.get("lat"))
+                            out.setdefault("lon", gl.get("lon"))
+                    except:
+                        pass
             return out
 
         def _ensure_eb_logpath():
@@ -903,37 +899,59 @@ class DynamicFollow:
             except:
                 pass
 
-        # ====================================================
+        # ============================================================
 
-        # ===== EB 레벨 (0~3) =====
+        # ========================= 레벨 스케일 ======================
+        # L0=off, L1=보수, L2=밸런스, L3=액티브
+        SCALE = {
+            0: dict(dist=1.00, ttc=1.00, rel_close=1.00, a_lead_off=0.00,
+                    lead_dist=1.00, dwell=1.00, hold=1.00, cooldown=1.00, arm=1.00),
+            1: dict(dist=0.92, ttc=0.95, rel_close=1.00, a_lead_off=0.00,
+                    lead_dist=0.92, dwell=1.00, hold=0.90, cooldown=1.00, arm=1.00),
+            2: dict(dist=1.12, ttc=1.10, rel_close=0.90, a_lead_off=+0.03,
+                    lead_dist=1.10, dwell=0.90, hold=1.05, cooldown=0.90, arm=0.90),
+            3: dict(dist=1.25, ttc=1.20, rel_close=0.80, a_lead_off=+0.06,
+                    lead_dist=1.25, dwell=0.80, hold=1.10, cooldown=0.85, arm=0.85),
+        }
+
+        # 레벨 결정
         if eb_level is None:
             eb_level = getattr(self, "eb_level", 1)
         try:
             eb_level = int(eb_level)
         except:
             eb_level = 1
-        eb_level = 0 if eb_level < 0 else (3 if eb_level > 3 else eb_level)
-
-        SCALE = {
-            # L0: 완전 비활성(스케일은 의미 없음)
-            0: dict(dist=1.00, ttc=1.00, rel_close=1.00, a_lead_off=0.00,
-                    lead_dist=1.00, dwell=1.00, hold=1.00, cooldown=1.00, arm=1.00),
-
-            # L1 컴포트 보수화: 과원거리 진입·홀드 약화(원거리 답답함 감소)
-            1: dict(dist=0.92, ttc=0.95, rel_close=1.00, a_lead_off=0.00,
-                    lead_dist=0.92, dwell=1.00, hold=0.90, cooldown=1.00, arm=1.00),
-
-            # L2 밸런스
-            2: dict(dist=1.12, ttc=1.10, rel_close=0.90, a_lead_off=+0.03,
-                    lead_dist=1.10, dwell=0.90, hold=1.05, cooldown=0.90, arm=0.90),
-
-            # L3 액티브
-            3: dict(dist=1.25, ttc=1.20, rel_close=0.80, a_lead_off=+0.06,
-                    lead_dist=1.25, dwell=0.80, hold=1.10, cooldown=0.85, arm=0.85),
-        }
+        eb_level = max(0, min(3, eb_level))
         S = SCALE[eb_level]
 
-        # ===== 입력 =====
+        # ==================== 레벨별 프리셋 + 오버라이드 ==============
+        # 기본 프리셋(원하신 값 기준)
+        LEVEL_PRESET = {
+            0: {"fz": 1.18, "lead": 1.02, "dwell": 190},  # 의미상 유지 (EB는 비활성)
+            1: {"fz": 1.16, "lead": 1.00, "dwell": 200},  # 보수 (가까워야 EB)
+            2: {"fz": 1.18, "lead": 1.02, "dwell": 190},  # 밸런스(질문 기본)
+            3: {"fz": 1.20, "lead": 1.05, "dwell": 170},  # 액티브(멀리서도 EB)
+        }
+        base = LEVEL_PRESET.get(eb_level, LEVEL_PRESET[2])
+
+        def _pick(name, default, lo, hi):
+            # self에 같은 이름이 있으면 오버라이드 허용
+            val = getattr(self, name, default)
+            try:
+                val = float(val)
+            except:
+                val = default
+            return max(lo, min(hi, val))
+
+        # 환경 스케일 제거: 항상 1.0
+        EB_ENV_DIST = 1.0
+        # 3 파라미터 (클립 범위: 안전권장)
+        FZ_DIST_SCALE = _pick("eb_forcezero_dist_scale", base["fz"], 1.15, 1.20)
+        EB_LEAD_CONF = _pick("eb_lead_conf_scale", base["lead"], 1.00, 1.05)
+        COAST_RELEASE_MS = int(_pick("eb_coast_release_ms", base["dwell"], 170, 220))
+        # ============================================================
+
+        # ======================== 입력/상태 =========================
         v_ego = float(getattr(self.car_data, "v_ego", 0.0))  # m/s
         a_ego = float(getattr(self.car_data, "a_ego", 0.0))  # m/s^2
         x_lead_raw = float(getattr(self.lead_data, "x_lead", 9e9))
@@ -948,35 +966,28 @@ class DynamicFollow:
         accel_cmd_raw = float(getattr(self, "accel_cmd", 0.0))
         accel_des = float(getattr(self, "accel_cmd_desired", getattr(self, "accel_cmd_plan", accel_cmd_raw)))
 
-        # 루프 주기
         loop_hz_cfg = float(getattr(self, "loop_hz", 50.0))
         loop_hz = max(20.0, min(100.0, loop_hz_cfg))
 
-        try:
-            now = sec_since_boot()
-        except:
-            now = time.monotonic()
+        now = sec_since_boot() if sec_since_boot else time.monotonic()
 
-        # ===== 레벨 0: EB 완전 비활성 =====
+        # L0: 완전 비활성
         if eb_level == 0:
-            # 상태/카운터 리셋
-            for _n in ("_fz_latch_frames", "_fz_cooldown_frames", "_fz_arm_frames",
-                       "_lead_lost_frames", "_go_open_frames"):
+            for _n in (
+            "_fz_latch_frames", "_fz_cooldown_frames", "_fz_arm_frames", "_lead_lost_frames", "_go_open_frames"):
                 try:
                     setattr(self, _n, 0)
                 except:
                     pass
             self.force_accel_zero = False
             self.engine_brake_active = False
-            # TR도 건드리지 않음
             return TR_target
 
-        # ===== 운전자 coast 의지(dwell) =====
+        # 운전자 coast 의지(dwell)
         accel_cmd_th = 0.02 if v_kph < 30.0 else 0.04
-        accel_gate_arm = (not gas_pressed) and (accel_des <= (0.14 if v_kph < 60.0 else 0.10))  # 완화
-
-        need_frames = max(1, int(getattr(self, "eb_coast_release_ms", 150) / 1000.0 * loop_hz))
-        need_frames = max(need_frames, int(0.10 * loop_hz))  # 빠른 ARM 적치
+        accel_gate_arm = (not gas_pressed) and (accel_des <= (0.14 if v_kph < 60.0 else 0.10))
+        need_frames = max(1, int(COAST_RELEASE_MS / 1000.0 * loop_hz))
+        need_frames = max(need_frames, int(0.10 * loop_hz))
         need_frames = max(1, int(need_frames * S['dwell']))
         if not hasattr(self, "_coast_release_frames"): self._coast_release_frames = 0
         if gas_pressed:
@@ -991,7 +1002,7 @@ class DynamicFollow:
             self.force_accel_zero = False
             return TR_target
 
-        # ===== 컨텍스트 =====
+        # 컨텍스트
         try:
             ctx_raw = self._collect_optional_ctx() or {}
         except:
@@ -1000,11 +1011,7 @@ class DynamicFollow:
         is_hw = bool(ctx.get("is_highway", False))
         is_city = (not is_hw)
 
-        # [NEW] 시내 EB 거리 스케일 (0.70 = 기존 대비 30% 단축)
-        EB_CITY_DIST_SCALE = float(getattr(self, "eb_city_dist_scale", 0.70))
-        EB_ENV_DIST = (1.0 if is_hw else EB_CITY_DIST_SCALE)  # 고속=1.0, 시내=0.70(기본)
-
-        # ===== 리드 EMA =====
+        # 리드 EMA
         alpha = 0.50 if (is_city and v_kph < 60.0) else 0.35
         if not hasattr(self, "_ema_x_lead"):
             self._ema_x_lead = x_lead_raw
@@ -1012,9 +1019,7 @@ class DynamicFollow:
             self._ema_a_lead = a_lead_raw
             self._lead_prev_valid = lead_valid
         if lead_valid and (not getattr(self, "_lead_prev_valid", False)):
-            self._ema_x_lead = x_lead_raw
-            self._ema_v_lead = v_lead_raw
-            self._ema_a_lead = a_lead_raw
+            self._ema_x_lead, self._ema_v_lead, self._ema_a_lead = x_lead_raw, v_lead_raw, a_lead_raw
         else:
             if lead_valid and (x_lead_raw < 1e6):
                 self._ema_x_lead = (1 - alpha) * self._ema_x_lead + alpha * x_lead_raw
@@ -1032,9 +1037,9 @@ class DynamicFollow:
         self._v_lead_hist.append((now, v_lead))
         self._v_lead_hist = [(t, v) for (t, v) in self._v_lead_hist if now - t <= 0.6]
         vlead_drop = (self._v_lead_hist[0][1] - self._v_lead_hist[-1][1]) if len(self._v_lead_hist) >= 2 else 0.0
-        vlead_rise = (-vlead_drop) if len(self._v_lead_hist) >= 2 else 0.0
+        vlead_rise = -vlead_drop
 
-        # ===== 보간 유틸 =====
+        # 보간 유틸
         v_pts = (0.0, 40.0, 80.0, 130.0)
 
         def lin(x, xp, fp):
@@ -1048,37 +1053,34 @@ class DynamicFollow:
                     return y0 + t * (y1 - y0)
             return fp[-1]
 
-        # ===== TR 보정 =====
+        # TR 보정
         TR_gain = lin(v_kph, v_pts, (0.98, 1.03, 1.08, 1.12))
         TR_min = lin(v_kph, v_pts, (0.60, 0.70, 0.80, 1.00))
 
-        # ===== 거리 임계(EB 조기 ARM 확대/축소) =====
-        EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (100.0, 140.0, 190.0, 240.0)) \
-                           * float(getattr(self, "eb_lead_conf_scale", 1.10)) * S['lead_dist']
+        # 거리 임계(EB 조기 ARM 확대/축소) — 환경스케일 제거판
+        EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (100.0, 140.0, 190.0, 240.0)) * EB_LEAD_CONF * S['lead_dist']
 
         if is_hw:
             FZ_base_m, FZ_gain_s = lin(v_kph, v_pts, (22.0, 32.0, 46.0, 58.0)), lin(v_kph, v_pts, (1.2, 1.6, 1.9, 2.2))
             REL_CLOSE_E, TTC_TH_E, A_LEAD_TH_E = 1.0, 7.0, -0.25
             NEAR_MULT = 1.24
-            FZ_DIST_SCALE = float(getattr(self, "eb_forcezero_dist_scale", 1.48))
         else:
             FZ_base_m, FZ_gain_s = lin(v_kph, v_pts, (14.0, 19.0, 25.0, 31.0)), lin(v_kph, v_pts, (0.8, 1.1, 1.4, 1.6))
             REL_CLOSE_E, TTC_TH_E, A_LEAD_TH_E = 0.6, 5.0, -0.22
             NEAR_MULT = 1.35
-            FZ_DIST_SCALE = float(getattr(self, "eb_forcezero_dist_scale", 1.56))
 
-        # [CHANGED] 시내 스케일 EB_ENV_DIST를 트리거 거리 계산에 반영
+        # 시내 스케일 제거: EB_ENV_DIST=1.0, 공통 FZ_DIST_SCALE 사용
         fz_trigger_dist = (FZ_base_m + v_ego * FZ_gain_s) * FZ_DIST_SCALE * EB_ENV_DIST * S['dist']
         REL_CLOSE = REL_CLOSE_E * S['rel_close']
         TTC_TH = TTC_TH_E * S['ttc']
         A_LEAD_TH = A_LEAD_TH_E + S['a_lead_off']
 
-        # 공통: TTC
+        # TTC
         ttc = (x_lead / (-v_rel)) if (v_rel < -1e-3) else math.inf
 
-        # ===== 예측 모델 =====
+        # 예측 모델
         def est_coast_decel_mag(v_kph, a_ego):
-            base = lin(v_kph, v_pts, (0.12, 0.22, 0.30, 0.38))  # m/s^2
+            base = lin(v_kph, v_pts, (0.12, 0.22, 0.30, 0.38))
             extra = max(0.0, -a_ego) * 0.4
             return max(base, min(base + extra, 0.55))
 
@@ -1087,16 +1089,14 @@ class DynamicFollow:
         a_lead_c = max(-2.5, min(+1.5, a_lead))
 
         def predict_gap(T: float):
-            # gap(T) = x + v_rel*T + 0.5*(a_lead - a_eb)*T^2
             return x_lead + v_rel * T + 0.5 * (a_lead_c - a_eb) * (T * T)
 
         def headway_m(tr: float):
             return (v_ego * tr) + 1.5
 
-        # ===== 진입/유지(기존) + 지속(신규) 히스테리시스 =====
+        # 진입/유지/지속 창
         T_ENG = lin(v_kph, v_pts, (1.2, 1.6, 1.9, 2.1))
         T_HOLD = lin(v_kph, v_pts, (1.0, 1.4, 1.7, 1.9))
-        # 지속 판정 창(롱-호라이즌)
         T_SUST = lin(v_kph, v_pts, (1.8, 2.4, 3.1, 3.6))
         if x_lead > 60.0:
             T_SUST += min(0.6, 0.006 * (x_lead - 60.0))
@@ -1104,12 +1104,11 @@ class DynamicFollow:
         TR_eng = max(TR_target * TR_gain * 1.00, TR_min)
         TR_rel = max(TR_target * TR_gain * 0.94, TR_min)
 
-        # EB 가능/유지 판단
         gap_eng_ok = lead_valid and (v_rel < -0.02) and (predict_gap(T_ENG) >= headway_m(TR_eng))
         gap_hold_ok = lead_valid and (v_rel < +0.05) and (predict_gap(T_HOLD) >= headway_m(TR_rel))
         gap_sustain_ok = lead_valid and (predict_gap(T_SUST) >= headway_m(TR_rel))
 
-        # ===== ARM 경로 =====
+        # ARM 경로
         vlead_drop_th = 0.28
         flags_any = int(v_rel < -REL_CLOSE) + int(a_lead <= A_LEAD_TH) + int((vlead_drop) >= vlead_drop_th)
 
@@ -1127,8 +1126,7 @@ class DynamicFollow:
         brake_path = brake_pressed and lead_valid and (x_lead < fz_trigger_dist * 1.30)
         speed_gate = (v_kph >= 2.0)
 
-        # ★ EB 진입: 롱-호라이즌 커밋도 허용
-        # [CHANGED] 시내에서는 롱커밋 허용 거리도 EB_ENV_DIST(0.70 기본)만큼 축소
+        # EB 진입(롱-호라이즌 허용), EB_ENV_DIST=1.0
         commit_arm_short = gap_eng_ok and (x_lead < EB_LEAD_MAX_DIST * EB_ENV_DIST)
         commit_arm_long = lead_valid and (predict_gap(T_SUST) >= headway_m(TR_eng)) \
                           and (x_lead < EB_LEAD_MAX_DIST * 1.20 * EB_ENV_DIST)
@@ -1141,14 +1139,12 @@ class DynamicFollow:
                 (accel_gate and near_enough and (closing_gate or far_ttc_gate) and speed_gate)
         )
 
-        # ===== 래치/쿨다운 =====
-        arm_frames_need = max(1, int(0.06 * S['arm'] * loop_hz))  # 빠른 ARM
-
-        # 거리/속도 기반 홀드 가변화 (원거리일수록 길게)
+        # 래치/쿨다운
+        arm_frames_need = max(1, int(0.06 * S['arm'] * loop_hz))
         base_hold_s = (0.55 if v_kph < 30.0 else 0.70) * S['hold']
         hold_xgain = 0.0
         if x_lead > 20.0:
-            hold_xgain = min(0.90, 0.008 * (x_lead - 20.0))  # +0~0.9s
+            hold_xgain = min(0.90, 0.008 * (x_lead - 20.0))
         base_hold_s += hold_xgain
 
         cooldown_s = (0.18 if v_kph < 40.0 else 0.28) * S['cooldown']
@@ -1166,43 +1162,35 @@ class DynamicFollow:
 
         self._lead_lost_frames = (self._lead_lost_frames + 1) if (not lead_valid) else 0
 
-        # 해제 함수 (★ EB_END 로깅 포함)
+        # 해제 함수
         def do_release(reason: str, cd_frames: int):
             try:
-                try:
-                    now_boot = now
-                except:
-                    now_boot = 0.0
+                now_boot = now
                 dur_s = None
                 try:
                     dur_s = now - getattr(self, "_eb_latch_start_t", now)
                 except:
                     pass
-
-                # 로그
-                try:
-                    _eb_log("EB_END", now_boot, ctx, payload={
-                        "reason": str(reason),
-                        "duration_s": _safe_round(dur_s, 3),
-                        "cooldown_s": _safe_round(cd_frames / loop_hz, 2),
-                        "eb_level": int(eb_level),
-                        "v_kph": _safe_round(v_kph, 1),
-                        "x_lead_m": _safe_round(x_lead, 2),
-                        "v_rel_mps": _safe_round(v_rel, 2),
-                        "a_ego": _safe_round(a_ego, 3),
-                        "a_lead": _safe_round(a_lead, 3),
-                        "ttc_s": (float(ttc) if math.isfinite(ttc) else None),
-                        "fz_trigger_dist_m": _safe_round(fz_trigger_dist, 2),
-                        "gap_hold_ok": bool(gap_hold_ok),
-                        "gap_sustain_ok": bool(gap_sustain_ok),
-                        "T_SUST": _safe_round(T_SUST, 2),
-                        "TR_target": _safe_round(TR_target, 2),
-                        "accel_des": _safe_round(accel_des, 3),
-                        "accel_cmd_raw": _safe_round(accel_cmd_raw, 3),
-                        "go_open_frames": int(getattr(self, "_go_open_frames", 0)),
-                    })
-                except:
-                    pass
+                _eb_log("EB_END", now_boot, ctx, payload={
+                    "reason": str(reason),
+                    "duration_s": _safe_round(dur_s, 3),
+                    "cooldown_s": _safe_round(cd_frames / loop_hz, 2),
+                    "eb_level": int(eb_level),
+                    "v_kph": _safe_round(v_kph, 1),
+                    "x_lead_m": _safe_round(x_lead, 2),
+                    "v_rel_mps": _safe_round(v_rel, 2),
+                    "a_ego": _safe_round(a_ego, 3),
+                    "a_lead": _safe_round(a_lead, 3),
+                    "ttc_s": (float(ttc) if math.isfinite(ttc) else None),
+                    "fz_trigger_dist_m": _safe_round(fz_trigger_dist, 2),
+                    "gap_hold_ok": bool(gap_hold_ok),
+                    "gap_sustain_ok": bool(gap_sustain_ok),
+                    "T_SUST": _safe_round(T_SUST, 2),
+                    "TR_target": _safe_round(TR_target, 2),
+                    "accel_des": _safe_round(accel_des, 3),
+                    "accel_cmd_raw": _safe_round(accel_cmd_raw, 3),
+                    "go_open_frames": int(getattr(self, "_go_open_frames", 0)),
+                })
             except:
                 pass
 
@@ -1221,8 +1209,6 @@ class DynamicFollow:
         if self._fz_cooldown_frames > 0:
             self._fz_cooldown_frames = max(0, self._fz_cooldown_frames - 1)
             should_coast_raw = False
-        else:
-            should_coast_raw = should_coast_raw
 
         # ARM 적치
         if should_coast_raw:
@@ -1244,49 +1230,44 @@ class DynamicFollow:
                     self.debug.eb_commit_tr_m = headway_m(TR_rel)
             except:
                 pass
-            # EB_START 로그
-            try:
-                _eb_log("EB_START", now, ctx, payload={
-                    "eb_level": int(eb_level),
-                    "v_kph": _safe_round(v_kph, 1),
-                    "x_lead_m": _safe_round(x_lead, 2),
-                    "v_rel_mps": _safe_round(v_rel, 2),
-                    "a_ego": _safe_round(a_ego, 3),
-                    "a_lead": _safe_round(a_lead, 3),
-                    "ttc_s": (float(ttc) if math.isfinite(ttc) else None),
-                    "fz_trigger_dist_m": _safe_round(fz_trigger_dist, 2),
-                    "commit_gap_m": _safe_round(predict_gap(T_HOLD), 2),
-                    "commit_headway_m": _safe_round(headway_m(TR_rel), 2),
-                    "REL_CLOSE": _safe_round(REL_CLOSE, 2),
-                    "TTC_TH": _safe_round(TTC_TH, 2),
-                    "TR_target": _safe_round(TR_target, 2),
-                    "T_SUST": _safe_round(T_SUST, 2),
-                    "sustain_gap_m": _safe_round(predict_gap(T_SUST), 2),
-                    "sustain_headway_m": _safe_round(headway_m(TR_rel), 2),
-                    "accel_des": _safe_round(accel_des, 3),
-                    "accel_cmd_raw": _safe_round(accel_cmd_raw, 3),
-                    "arm_flags": {
-                        "commit_arm_short": bool(commit_arm_short),
-                        "commit_arm_long": bool(commit_arm_long),
-                        "near_stop": bool(near_stop),
-                        "accel_gate": bool(accel_gate),
-                        "closing_gate": bool(closing_gate),
-                        "far_ttc_gate": bool(far_ttc_gate),
-                    }
-                })
-            except:
-                pass
+            _eb_log("EB_START", now, ctx, payload={
+                "eb_level": int(eb_level),
+                "v_kph": _safe_round(v_kph, 1),
+                "x_lead_m": _safe_round(x_lead, 2),
+                "v_rel_mps": _safe_round(v_rel, 2),
+                "a_ego": _safe_round(a_ego, 3),
+                "a_lead": _safe_round(a_lead, 3),
+                "ttc_s": (float(ttc) if math.isfinite(ttc) else None),
+                "fz_trigger_dist_m": _safe_round(fz_trigger_dist, 2),
+                "commit_gap_m": _safe_round(predict_gap(T_HOLD), 2),
+                "commit_headway_m": _safe_round(headway_m(TR_rel), 2),
+                "REL_CLOSE": _safe_round(REL_CLOSE, 2),
+                "TTC_TH": _safe_round(TTC_TH, 2),
+                "TR_target": _safe_round(TR_target, 2),
+                "T_SUST": _safe_round(T_SUST, 2),
+                "sustain_gap_m": _safe_round(predict_gap(T_SUST), 2),
+                "sustain_headway_m": _safe_round(headway_m(TR_rel), 2),
+                "accel_des": _safe_round(accel_des, 3),
+                "accel_cmd_raw": _safe_round(accel_cmd_raw, 3),
+                "arm_flags": {
+                    "commit_arm_short": bool(commit_arm_short),
+                    "commit_arm_long": bool(commit_arm_long),
+                    "near_stop": bool(near_stop),
+                    "accel_gate": bool(accel_gate),
+                    "closing_gate": bool(closing_gate),
+                    "far_ttc_gate": bool(far_ttc_gate),
+                }
+            })
 
         if latched:
-            # 기본 카운트다운
             self._fz_latch_frames = max(0, self._fz_latch_frames - 1)
 
-            # ‘가능거리 유지’면 래치 연장
+            # 가능거리 유지면 래치 연장
             if gap_hold_ok or gap_sustain_ok:
                 refill = int(0.25 * loop_hz) + int(min(0.35, max(0.0, (x_lead - 30.0) * 0.006)) * loop_hz)
                 self._fz_latch_frames = max(self._fz_latch_frames, refill)
 
-            # ===== 리드 오프닝 해제(완화 + 지속 필요) =====
+            # 리드 오프닝(지속 필요)
             go_vrel_th = lin(v_kph, v_pts, (0.20, 0.30, 0.40, 0.45))
             go_vlead_rise_th = lin(v_kph, v_pts, (0.45, 0.60, 0.75, 0.90))
             go_alead_th = lin(v_kph, v_pts, (0.25, 0.35, 0.40, 0.45))
@@ -1309,7 +1290,7 @@ class DynamicFollow:
             if gas_pressed and (now >= getattr(self, "_eb_min_release_t", 0.0)):
                 do_release("driver_gas", int(0.20 * loop_hz))
 
-            # ===== 조기 해제 — 지속 OK면 금지 =====
+            # 조기 해제 — 지속 OK면 금지
             if (not gap_sustain_ok) and (now >= getattr(self, "_eb_min_release_t", 0.0)):
                 planner_wants_accel = (accel_des >= (0.03 if v_kph < 30.0 else 0.05)) or (accel_cmd_raw >= 0.06) or (
                             a_ego > 0.10)
@@ -1339,11 +1320,11 @@ class DynamicFollow:
             if self._fz_latch_frames == 0:
                 self._fz_cooldown_frames = max(self._fz_cooldown_frames, cooldown_frames)
 
-        # ===== 최종 EB 상태 =====
+        # 최종 EB 상태
         self.force_accel_zero = (getattr(self, "_fz_latch_frames", 0) > 0)
         self.engine_brake_active = self.force_accel_zero
 
-        # ===== TR 보정 =====
+        # TR 보정
         tr_active_bias = 0.95 if self.engine_brake_active else 1.00
         try:
             release_age = now - getattr(self, "_eb_last_release_t", -1.0)
