@@ -887,14 +887,14 @@ class Controls:
                     actuators.accel *= 1.0  # 0% 감소
                     self.comma_pedal *= 1.0  # 0% 감소
                 elif int(Params().get("EngineBrakeLevel", encoding="utf8")) == 1:
-                    actuators.accel *= 0.80  # 10% 감소
-                    self.comma_pedal *= 0.80  # 10% 감소
+                    actuators.accel *= 0.80  # 20% 감소
+                    self.comma_pedal *= 0.80  # 20% 감소
                 elif int(Params().get("EngineBrakeLevel", encoding="utf8")) == 2:
-                    actuators.accel *= 0.85  # 20% 감소
-                    self.comma_pedal *= 0.85  # 20% 감소
+                    actuators.accel *= 0.85  # 15% 감소
+                    self.comma_pedal *= 0.85  # 15% 감소
                 elif int(Params().get("EngineBrakeLevel", encoding="utf8")) == 3:
-                    actuators.accel *= 0.90  # 30% 감소
-                    self.comma_pedal *= 0.90  # 30% 감소
+                    actuators.accel *= 0.90  # 10% 감소
+                    self.comma_pedal *= 0.90  # 10% 감소
 
             # ======================================================================================= #
 
