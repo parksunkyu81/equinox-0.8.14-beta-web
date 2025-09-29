@@ -127,16 +127,6 @@ input[type="range"][data-readonly] {
   background: #2e7d32;   /* ON 시 녹색 */
   color: #fff;
 }
-
-/* 가속부스트 & EB 레벨 나란히 */
-.inline-ctrls { display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap; }
-.inline-ctrl  { flex:1 1 180px; min-width:160px; }
-.inline-ctrl label { display:block; color:#fff; font-size:14px; margin-bottom:6px; }
-.inline-ctrl select { width:100%; }
-@media (max-width: 480px){
-  .inline-ctrls { gap:8px; }
-  .inline-ctrl  { flex:1 1 100%; }
-}
 </style>
 </head>
 <body>
@@ -169,7 +159,7 @@ input[type="range"][data-readonly] {
 </div>
 
 <!-- Engine Brake Level -->
-<!-- <div class="section-box">
+<div class="section-box">
   <h2>엔진 브레이크 레벨 (EngineBrakeLevel)</h2>
   <select id="engineBrakeLevel_select">
     <option value="0">0</option>
@@ -178,18 +168,6 @@ input[type="range"][data-readonly] {
     <option value="3">3</option>
   </select>
   <div class="small">* 높을수록 엔진브레이크 개입이 더 빠르고 적극적</div>
-</div> -->
-
-<div class="inline-ctrls">
-    <div class="inline-ctrl">
-      <label for="accelBoost_select">가속 부스트 (accelBoost)</label>
-      <select id="accelBoost_select">
-        <option value="0">0%</option>
-        <option value="5">5%</option>
-        <option value="10">10%</option>
-        <option value="15">15%</option>
-      </select>
-    </div>
 </div>
 
 <div class="section-box" id="tmap_section" style="display:none;">
