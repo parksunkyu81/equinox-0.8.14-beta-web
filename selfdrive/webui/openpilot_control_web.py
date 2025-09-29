@@ -1704,7 +1704,6 @@ def decide_params_from_traffic(tr):
       - dyntr: DynTR/TTC/THW/ΔTR 캡 추천
       - basis / applyEnabled
     """
-
     # ---- helpers --------------------------------------------------------
     def _to_congestion_code(v):
         mapping = {"자료없음":0, "원활":1, "서행":2, "지체":3, "정체":4}
@@ -1762,6 +1761,14 @@ def decide_params_from_traffic(tr):
         if d < 1000:  return 1.00
         return 1.10  # 아주 긴 구간은 소폭 강화
 
+    # 글로벌 df를 "민첩 +20%"로 스케일링: df' = 1 + 0.8*(df - 1)
+    def _agile20(x):
+        try:
+            x = float(x)
+        except Exception:
+            x = 1.0
+        return 1.0 + 0.8*(x - 1.0)
+
     # ---- input guard ----------------------------------------------------
     if not tr or not tr.get("features"):
         return _neutral({"reason": "no_traffic_data"})
@@ -1792,19 +1799,19 @@ def decide_params_from_traffic(tr):
 
     is_hw = bool(get_is_highway())
 
-    # ---- baseline table --------------------------------------------------------
-    # 효과: TR 약간 짧게, df 약간 낮게 → 추종/재가속 빨라짐. (브레이크는 직접 밟으시니 df 하향이 유리)
+    # ---- baseline table (튜닝) -----------------------------------------
+    # 도심: 끼어들기 완화 위해 2~3단계 거리 프로파일을 한 단계 짧게
     URBAN_TABLE = {
-        1: dict(d="MEDIUM", a="NORMAL", min=1.35, min_cap=1.55, df=1.25, df_cap=1.35),
-        2: dict(d="LONG", a="TRAFFIC", min=1.55, min_cap=1.75, df=1.45, df_cap=1.55),
-        3: dict(d="LONG", a="ECO", min=1.85, min_cap=2.05, df=1.70, df_cap=1.85),
-        4: dict(d="LONG", a="ECO", min=2.05, min_cap=2.25, df=1.90, df_cap=2.05),
+        1: dict(d="MEDIUM", a="NORMAL",  min=1.35, min_cap=1.55, df=1.25, df_cap=1.35),
+        2: dict(d="MEDIUM", a="TRAFFIC", min=1.55, min_cap=1.75, df=1.45, df_cap=1.55),  # LONG→MEDIUM
+        3: dict(d="MEDIUM", a="TRAFFIC", min=1.85, min_cap=2.05, df=1.70, df_cap=1.85),  # LONG→MEDIUM, ECO→TRAFFIC
+        4: dict(d="LONG",   a="TRAFFIC", min=2.05, min_cap=2.25, df=1.90, df_cap=2.05),  # 혼잡 최상: LONG 유지, 가속 TRAFFIC
     }
     HW_TABLE = {
-        1: dict(d="LONG", a="NORMAL", min=1.60, min_cap=1.80, df=1.40, df_cap=1.45),
+        1: dict(d="LONG", a="NORMAL",  min=1.60, min_cap=1.80, df=1.40, df_cap=1.45),
         2: dict(d="LONG", a="TRAFFIC", min=1.80, min_cap=1.95, df=1.60, df_cap=1.65),
-        3: dict(d="LONG", a="ECO", min=2.00, min_cap=2.15, df=1.80, df_cap=1.95),
-        4: dict(d="LONG", a="ECO", min=2.20, min_cap=2.35, df=2.00, df_cap=2.15),
+        3: dict(d="LONG", a="ECO",     min=2.00, min_cap=2.15, df=1.80, df_cap=1.95),
+        4: dict(d="LONG", a="ECO",     min=2.20, min_cap=2.35, df=2.00, df_cap=2.15),
     }
 
     # ---- congestion blending (완화) -------------------------------------
@@ -1812,12 +1819,11 @@ def decide_params_from_traffic(tr):
     cong_speed = _speed_congestion(speed if speed_ok else None, is_hw)
 
     if (cong_api >= 3 and cong_speed <= 2) and ((age_s is None) or age_s > 60 or not close_ok):
-        # API는 지체/정체인데 데이터가 낡았거나 구간이 멀고, GPS는 잘 가는 경우 → 과보수 방지
-        cong = max(1, cong_speed)
+        cong = max(1, cong_speed)  # 과보수 방지
     else:
         cong = max(cong_api, cong_speed)
 
-    # 혼잡도 블렌딩: “내 속도 우선” 트리거 강화
+    # “내 속도 우선” 강화
     if speed_ok and speed <= 20 and (age_s is None or age_s <= 90) and (
             dist is None or (isinstance(dist, (int, float)) and dist <= 200)):
         cong = max(cong, cong_speed)
@@ -1837,11 +1843,16 @@ def decide_params_from_traffic(tr):
     minTR = float(choice["min"])
     dprof = choice["d"]
     aprof = choice["a"]
-    df    = float(choice["df"])
+    df_base = float(choice["df"])
+    df_cap_base = float(choice["df_cap"])
 
     # 혼잡도별 소프트 캡(최대값 제한)
     minTR = min(minTR, float(choice["min_cap"]))
-    df    = min(df,    float(choice["df_cap"]))
+
+    # === [중요] 민첩 +20% 스케일링을 df/df_cap에 선적용 ===
+    df_base = _agile20(df_base)
+    df_cap_base = _agile20(df_cap_base)
+    df = min(df_base, df_cap_base)
 
     # ---- distance/time weighting ---------------------------------------
     w_dist = _distance_weight(dist)  # 0.60 ~ 1.10
@@ -1859,12 +1870,12 @@ def decide_params_from_traffic(tr):
     df     = df    + float(ped.get("df_bias", 0.0))
     minTR  = minTR + float(ped.get("mintr_bias", 0.0))
 
-    # 고속도로 쾌속 주행 시(고속/원활) 보수성 과도 상승 방지
+    # 고속도로 쾌속 / 고속 주행 시 과도 코스트 방지 (민첩 20% 상한 사용)
     if is_hw and speed_ok and speed >= 110 and cong <= 1:
         minTR = max(minTR, 1.80)
         dprof = "LONG"
         aprof = "SPORT"
-        df = min(df, 1.55)
+        df = min(df, _agile20(1.55))  # 1.44로 타이트하게
 
     # 절대 상/하한
     try:
@@ -1873,60 +1884,50 @@ def decide_params_from_traffic(tr):
     except Exception:
         minTR, df = 1.30, 1.00
 
-    # ---- 저속/정체 추종성 강화 & 페달 킥 부스트 -------------------------
+    # ---- 저속/정체 추종성 강화 & 페달 킥 부스트 (+20%) -------------------
     if speed_ok and speed < 25.0:
         ped = dict(ped or {})
 
         if speed < 8.0:
-            # 더 바짝 붙고, 제동 성향 더 축소
+            # 더 바짝 붙고, 제동 성향 더 축소 + 민첩치 상향
             minTR = min(minTR, 1.40 if not is_hw else 1.55)
-            df = min(df, 1.15)
+            df = min(df, _agile20(1.15))  # 1.12
             dprof = "SHORT"
             if aprof in ("ECO", "TRAFFIC"):
                 aprof = "NORMAL"
 
-            ped["accelBoost"] = max(int(ped.get("accelBoost", 0) or 0), 15)
-            try:
-                ga = float(ped.get("GlideAggressiveness", 0.5))
-            except Exception:
-                ga = 0.5
-            ped["GlideAggressiveness"] = f"{min(ga, 0.40):.2f}"
-            try:
-                jl = float(ped.get("JerkLimit", 2.5))
-            except Exception:
-                jl = 2.5
-            ped["JerkLimit"] = f"{max(jl, 2.40):.2f}"
-            try:
-                ab = float(ped.get("AgilityBump", 0.02))
-            except Exception:
-                ab = 0.02
-            ped["AgilityBump"] = f"{max(ab, 0.10):.2f}"
+            base_boost = int(ped.get("accelBoost", 0) or 0)
+            ped["accelBoost"] = max(base_boost, int(round(1.2 * 15)))  # 18
+            try: ga = float(ped.get("GlideAggressiveness", 0.5))
+            except Exception: ga = 0.5
+            ped["GlideAggressiveness"] = f"{min(ga, 0.35):.2f}"       # 0.40→0.35
+            try: jl = float(ped.get("JerkLimit", 2.5))
+            except Exception: jl = 2.5
+            ped["JerkLimit"] = f"{max(jl, 2.80):.2f}"                  # 2.40→2.80 (+~20%)
+            try: ab = float(ped.get("AgilityBump", 0.02))
+            except Exception: ab = 0.02
+            ped["AgilityBump"] = f"{max(ab, 0.12):.2f}"                # 0.10→0.12
 
         else:
-            # 8~25km/h: 한 단계만 완화
+            # 8~25km/h: 한 단계만 완화 + 민첩 +20%
             minTR = min(minTR, 1.55 if not is_hw else 1.65)
-            df = min(df, 1.25)
+            df = min(df, _agile20(1.25))  # 1.20
             if dprof == "LONG":
                 dprof = "MEDIUM"
             if aprof == "ECO":
                 aprof = "TRAFFIC"
 
-            ped["accelBoost"] = max(int(ped.get("accelBoost", 0) or 0), 10)
-            try:
-                ga = float(ped.get("GlideAggressiveness", 0.5))
-            except Exception:
-                ga = 0.5
-            ped["GlideAggressiveness"] = f"{min(ga, 0.50):.2f}"
-            try:
-                jl = float(ped.get("JerkLimit", 2.5))
-            except Exception:
-                jl = 2.5
-            ped["JerkLimit"] = f"{max(jl, 2.20):.2f}"
-            try:
-                ab = float(ped.get("AgilityBump", 0.02))
-            except Exception:
-                ab = 0.02
-            ped["AgilityBump"] = f"{max(ab, 0.08):.2f}"
+            base_boost = int(ped.get("accelBoost", 0) or 0)
+            ped["accelBoost"] = max(base_boost, int(round(1.2 * 10)))  # 12
+            try: ga = float(ped.get("GlideAggressiveness", 0.5))
+            except Exception: ga = 0.5
+            ped["GlideAggressiveness"] = f"{min(ga, 0.45):.2f}"        # 0.50→0.45
+            try: jl = float(ped.get("JerkLimit", 2.5))
+            except Exception: jl = 2.5
+            ped["JerkLimit"] = f"{max(jl, 2.60):.2f}"                  # 2.20→2.60
+            try: ab = float(ped.get("AgilityBump", 0.02))
+            except Exception: ab = 0.02
+            ped["AgilityBump"] = f"{max(ab, 0.10):.2f}"                # 0.08→0.10
 
     # 최종 안전 클램프
     try:
@@ -1969,15 +1970,15 @@ def decide_params_from_traffic(tr):
     dyn = _compute_dyntr_overrides(is_hw)
 
     return {
-        "minTR":         f"{minTR:.1f}",
-        "globalDfMod":   f"{df:.1f}",
-        "accelProfile":  aprof,
+        "minTR":           f"{minTR:.1f}",
+        "globalDfMod":     f"{df:.1f}",
+        "accelProfile":    aprof,
         "distanceProfile": dprof,
-        "basis":         basis,
-        "applyEnabled":  apply_enabled,
-        "profile":       "tmap",
-        "pedal":         ped,
-        "dyntr":         dyn,
+        "basis":           basis,
+        "applyEnabled":    apply_enabled,
+        "profile":         "tmap",
+        "pedal":           ped,
+        "dyntr":           dyn,
     }
 
 def _rate_limit_seconds():
