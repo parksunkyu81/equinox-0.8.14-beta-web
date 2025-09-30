@@ -607,8 +607,8 @@ class TorqueEstimator:
     ltp.decay = self.decay
     ltp.maxResets = self.resets
 
-    # [FIX] 모니터링용 메타
-    ltp.extra = f"sat_ratio={self.sat_ratio:.3f}, off_cap={off_cap:.3f}"
+    # 모니터링 값은 capnp 필드가 있는 bucketPoints에 덧붙여 전송
+    ltp.bucketPoints += f"\nextra: sat_ratio={self.sat_ratio:.3f}, off_cap={off_cap:.3f}"
 
     return msg
 
