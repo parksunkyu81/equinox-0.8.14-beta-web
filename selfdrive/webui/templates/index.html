@@ -72,7 +72,7 @@ input[type="range"][data-readonly] { pointer-events: none; touch-action: none; }
 
 #btn_healthcheck { font-size:13px !important; padding:6px 10px !important; }
 
-/* === 운전 체감(UI) === */
+<!-- === 운전 체감(UI) === -->
 .driver-feel { margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.2); }
 .driver-feel-header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .driver-feel-header b { color:#4caf50; }
@@ -82,14 +82,14 @@ input[type="range"][data-readonly] { pointer-events: none; touch-action: none; }
 .df_rows { margin-top:6px; }
 .df_error { color:#ffeb3b; font-size:13px; margin-top:6px; }
 
-/* === 엔진 브레이크 상태 박스 === */
+<!-- === 엔진 브레이크 상태 박스 === -->
 .eb-status {
   margin-top: 4px; padding: 10px 12px; border: 1px solid #555; border-radius: 8px;
   background: #333; color: #fff; font-weight: 700; text-align: center;
 }
 .eb-status.on { background: #2e7d32; color:#fff; }
 
-/* 제목 옆 인라인 배치용 */
+<!-- 제목 옆 인라인 배치용 -->
 .header-inline { display:flex; align-items:center; justify-content:space-between; gap:10px; }
 .inline-select { width:auto !important; min-width:110px; flex:0 0 auto; }
 
@@ -274,18 +274,21 @@ const DECISION_POLL_MS_VISIBLE = DECISION_POLL_MS;
 const ROAD_POLL_MS_VISIBLE     = ROAD_POLL_MS;
 
 /* 네트워크 상태 점 */
-let lastNetOkAt = 0;
+let lastNetOkAt = 0;                 // 일반 네트워크(유지)
+let lastGpsOkAt = 0;                 // ▼ GPS 최신 수신 기준 추가
 const NET_OK_WINDOW_MS = 15000;
 function updateNetDot(){
   const dot = document.getElementById('net_dot');
   if (!dot) return;
-  const age = Date.now() - lastNetOkAt;
+  const ageGps = lastGpsOkAt ? (Date.now() - lastGpsOkAt) : Infinity; // GPS 기준으로 표시
   dot.className = 'dot';
-  if      (age < NET_OK_WINDOW_MS)      dot.classList.add('ok');
-  else if (age < NET_OK_WINDOW_MS*3)    dot.classList.add('warn');
-  else                                  dot.classList.add('err');
+  if      (ageGps < NET_OK_WINDOW_MS)      dot.classList.add('ok');
+  else if (ageGps < NET_OK_WINDOW_MS*3)    dot.classList.add('warn');
+  else                                     dot.classList.add('err');
 }
-function markNetOk(){ lastNetOkAt = Date.now(); updateNetDot(); }
+function markNetOk(){ lastNetOkAt = Date.now(); updateNetDot(); } // 다른 API 성공 시 호출(표시는 GPS 기준)
+function markGpsOk(){ lastGpsOkAt = Date.now(); updateNetDot(); } // ▼ 추가
+function markGpsDead(){ lastGpsOkAt = 0; updateNetDot(); }        // ▼ 추가
 window.addEventListener('online', updateNetDot);
 window.addEventListener('offline', updateNetDot);
 
@@ -432,6 +435,7 @@ function startGpsStaleUiWatch(){
     if (Date.now() - gpsLastEventAt > GPS_UI_STALE_MS){
       latestGpsData = null;
       applyGpsToUI(null, "GPS 신호 없음");
+      markGpsDead(); // ▼ 점 상태도 즉시 끊김으로
     }
   }, 1000);
 }
@@ -458,6 +462,7 @@ function startGpsSSE(){
         gpsFailCount++;
         latestGpsData = null;
         applyGpsToUI(null, "GPS 신호 없음");
+        markGpsDead(); // ▼ 추가
         return;
       }
       latestGpsData = parsed;
@@ -468,17 +473,22 @@ function startGpsSSE(){
       lastDispatchAt = now;
 
       applyGpsToUI(latestGpsData, null);
-      markNetOk();
+      markGpsOk(); // ▼ GPS 성공
     }catch(err){
       gpsFailCount++;
       latestGpsData = null;
       applyGpsToUI(null, "GPS 오류: " + err.message);
+      markGpsDead(); // ▼ 추가
     }
   };
 
   gpsES.onerror = () => {
     try { gpsES.close(); } catch(_) {}
     gpsES = null;
+    // ▼ 끊김 즉시 반영
+    latestGpsData = null;
+    applyGpsToUI(null, "GPS 신호 없음");
+    markGpsDead();
     startGPSPolling(GPS_POLL_MS);
   };
 
@@ -671,16 +681,18 @@ function startGPSPolling(intervalMs){
         gpsToPass = latestGpsData;
         gpsFailCount = 0;
         gpsLastEventAt = Date.now(); // ✅ 성공 시각 갱신
-        markNetOk();
+        markGpsOk(); // ▼ GPS 성공
       }else{
         gpsFailCount++;
         latestGpsData = null;
         gpsErrorMsg = "GPS 신호 없음";
+        markGpsDead(); // ▼ 추가
       }
     }catch(err){
       gpsFailCount++;
       latestGpsData = null;
       gpsErrorMsg = "GPS 오류: " + err.message;
+      markGpsDead(); // ▼ 추가
     }
 
     // ✅ 실패해도 항상 UI 갱신(스테일 표시)
@@ -1866,6 +1878,10 @@ function startBackgroundWorker(){
       if (lat!=null && lon!=null && speed!=null){
         latestGpsData = { lat, lon, speed, isHighway: payload.isHighway ?? false, raw: payload };
         gpsLastEventAt = Date.now(); // 워커에서도 최신 시각 갱신
+        markGpsOk(); // ▼ GPS 성공
+      } else {
+        latestGpsData = null;
+        markGpsDead(); // ▼ 불완전 데이터 시 끊김 처리
       }
     } else if (type === 'road_raw'){
       latestRoadNorm = normalizeRoadData(payload);
@@ -2123,7 +2139,7 @@ async function onLoad(){
 
     updateEngineBrakeStatus(false);
     //initHealthCheckButton();
-    updateNetDot();
+    updateNetDot(); // 초기 점 표시(GPS 기준)
   } finally {
     HYDRATING = false;
     persistEnd();
