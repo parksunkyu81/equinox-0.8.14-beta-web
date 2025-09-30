@@ -71,6 +71,12 @@ ADAPT_MIN_INTERVAL_S    = 1.5
 ADAPT_MAX_INTERVAL_S    = 4.0
 SPEED_FAST_THRESHOLD    = 18.0   # m/s ~= 65km/h
 SPEED_SLOW_THRESHOLD    = 5.0    # m/s ~= 18km/h
+
+# ==== Reverse Geocoding accuracy knobs (★ 신규) ====
+RG_ROUND_DIGITS_URBAN = 6   # 도심은 정밀도↑ (≈ 0.11 m)
+RG_ROUND_DIGITS_HW    = 5   # 고속은 캐시 효율 우선
+RG_AHEAD_M            = 20  # 진행방향 앞쪽 샘플 거리(m)
+RG_MAJ_DIST           = (40, 100, 200)  # 다수결 샘플 지점들(±m)
 # ===============================================================================#
 
 def _read_meminfo_kb():
@@ -550,6 +556,7 @@ PARAMS_WHITELIST = {
     "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
     "EngineBrakeLevel",
 }
+
 def put_param_safe(key: str, value) -> bool:
     # 빌드에 따라 미지원 키일 수 있음 → 파일 저장만 하고 조용히 리턴
     if key not in PARAMS_WHITELIST:
@@ -635,6 +642,7 @@ def _clamp01(x):
     return x
 
 def _lerp(a, b, t): return a + (b - a) * _clamp01(t)
+
 
 def set_last_gps(lat, lon, speed, heading=None):  # ★ heading 인자 추가
     """딕셔너리 '재할당' 대신 '키 갱신'만 수행(스레드 안전)."""
@@ -722,6 +730,23 @@ def _walk_along_polyline(seg, start_idx, step, limit_m=250):
         cur = nxt
         if acc >= float(limit_m):
             return i, cur
+
+# ★ 신규: 세그먼트 위의 점(앞쪽 ahead_m)으로 스냅
+
+def _snap_on_segment(seg, idx, forward_step, ahead_m=0):
+    """
+    세그먼트의 idx 지점(또는 그 앞 ahead_m 지점)으로 스냅한 (lon, lat)을 반환.
+    """
+    if not seg or idx is None:
+        return None, None
+    i = max(0, min(len(seg)-1, int(idx)))
+    lon, lat = seg[i][0], seg[i][1]
+    if ahead_m and ahead_m > 0:
+        _, f = _walk_along_polyline(seg, i, forward_step, ahead_m)
+        if f:
+            lon, lat = f[0], f[1]
+    return lon, lat
+
 
 def meters_between(lat1, lon1, lat2, lon2):
     """짧은 구간 근사. 위경도 없으면 0m 반환(불필요한 전송 방지)."""
@@ -1000,14 +1025,16 @@ def _reverse_geocode_cached(lon_r, lat_r):
     return None
 
 
-def reverse_geocode_name(lon, lat, round_digits=5):
+# === 변경: 라운딩 정밀도 동적 적용 ===
+def reverse_geocode_name(lon, lat, round_digits=None):
     if lon is None or lat is None:
         return None
-    # 캐시 키로 반올림 사용
+    if round_digits is None:
+        round_digits = RG_ROUND_DIGITS_HW if get_is_highway() else RG_ROUND_DIGITS_URBAN
     return _reverse_geocode_cached(round(float(lon), round_digits), round(float(lat), round_digits))
 
 # ★ 통합: 역지오코딩 '풀정보' 캐시 + 동 추출/다수결 유틸
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=4096)
 def _reverse_geocode_info_cached(lon_r, lat_r):
     try:
         headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
@@ -1030,9 +1057,11 @@ def _reverse_geocode_info_cached(lon_r, lat_r):
     except Exception:
         return {}
 
-def reverse_geocode_info(lon, lat, round_digits=5):
+def reverse_geocode_info(lon, lat, round_digits=None):
     if lon is None or lat is None:
         return {}
+    if round_digits is None:
+        round_digits = RG_ROUND_DIGITS_HW if get_is_highway() else RG_ROUND_DIGITS_URBAN
     return _reverse_geocode_info_cached(round(float(lon), round_digits),
                                         round(float(lat), round_digits))
 
@@ -1057,17 +1086,18 @@ def _dong_at(lon, lat):
 
 def _dong_majority_along(seg, base_idx, forward_step, base_lon, base_lat):
     """
-    폴리라인을 따라 -120, -60, 0, +60, +120 m 지점의 '동'을 수집해 다수결.
+    폴리라인을 따라 ±지점들의 '동'을 수집해 다수결.
+    (변경) 샘플 거리: ±40, ±100, ±200m
     """
     # 0m는 현위치
     coords = [(base_lon, base_lat)]
 
-    # ±60m, ±120m
-    for d in (60, 120):
+    # ±40/100/200 m (경계 튐 완화)
+    for d in RG_MAJ_DIST:
         # 앞쪽
-        _, f = _walk_along_polyline(seg, base_idx, forward_step, d)
+        _, f = _walk_along_polyline(seg, base_idx,  forward_step,  d)
         # 뒤쪽
-        _, b = _walk_along_polyline(seg, base_idx, -forward_step, d)
+        _, b = _walk_along_polyline(seg, base_idx, -forward_step,  d)
         if b: coords.append((b[0], b[1]))
         if f: coords.append((f[0], f[1]))
 
@@ -1562,17 +1592,10 @@ def traffic_processor(stop_evt):
             if road_type_counts:
                 most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
 
-        # 지명화(패킷 좌표 기준)
+        # 지명화(★ 변경: 스냅 + 진행방향 앞쪽 점을 역지오 기준으로 사용)
         start_name = None; end_name = None; local_dong = None
         name_t0 = time.perf_counter()
         if best_seg is not None and best_idx is not None and int((time.perf_counter()-t_proc0)*1000) <= CPU_BUDGET_MS:
-            rk = (_round_key(lon, 4), _round_key(lat, 4))
-            if rk in _dong_cache:
-                local_dong = _dong_cache[rk]
-            else:
-                local_dong = _dong_at(lon, lat)
-                _dong_cache[rk] = local_dong
-
             try:
                 gps_heading = last_gps_status.get("heading")
             except Exception:
@@ -1584,16 +1607,25 @@ def traffic_processor(stop_evt):
                 diff = diff if diff <= 180.0 else 360.0 - diff
                 forward_step = +1 if diff <= 90.0 else -1
 
-            step_m = globals().get("LOCAL_NAMING_RANGE_M", 120)
-            if int((time.perf_counter() - name_t0)*1000) <= NAME_BUDGET_MS:
-                _walk_along_polyline(best_seg, best_idx,  forward_step,  step_m)
-                _walk_along_polyline(best_seg, best_idx, -forward_step,  step_m)
+            # 스냅 좌표 (앞쪽 RG_AHEAD_M m)
+            snap_lon, snap_lat = _snap_on_segment(best_seg, best_idx, forward_step, ahead_m=RG_AHEAD_M)
+            if snap_lon is None or snap_lat is None:
+                snap_lon, snap_lat = (lon, lat)
+
+            rk = (_round_key(snap_lon, 4), _round_key(snap_lat, 4))
+            if rk in _dong_cache:
+                local_dong = _dong_cache[rk]
+            else:
+                local_dong = _dong_at(snap_lon, snap_lat)
+                _dong_cache[rk] = local_dong
+
             prop_s, prop_e = (None, None)
             if best_props and int((time.perf_counter() - name_t0)*1000) <= NAME_BUDGET_MS:
                 prop_s, prop_e = _pick_node_names_from_props(best_props)
+
             dominant = None
             if int((time.perf_counter() - name_t0)*1000) <= NAME_BUDGET_MS:
-                dominant = _dong_majority_along(best_seg, best_idx, forward_step, lon, lat)
+                dominant = _dong_majority_along(best_seg, best_idx, forward_step, snap_lon, snap_lat)
 
             start_name = (local_dong or prop_s or dominant)
             end_name   = (prop_e or dominant or local_dong)
@@ -1636,7 +1668,11 @@ def traffic_processor(stop_evt):
         }
 
         prev_payload = latest_traffic if isinstance(latest_traffic, dict) else None
-        payload = _ensure_location_fields(payload, lat, lon, prev_payload=prev_payload)
+        # ★ 변경: ensure 시 현 GPS 우선(패킷 지연 보정)
+        payload = _ensure_location_fields(payload,
+                                          cur_lat if cur_lat is not None else lat,
+                                          cur_lon if cur_lon is not None else lon,
+                                          prev_payload=prev_payload)
 
         latest_traffic = payload
         _store_last(lat, lon, payload)
@@ -1981,6 +2017,7 @@ def decide_params_from_traffic(tr):
         "dyntr":           dyn,
     }
 
+
 def _rate_limit_seconds():
     v = _get_speed_kmh()
     cong = 0
@@ -2146,287 +2183,7 @@ def current_road_status():
 def traffic_decision():
     return jsonify(decide_params_from_traffic(latest_traffic))
 
-def decide_params_from_traffic(tr):
-    """
-    반환 형식:
-      - minTR: "0.50" ~ "3.00"
-      - globalDfMod: "1.00" ~ "2.50"  (내부 절대상한은 ABS_GDF_MAX로 제한)
-      - accelProfile ∈ {"ECO","NORMAL","SPORT","TRAFFIC"}
-      - distanceProfile ∈ {"LONG","MEDIUM","SHORT"}
-      - pedal: 사용자 저장값 기반(고정) / df/minTR bias만 프로필에서 반영
-      - dyntr: DynTR/TTC/THW/ΔTR 캡 추천
-      - basis / applyEnabled
-    """
-    # ---- helpers --------------------------------------------------------
-    def _to_congestion_code(v):
-        mapping = {"자료없음":0, "원활":1, "서행":2, "지체":3, "정체":4}
-        if isinstance(v, (int, float)):
-            try: return int(v)
-            except Exception: return 0
-        if isinstance(v, str):
-            s = v.strip()
-            if s.isdigit(): return int(s)
-            return mapping.get(s, 0)
-        return 0
-
-    def _secs_since_update(ts_str):
-        if not ts_str: return None
-        try:
-            dt = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
-            return max(0, int((datetime.now(KST) - dt).total_seconds()))
-        except Exception:
-            return None
-
-    def _neutral(basis):
-        # pedal은 '저장된 값 그대로'를 반영
-        cur = load_params()
-        ped = {
-            "AccelControl":        str(cur.get("AccelControl", "NORMAL")),
-            "accelBoost":          int(str(cur.get("accelBoost", 0)).split(".")[0]) if str(cur.get("accelBoost", "0")).replace(".","").isdigit() else 0,
-            "GlideAggressiveness": _clamp_float(cur.get("GlideAggressiveness", DEFAULTS["GlideAggressiveness"]), 0.00, 1.00, digits=2),
-            "AgilityBump":         _clamp_float(cur.get("AgilityBump",         DEFAULTS["AgilityBump"]),         0.00, 0.10, digits=2),
-            "JerkLimit":           _nonneg_float(cur.get("JerkLimit",          DEFAULTS["JerkLimit"]),           default=DEFAULTS["JerkLimit"], digits=2, hi=10.0),
-            # bias는 프로필에서만 사용(값 표시는 하지 않음)
-        }
-        if ped["accelBoost"] not in (0,5,10,15):
-            ped["accelBoost"] = 0
-        dyn = _compute_dyntr_overrides(bool(get_is_highway()))
-        return {
-            "minTR": "1.3",
-            "globalDfMod": "1.0",
-            "accelProfile": "NORMAL",
-            "distanceProfile": "MEDIUM",
-            "pedal": ped,
-            "dyntr": dyn,
-            "basis": basis,
-            "applyEnabled": False
-        }
-
-    def _speed_congestion(speed_kph, is_hw):
-        if speed_kph is None: return 0  # 자료없음
-        v = max(0.0, float(speed_kph))
-        if is_hw:
-            if v >= 90:  return 1
-            if v >= 60:  return 2
-            if v >= 30:  return 3
-            return 4
-        else:
-            if v >= 40:  return 1
-            if v >= 25:  return 2
-            if v >= 15:  return 3
-            return 4
-
-    def _distance_weight(meters):
-        if meters is None: return 1.00
-        try: d = float(meters)
-        except Exception: return 1.00
-        if d < 150:   return 0.60
-        if d < 400:   return 0.80
-        if d < 1000:  return 1.00
-        return 1.10
-
-    # 글로벌 df를 "민첩 +20%"로 스케일링: df' = 1 + 0.8*(df - 1)
-    def _agile20(x):
-        try: x = float(x)
-        except Exception: x = 1.0
-        return 1.0 + 0.8*(x - 1.0)
-
-    # ---- input guard ----------------------------------------------------
-    if not tr or not tr.get("features"):
-        return _neutral({"reason": "no_traffic_data"})
-
-    f        = tr["features"][0]
-    cong_raw = f.get("congestion", 0)
-    spd      = f.get("nearestSpeed", None) or f.get("speed", None)
-    dist     = f.get("distance", None)
-    rtyp     = f.get("roadType", None)
-    ts       = f.get("updateTime", None)
-    sname    = f.get("startNodeName")
-    ename    = f.get("endNodeName")
-
-    # 속도 소스: TMAP 없으면 GPS
-    try:
-        gps_speed = float(last_gps_status.get("speed") or 0.0)
-    except Exception:
-        gps_speed = 0.0
-    has_tmap_speed = isinstance(spd, (int, float))
-    speed   = float(spd) if has_tmap_speed else gps_speed
-    speed_ok = isinstance(speed, (int, float))
-
-    age_s     = _secs_since_update(ts)
-    close_ok  = (dist is None) or (isinstance(dist, (int, float)) and dist <= 250)
-    fresh_ok  = (age_s is None) or (age_s <= 300)
-    conf_score = int(bool(close_ok)) + int(bool(fresh_ok)) + int(bool(speed_ok))
-    confidence = "high" if conf_score == 3 else ("mid" if conf_score == 2 else "low")
-
-    is_hw = bool(get_is_highway())
-
-    # ---- baseline table (튜닝) -----------------------------------------
-    URBAN_TABLE = {
-        1: dict(d="MEDIUM", a="NORMAL",  min=1.35, min_cap=1.55, df=1.25, df_cap=1.35),
-        2: dict(d="MEDIUM", a="TRAFFIC", min=1.55, min_cap=1.75, df=1.45, df_cap=1.55),
-        3: dict(d="MEDIUM", a="TRAFFIC", min=1.85, min_cap=2.05, df=1.70, df_cap=1.85),
-        4: dict(d="LONG",   a="TRAFFIC", min=2.05, min_cap=2.25, df=1.90, df_cap=2.05),
-    }
-    HW_TABLE = {
-        1: dict(d="LONG", a="NORMAL",  min=1.60, min_cap=1.80, df=1.40, df_cap=1.45),
-        2: dict(d="LONG", a="TRAFFIC", min=1.80, min_cap=1.95, df=1.60, df_cap=1.65),
-        3: dict(d="LONG", a="ECO",     min=2.00, min_cap=2.15, df=1.80, df_cap=1.95),
-        4: dict(d="LONG", a="ECO",     min=2.20, min_cap=2.35, df=2.00, df_cap=2.15),
-    }
-
-    # ---- 혼합 혼잡도 산정(표 선택용) -----------------------------------
-    cong_api   = _to_congestion_code(cong_raw)
-    cong_speed = _speed_congestion(speed if speed_ok else None, is_hw)
-    if (cong_api >= 3 and cong_speed <= 2) and ((age_s is None) or age_s > 60 or not close_ok):
-        cong = max(1, cong_speed)
-    else:
-        cong = max(cong_api, cong_speed)
-    if speed_ok and speed <= 20 and (age_s is None or age_s <= 90) and (
-            dist is None or (isinstance(dist, (int, float)) and dist <= 200)):
-        cong = max(cong, cong_speed)
-
-    # ---- choose baseline ------------------------------------------------
-    if is_hw:
-        choice = HW_TABLE.get(cong, dict(d="LONG", a="NORMAL",
-                                         min=HW_MINTR_BASE, min_cap=1.85,
-                                         df=1.45, df_cap=1.50))
-        base_min = HW_MINTR_BASE
-    else:
-        choice = URBAN_TABLE.get(cong, dict(d="MEDIUM", a="NORMAL",
-                                            min=URBAN_MINTR_BASE, min_cap=1.60,
-                                            df=1.30, df_cap=1.40))
-        base_min = URBAN_MINTR_BASE
-
-    minTR = float(choice["min"])
-    dprof = choice["d"]
-    aprof = choice["a"]
-    df_base = float(choice["df"])
-    df_cap_base = float(choice["df_cap"])
-
-    # 혼잡도별 소프트 캡(최대값 제한)
-    minTR = min(minTR, float(choice["min_cap"]))
-
-    # 민첩 +20% 스케일링
-    df_base = _agile20(df_base)
-    df_cap_base = _agile20(df_cap_base)
-    df = min(df_base, df_cap_base)
-
-    # ---- distance/time weighting ---------------------------------------
-    w_dist = _distance_weight(dist)  # 0.60 ~ 1.10
-    if age_s is not None and age_s > 60:
-        w_time = max(0.0, min(1.0, (120 - age_s) / 120.0))
-    else:
-        w_time = 1.0
-    w = w_dist * w_time
-
-    minTR = base_min + (minTR - base_min) * w
-    df    = 1.00    + (df - 1.00)       * w
-
-    # ---- personality bias(가속/제동 성향만 반영: accelBoost는 고정) ----
-    bias = _compute_pedal_overrides()  # df/minTR bias만 사용
-    df     = df    + float(bias.get("df_bias", 0.0))
-    minTR  = minTR + float(bias.get("mintr_bias", 0.0))
-
-    # 고속도로 고속 주행시 보수적 상한
-    if is_hw and speed_ok and speed >= 110 and cong <= 1:
-        minTR = max(minTR, 1.80)
-        dprof = "LONG"
-        aprof = "SPORT"
-        df = min(df, _agile20(1.55))  # ≈1.44
-
-    # 절대 상/하한
-    try:
-        minTR = max(0.50, min(ABS_MINTR_MAX, float(minTR)))
-        df    = max(1.00,  min(ABS_GDF_MAX,   float(df)))
-    except Exception:
-        minTR, df = 1.30, 1.00
-
-    # ---- 저속/정체 추종성 보정(※ 페달 변경 제거: accelBoost/Glide/Agility/Jerk 불변) ----
-    if speed_ok and speed < 25.0:
-        if speed < 8.0:
-            # 페달 변경 없이 차간/제동 성향만 보정
-            minTR = min(minTR, 1.40 if not is_hw else 1.55)
-            df    = min(df, _agile20(1.15))
-            dprof = "SHORT"
-            if aprof in ("ECO", "TRAFFIC"):
-                aprof = "NORMAL"
-        else:
-            minTR = min(minTR, 1.55 if not is_hw else 1.65)
-            df    = min(df, _agile20(1.25))
-            if dprof == "LONG":
-                dprof = "MEDIUM"
-            if aprof == "ECO":
-                aprof = "TRAFFIC"
-
-    # 최종 안전 클램프
-    try:
-        minTR = max(0.50, min(ABS_MINTR_MAX, float(minTR)))
-        df    = max(1.00,  min(ABS_GDF_MAX,   float(df)))
-    except Exception:
-        minTR, df = 1.30, 1.00
-
-    # ---- pedal: 저장값만 그대로(고정). bias는 표기하지 않음 ---------------
-    curp = load_params()
-    try:
-        ab = int(str(curp.get("accelBoost", 0)).split(".")[0])
-    except Exception:
-        ab = 0
-    if ab not in (0,5,10,15):
-        ab = 0
-    pedal = {
-        "AccelControl":        str(curp.get("AccelControl", "NORMAL")),
-        "accelBoost":          ab,  # ★ 사용자가 설정한 값만
-        "GlideAggressiveness": _clamp_float(curp.get("GlideAggressiveness", DEFAULTS["GlideAggressiveness"]), 0.00, 1.00, digits=2),
-        "AgilityBump":         _clamp_float(curp.get("AgilityBump",         DEFAULTS["AgilityBump"]),         0.00, 0.10, digits=2),
-        "JerkLimit":           _nonneg_float(curp.get("JerkLimit",          DEFAULTS["JerkLimit"]),           default=DEFAULTS["JerkLimit"], digits=2, hi=10.0),
-    }
-
-    # ---- basis & enable -------------------------------------------------
-    basis = {
-        "congestion":        get_congestion_text(cong),
-        "congestion_api":    get_congestion_text(cong_api),
-        "congestion_speed":  get_congestion_text(cong_speed),
-        "speed":             float(speed) if speed_ok else None,
-        "speedSource":       "tmap" if has_tmap_speed else "gps",
-        "roadType":          get_road_type_text(rtyp),
-        "distance":          dist,
-        "distanceWeight":    w_dist,
-        "ageSeconds":        age_s,
-        "isHighway":         is_hw,
-        "confidence":        confidence,
-        "startNodeName":     sname,
-        "endNodeName":       ename,
-        "personality": {
-            "brake_sens": DRIVER_PROFILE.get("brake_sens"),
-            "accel_sens": DRIVER_PROFILE.get("accel_sens"),
-        },
-        "brakeMetrics": {
-            "freq_per_min": BRAKE_METRICS["freq_per_min"],
-            "score":        BRAKE_METRICS["score"],
-        }
-    }
-
-    good_cong  = basis["congestion"] in ("원활","서행","지체","정체")
-    good_speed = isinstance(basis["speed"], (int, float))
-    good_road  = basis["roadType"] and basis["roadType"] != "-"
-    good_dist  = basis["distance"] is not None
-    apply_enabled = (good_cong or good_speed or good_road or good_dist) and (confidence in ("mid","high"))
-
-    dyn = _compute_dyntr_overrides(is_hw)
-
-    return {
-        "minTR":           f"{minTR:.1f}",
-        "globalDfMod":     f"{df:.1f}",
-        "accelProfile":    aprof,
-        "distanceProfile": dprof,
-        "basis":           basis,
-        "applyEnabled":    apply_enabled,
-        "profile":         "tmap",
-        "pedal":           pedal,  # ★ 동적 변경 없음(저장값 고정)
-        "dyntr":           dyn,
-    }
-
+# (중복 정의가 파일 하단에도 있으나, 상단 정의 유지 — 원본 구조 존중)
 
 @app.route("/update_json", methods=["POST"])
 def update_json():
