@@ -5,6 +5,7 @@ Equinox 2020 Diesel — Real-time Torque Estimator (Corner-Response & Centering,
 - Corner 즉응성 강화 + 직선 리센터링 강화
 - Saturation Guard: 끝단(±)으로 달라붙는 현상 억제
 - 좌/우 커버리지 불균형 보정, 소프트 데드존으로 중앙 정렬 안정화
+- [통합] latActive 게이팅, 실측 토크 우선, 심각 포화 시 offset anti-windup
 """
 
 import os
@@ -79,7 +80,7 @@ MAX_FILTER_DECAY      = 250
 CURVE_YAWRATE_MIN     = 0.028
 CURVE_UP_FAST_MULT    = 0.32
 CURVE_DOWN_SLOW_MULT  = 1.80
-STRAIGHT_WARMUP_MAX_W = 0.50  # [FIX] 0.40 → 0.50, 직선 블렌딩 강화
+STRAIGHT_WARMUP_MAX_W = 0.50  # 직선 블렌딩 강화
 STEER_MIN_THRESHOLD   = 0.0045
 
 # corner boost (within bands)
@@ -90,16 +91,16 @@ CURVE_BOOST_YAW_REF   = 0.11
 FRICTION_CURVE_BUMP_MAX = 0.028
 
 # straight recentering (reduce left/right hug)
-RECENTER_SPEED_MIN_MS = 8.33
-RECENTER_YAW_MAX      = 0.022  # [FIX] 소폭 완화
+RECENTER_SPEED_MIN_MS = 5.56   # 20 km/h부터 중앙 끌어오기 시작 (완화)
+RECENTER_YAW_MAX      = 0.030  # 완만한 커브까지 허용 (완화)
 RECENTER_LATACC_MAX   = 0.12   # informative
-RECENTER_GAIN         = 0.35   # [FIX] 0.20 → 0.35 더 강하게 중앙으로
+RECENTER_GAIN         = 0.35   # 더 강하게 중앙으로
 
 # === Saturation guard ===
 SAT_STEER_THRESH      = 0.52   # 양끝 버킷 근처
 SAT_WINDOW_SAMPLES    = 400    # 약 20초(20Hz 기준)
 SAT_RATIO_HIGH        = 0.10   # 10% 이상이면 개입 시작
-SAT_RATIO_SEVERE      = 0.25   # 25% 이상이면 강하게
+SAT_RATIO_SEVERE      = 0.25   # 25% 이상이면 강하게 + offset anti-windup
 
 # soft deadzone for offset
 OFFSET_ZERO_DZ        = 0.02   # |offset| < 0.02 → 0
@@ -108,7 +109,11 @@ MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # secs
 
-VERSION = 9  # [FIX] saturation guard + stronger recentering + deadzone
+VERSION = 9  # saturation guard + stronger recentering + deadzone
+
+# === 플랫폼별 조향 부호 ===
+# 좌/우 명령 부호가 반대인 플랫폼이 있으므로 테스트 후 +1.0/-1.0로 맞춰 사용
+STEER_SIGN = -1.0
 
 # =========================
 # Utils
@@ -127,7 +132,7 @@ def _finite(val): return val is not None and np.isfinite(val)
 def _sanitize_num(val, fallback): return float(val) if _finite(val) else float(fallback)
 
 def signed_soft_deadzone(x: float, dz: float) -> float:
-  """[FIX] 작은 오프셋은 0으로 눌러 붙여 중앙 쏠림 방지."""
+  """작은 오프셋은 0으로 눌러 붙여 중앙 쏠림 방지."""
   if not np.isfinite(x): return x
   ax = abs(x)
   if ax <= dz: return 0.0
@@ -268,7 +273,7 @@ class TorqueEstimator:
     self.last_is_frozen = False
     self.stop_freeze_until = 0.0
 
-    # [FIX] saturation tracker
+    # saturation tracker
     self.sat_hits = deque(maxlen=SAT_WINDOW_SAMPLES)
     self.sat_ratio = 0.0
 
@@ -299,7 +304,7 @@ class TorqueEstimator:
     if (self.start_time is not None) and (t - self.start_time < WARMUP_SECS):
       w *= 1.5
       w = min(w, STRAIGHT_WARMUP_MAX_W)
-    return float(max(0.0, min(0.50, w)))  # [FIX] 상한 0.50
+    return float(max(0.0, min(0.50, w)))  # 상한 0.50
 
   def get_restore_key(self, CP, version):
     which = CP.lateralTuning.which()
@@ -383,7 +388,7 @@ class TorqueEstimator:
     return min_factor, max_factor, min_fric, max_fric
 
   def _dynamic_offset_cap(self):
-    """[FIX] 데이터 충분 시 오프셋 상한 축소(끝단 쏠림 방지)."""
+    """데이터 충분 시 오프셋 상한 축소(끝단 쏠림 방지)."""
     enough = (len(self.corner_points) > 1.5 * self.min_points_total)
     return self.max_offset_abs * (0.65 if enough else 1.0)
 
@@ -393,7 +398,7 @@ class TorqueEstimator:
     curR = _sanitize_num(self.filtered_params['frictionCoefficient'].x, self.offline_friction)
     min_factor, max_factor, min_fric, max_fric = self._dynamic_bands()
     latF = np.clip(_sanitize_num(latFactor, curF), min_factor, max_factor)
-    off_cap = self._dynamic_offset_cap()     # [FIX]
+    off_cap = self._dynamic_offset_cap()
     latO = np.clip(_sanitize_num(latOffset, curO), -off_cap, off_cap)
     fric = np.clip(_sanitize_num(friction, curR), min_fric, max_fric)
     return float(latF), float(latO), float(fric)
@@ -420,13 +425,19 @@ class TorqueEstimator:
 
     if which == "carControl":
       self.raw_points["carControl_t"].append(t + self.lag)
-      self.raw_points["steer_torque"].append(-msg.actuatorsOutput.steer)
-      self.raw_points["active"].append(msg.latActive)
+      # 명령 토크(부호 상수 적용)
+      self.raw_points["steer_torque"].append(STEER_SIGN * float(msg.actuatorsOutput.steer))
+      self.raw_points["active"].append(float(getattr(msg, "latActive", 0.0)))
 
     elif which == "carState":
       self.raw_points["carState_t"].append(t + self.lag)
       self.raw_points["vego"].append(msg.vEgo)
       self.raw_points["steer_override"].append(msg.steeringPressed)
+      # 실측 토크(가능 시 저장)
+      try:
+        self.raw_points["meas_torque"].append(float(msg.steeringTorque))
+      except Exception:
+        self.raw_points["meas_torque"].append(np.nan)
 
     elif which == "liveLocationKalman":
       if len(self.raw_points['steer_torque']) == self.hist_len:
@@ -451,13 +462,29 @@ class TorqueEstimator:
         else:
           return
 
+        # 명령 토크
         if len(self.raw_points['carControl_t']) >= 2 and len(self.raw_points['steer_torque']) >= 2:
-          steer = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque']))
+          steer_cmd = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque']))
         else:
           return
 
-        # [FIX] Saturation tracker 업데이트
-        self.sat_hits.append(1 if abs(steer) >= SAT_STEER_THRESH else 0)
+        # 실측 토크(가능하면 우선 사용)
+        if len(self.raw_points['carState_t']) >= 2 and len(self.raw_points.get('meas_torque', [])) >= 2:
+          steer_meas = float(np.interp(t, self.raw_points['carState_t'], self.raw_points['meas_torque']))
+        else:
+          steer_meas = np.nan
+
+        steer = steer_meas if np.isfinite(steer_meas) else steer_cmd
+
+        # 자율 조향 활성 여부 보간
+        if len(self.raw_points['carControl_t']) >= 2 and len(self.raw_points['active']) >= 2:
+          active_f = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['active']))
+          lat_active = (active_f >= 0.5)
+        else:
+          lat_active = False
+
+        # Saturation tracker (자율 ON & 무수동 조향일 때만 카운트)
+        self.sat_hits.append(1 if (lat_active and (not any(steer_override)) and abs(steer) >= SAT_STEER_THRESH) else 0)
         self.sat_ratio = (sum(self.sat_hits) / len(self.sat_hits)) if len(self.sat_hits) > 12 else 0.0
 
         is_frozen = self._freeze_check(t, vego)
@@ -466,8 +493,8 @@ class TorqueEstimator:
         min_steer = 0.005
         max_latacc = LAT_ACC_THRESHOLD
 
-        # Corner collection
-        if (not any(steer_override)) and (vego > MIN_VEL_CURVE_MS) and (abs(steer) > min_steer) \
+        # Corner collection (자율 활성 + 무수동 + 조건 충족)
+        if lat_active and (not any(steer_override)) and (vego > MIN_VEL_CURVE_MS) and (abs(steer) > min_steer) \
            and (abs(lateral_acc) <= max_latacc) and (not is_frozen):
           if self.rng.random() < CORNER_KEEP_PROB:
             la = abs(lateral_acc)
@@ -477,8 +504,8 @@ class TorqueEstimator:
             else:             times = 2
             self.corner_points.add_point(float(steer), float(lateral_acc), times=times)
 
-        # Straight collection
-        if (abs(steer) <= min_steer) and (vego > MIN_VEL_MS) and (abs(lateral_acc) < STRAIGHT_LATACC_MAX) \
+        # Straight collection (자율 활성 + 무수동 + 조건 충족)
+        if lat_active and (abs(steer) <= min_steer) and (vego > MIN_VEL_MS) and (abs(lateral_acc) < STRAIGHT_LATACC_MAX) \
            and (abs(yaw_rate) < STRAIGHT_YAW_RATE_MAX) and (not any(steer_override)) and (not is_frozen):
           if self.rng.random() < STRAIGHT_KEEP_PROB:
             w = self.straight_weight(vego, yaw_rate, t)
@@ -500,7 +527,14 @@ class TorqueEstimator:
     ltp.latAccelOffsetRaw = float(curO)
     ltp.frictionCoefficientRaw = float(curR)
 
-    freeze_update = self.last_is_frozen or (self.last_vego is not None and self.last_vego < FREEZE_UPDATE_MS)
+    # latActive가 아니거나 저속/파킹이면 업데이트 동결
+    try:
+      last_active = bool(self.raw_points['active'][-1])
+    except Exception:
+      last_active = False
+    freeze_update = (self.last_is_frozen or
+                     (self.last_vego is not None and self.last_vego < FREEZE_UPDATE_MS) or
+                     (not last_active))
 
     if self.corner_points.is_valid():
       # 1) corner estimate
@@ -519,7 +553,7 @@ class TorqueEstimator:
       latO_blend = (1.0 - w) * latO_c + w * latO_s if np.isfinite(latO_c) and np.isfinite(latO_s) else latO_c
       fric_use   = fric_c
 
-      # [FIX] 좌/우 커버리지 불균형 시 오프셋 감쇠
+      # 좌/우 커버리지 불균형 시 오프셋 감쇠
       L, R = self.corner_points.left_right_counts()
       total_lr = max(1, L + R)
       lr_bias = abs(L - R) / total_lr
@@ -532,7 +566,7 @@ class TorqueEstimator:
       if (v >= RECENTER_SPEED_MIN_MS) and (yaw < RECENTER_YAW_MAX) and _finite(latO_blend):
         latO_blend *= (1.0 - RECENTER_GAIN)
 
-      # [FIX] 소프트 데드존: 작은 오프셋은 0으로
+      # 소프트 데드존: 작은 오프셋은 0으로
       if _finite(latO_blend):
         latO_blend = signed_soft_deadzone(latO_blend, OFFSET_ZERO_DZ)
 
@@ -546,7 +580,8 @@ class TorqueEstimator:
           _, _, minR, maxR = self._dynamic_bands()
           fric_use = min(maxR, fric_use + FRICTION_CURVE_BUMP_MAX * intensity)
 
-      # [FIX] Saturation guard: 끝단 비율 높으면 즉시 중앙 당김 + 기울기 완화
+      # Saturation guard: 끝단 비율 높으면 즉시 중앙 당김 + 기울기 완화
+      severe_sat = False
       if self.sat_ratio >= SAT_RATIO_HIGH:
         pull = 0.25 if self.sat_ratio < SAT_RATIO_SEVERE else 0.40
         if _finite(latO_blend):
@@ -554,6 +589,7 @@ class TorqueEstimator:
         if _finite(latF_blend):
           scale = 0.96 if self.sat_ratio < SAT_RATIO_SEVERE else 0.92
           latF_blend *= scale
+        severe_sat = (self.sat_ratio >= SAT_RATIO_SEVERE)
 
       # fill Raw
       if _finite(latF_blend): ltp.latAccelFactorRaw = float(latF_blend)
@@ -569,9 +605,13 @@ class TorqueEstimator:
           cloudlog.warning("live torque: forcing liveValid=True (enough points) with clamped params")
         ltp.liveValid = True
         if not freeze_update:
-          self.update_params({'latAccelFactor': latF_use, 'latAccelOffset': latO_use, 'frictionCoefficient': fric_coerced})
+          upd = {'latAccelFactor': latF_use, 'frictionCoefficient': fric_coerced}
+          # 심각한 saturation이면 offset 업데이트는 동결(anti-windup)
+          if not severe_sat:
+            upd['latAccelOffset'] = latO_use
+          self.update_params(upd)
         else:
-          cloudlog.info("live torque: params frozen due to low speed/parking")
+          cloudlog.info("live torque: params frozen (low speed/parking or latInactive)")
         self.invalid_values_tracker = max(0.0, self.invalid_values_tracker - 0.5)
       else:
         cloudlog.warning(f"live torque invalid range; latF={latF_blend}, latO={latO_blend}, fric={fric_use}")
@@ -607,7 +647,7 @@ class TorqueEstimator:
     ltp.decay = self.decay
     ltp.maxResets = self.resets
 
-    # 모니터링 값은 capnp 필드가 있는 bucketPoints에 덧붙여 전송
+    # capnp 필드 충돌 없이 모니터링 텍스트를 bucketPoints에 덧붙임
     ltp.bucketPoints += f"\nextra: sat_ratio={self.sat_ratio:.3f}, off_cap={off_cap:.3f}"
 
     return msg
