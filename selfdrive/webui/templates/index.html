@@ -701,17 +701,24 @@ function canonicalAccel(v){ const k = normalize(v); return ACCEL_ALIASES[k] || (
 function toNum(v){ const n = Number(v); return Number.isFinite(n) ? n : null; }
 function clamp(n, min, max){ return Math.min(max, Math.max(min, n)); }
 
+// 기존 getAccelBoostPercent() 함수 전체 교체
 function getAccelBoostPercent(){
   const el = document.getElementById("accelBoost_select");
-  let v = el ? parseInt(el.value || "0", 10) : 0;
-  if (!Number.isFinite(v) || v === 0) {
-    try {
-      const ls = parseInt(localStorage.getItem('accelBoost') || '0', 10);
-      if (Number.isFinite(ls)) v = ls;
-    } catch(_) {}
+  // 1) 셀렉트가 있으면 그 값을 신뢰 (0 포함)
+  if (el) {
+    const v = parseInt(el.value, 10);
+    if (Number.isFinite(v)) {
+      return clamp(v, 0, 15);
+    }
   }
-  return clamp(v, 0, 15);
+  // 2) 셀렉트가 없거나 NaN일 때만 로컬스토리지 폴백
+  let ls = NaN;
+  try {
+    ls = parseInt(localStorage.getItem('accelBoost') ?? '', 10);
+  } catch(_) {}
+  return Number.isFinite(ls) ? clamp(ls, 0, 15) : 0;
 }
+
 function pickAccelBoost(d){
   const raw = d?.accelBoost ?? d?.AccelBoost ?? d?.accel_boost ?? 0;
   const n = Number(raw);
