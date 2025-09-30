@@ -148,14 +148,32 @@ input[type="range"][data-readonly] {
 
 /* ▼▼▼ 요청: 필터/보정 모듈 섹션 전체 숨김(기능은 그대로) ▼▼▼ */
 #adv_filters_section { display: none !important; }
+
+/* ▼▼▼ 추가: 네트워크 상태 점 + 미세 텍스트 ▼▼▼ */
+.dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-left:6px; vertical-align:middle; background:#777; }
+.dot.ok { background:#4caf50; }
+.dot.warn { background:#fdd835; }
+.dot.err { background:#f44336; }
+.subtle { color:#bbb; font-size:12px; }
+
+/* ▼▼▼ 추가: 디버그 패널 ▼▼▼ */
+#debug_panel { display:none; background:#222; border:2px dashed #555; padding:10px; border-radius:10px; }
+#log_area { width:100%; min-height:140px; background:#111; color:#0f0; font-family:Consolas, monospace; font-size:12px; padding:8px; border-radius:8px; border:1px solid #333; box-sizing:border-box; overflow:auto; }
+.row { display:flex; gap:8px; flex-wrap:wrap; }
+.row > * { flex:1; min-width:180px; }
 </style>
 </head>
 <body>
 
 <div class="section-box">
+  <!-- ▼▼▼ 기존 헤더 + (추가) 네트워크 점 & 디버그 버튼 ▼▼▼ -->
   <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
     <h2 style="margin:0;">현재 프로파일</h2>
-    <button id="btn_healthcheck" style="flex:0 0 auto; width:auto; padding:8px 12px;">헬스 체크</button>
+    <div style="display:flex; align-items:center; gap:8px;">
+      <span id="net_label" class="subtle">연결</span><span id="net_dot" class="dot"></span>
+      <button id="btn_debug" style="flex:0 0 auto; width:auto; padding:8px 12px;">디버그</button>
+      <button id="btn_healthcheck" style="flex:0 0 auto; width:auto; padding:8px 12px;">헬스 체크</button>
+    </div>
   </div>
   <div id="profile_details" style="font-size:16px; color:#fff; margin-top:8px; line-height:1.4;"></div>
   <div id="driver_feel" class="driver-feel" aria-live="polite">
@@ -205,9 +223,16 @@ input[type="range"][data-readonly] {
   <div class="small">* 가속 응답을 +0/5/10/15%로 상향</div>
 </div>
 
-
+<!-- ▼▼▼ (추가) T맵 섹션 헤더 + 버튼 3종 ▼▼▼ -->
 <div class="section-box" id="tmap_section" style="display:none;">
-  <h2>T맵 교통 권고</h2>
+  <div class="header-inline" style="gap:8px;">
+    <h2 style="margin:0;">T맵 교통 권고</h2>
+    <div style="display:flex; gap:6px; align-items:center;">
+      <button id="btn_refresh_decision" style="width:auto; padding:8px 12px;">권고 새로고침</button>
+      <button id="btn_apply_decision" disabled title="티맵 프로파일에서만 사용 가능합니다.">추천값 적용</button>
+      <button id="btn_mock_decision" style="width:auto; padding:8px 12px;">모의 권고</button>
+    </div>
+  </div>
   <div id="decision_box" class="decision-details" style="display:none;"></div>
 </div>
 
@@ -241,7 +266,6 @@ input[type="range"][data-readonly] {
   <h2>Distance Profile</h2>
   <div id="dist_buttons"></div>
 </div>
-
 
 <div class="section-box">
   <h2>Accel Profile</h2>
@@ -297,18 +321,118 @@ input[type="range"][data-readonly] {
   </div>
 </div>
 
+<!-- ▼▼▼ 추가: 디버그/진단 패널 ▼▼▼ -->
+<div class="section-box" id="debug_panel">
+  <h2>디버그 / 자가진단</h2>
+  <div class="row">
+    <button id="btn_ping_all">엔드포인트 핑</button>
+    <button id="btn_selftest">자가진단</button>
+    <button id="btn_download_logs">로그 다운로드</button>
+    <button id="btn_reset_local">로컬 데이터 초기화</button>
+  </div>
+  <div class="row">
+    <select id="endpoint_select" class="inline-select">
+      <option value="/gps_status">/gps_status</option>
+      <option value="/get_params">/get_params</option>
+      <option value="/current_road_status">/current_road_status</option>
+      <option value="/traffic_decision">/traffic_decision</option>
+      <option value="/traffic/recommendation">/traffic/recommendation</option>
+    </select>
+    <button id="btn_ping_one" style="width:auto; padding:8px 12px;">선택 핑</button>
+  </div>
+  <textarea id="log_area" readonly></textarea>
+</div>
+
 <script>
 // ===== 공통 상수 =====
 const REQ_TIMEOUT_MS     = 5000;
 const GPS_POLL_MS        = 1000;
-const ROAD_POLL_MS       = 60000;    // 도로 새로고침 : 120초
-const DECISION_POLL_MS   = 60000;    // 권고 새로고침 : 120초
+const ROAD_POLL_MS       = 60000;    // 도로 새로고침
+const DECISION_POLL_MS   = 60000;    // 권고 새로고침
 
 // 가시 상태 튜닝용
 const LOCAL_TIMEOUT_MS = 1200;
 const REMOTE_TIMEOUT_MS = 3000;
 const DECISION_POLL_MS_VISIBLE = DECISION_POLL_MS;
 const ROAD_POLL_MS_VISIBLE     = ROAD_POLL_MS;
+
+/* ▼▼▼ 추가: 네트워크 상태 점 관리 ▼▼▼ */
+let lastNetOkAt = 0;
+const NET_OK_WINDOW_MS = 15000;
+function updateNetDot(){
+  const dot = document.getElementById('net_dot');
+  if (!dot) return;
+  const age = Date.now() - lastNetOkAt;
+  dot.className = 'dot';
+  if      (age < NET_OK_WINDOW_MS)      dot.classList.add('ok');
+  else if (age < NET_OK_WINDOW_MS*3)    dot.classList.add('warn');
+  else                                  dot.classList.add('err');
+}
+function markNetOk(){ lastNetOkAt = Date.now(); updateNetDot(); }
+window.addEventListener('online', updateNetDot);
+window.addEventListener('offline', updateNetDot);
+
+/* ▼▼▼ 추가: 로거 & 디버그 보조 유틸 ▼▼▼ */
+const MAX_LOG_LINES = 800;
+const logBuffer = [];
+function log(){
+  const line = `[${new Date().toLocaleString()}] ` + Array.from(arguments).map(String).join(' ');
+  logBuffer.push(line);
+  if (logBuffer.length > MAX_LOG_LINES) logBuffer.splice(0, logBuffer.length - MAX_LOG_LINES);
+  const area = document.getElementById('log_area');
+  if (area){ area.value = logBuffer.join('\\n'); area.scrollTop = area.scrollHeight; }
+}
+function toggleDebugPanel(){
+  const p = document.getElementById('debug_panel');
+  if (!p) return;
+  const v = (p.style.display !== 'none');
+  p.style.display = v ? 'none' : '';
+}
+function downloadTextFile(filename, text){
+  const a = document.createElement('a');
+  a.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(text||'');
+  a.download = filename;
+  a.style.display='none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(()=>{ try{ document.body.removeChild(a);}catch(_){ } }, 0);
+}
+async function endpointPing(url){
+  let ok = false;
+  try{
+    const ctrl = new AbortController();
+    const id = setTimeout(()=>ctrl.abort(), 2000);
+    const r = await fetch(url, { signal: ctrl.signal, cache:'no-store' });
+    clearTimeout(id);
+    ok = !!r.ok;
+    if (ok) markNetOk();
+  }catch(_){}
+  log('ping', url, ok? 'OK' : 'FAIL');
+  return ok;
+}
+function pingAll(){
+  const list = ['/gps_status','/get_params','/current_road_status','/traffic_decision','/traffic/recommendation'];
+  let p = Promise.resolve();
+  list.forEach(u=>{ p = p.then(()=>endpointPing(u)); });
+  return p;
+}
+async function selfTest(){
+  log('selftest: begin');
+  log('env:', 'fetch='+(!!window.fetch), 'EventSource='+(!!window.EventSource));
+  const state = getCurrentState?.() || {};
+  log('state:', JSON.stringify(state));
+  await pingAll();
+  log('selftest: done');
+}
+function resetLocal(){
+  try{
+    localStorage.removeItem('currentProfile');
+    localStorage.removeItem('accelBoost');
+    localStorage.removeItem('lastDecision');
+  }catch(_){}
+  log('local storage reset');
+  alert('로컬 저장값을 초기화했습니다. (새로고침 권장)');
+}
 
 // ===== 옵션/프로파일 정의 =====
 const DIST_OPTIONS = ["LONG","MEDIUM","SHORT","AUTO"];
@@ -477,6 +601,7 @@ function startGpsSSE(){
       lastDispatchAt = now;
 
       applyGpsToUI(latestGpsData, null);
+      markNetOk(); /* ← 성공 시 연결점 갱신 */
     }catch(err){
       gpsFailCount++;
       if (gpsFailCount >= 5) return;
@@ -535,6 +660,7 @@ async function loadEngineBrakeLevel() {
     const js = await res.json();
     const v = (js && Object.prototype.hasOwnProperty.call(js, 'value')) ? String(js.value) : '0';
     document.getElementById('engineBrakeLevel_select').value = v;
+    markNetOk();
   } catch (e) {
     document.getElementById('engineBrakeLevel_select').value = '0';
     console.warn('EngineBrakeLevel load failed:', e);
@@ -550,12 +676,14 @@ async function saveEngineBrakeLevel(v) {
       body: JSON.stringify({ value: n })
     });
     if (!r.ok) throw new Error(`http ${r.status}`);
+    markNetOk();
   } catch (e) {
     try {
       const fd = new FormData();
       fd.append('value', String(n));
       const r2 = await fetch('/api/params/EngineBrakeLevel', { method: 'POST', body: fd });
       if (!r2.ok) throw new Error(`http ${r2.status}`);
+      markNetOk();
     } catch (e2) {
       console.error('EngineBrakeLevel save failed:', e2);
     }
@@ -650,6 +778,7 @@ async function loadDriverFeel(){
       renderDriverFeel(null, '데이터 형식을 해석할 수 없습니다.');
     } else {
       renderDriverFeel(df, null);
+      markNetOk();
     }
   }catch(e){
     renderDriverFeel(null, '운전 체감 정보를 불러오지 못했습니다.');
@@ -676,6 +805,7 @@ function startGPSPolling(intervalMs){
         latestGpsData = parsed;
         gpsToPass = latestGpsData;
         gpsFailCount = 0;
+        markNetOk();
       }else{
         gpsFailCount++;
         gpsErrorMsg = "GPS 신호 없음";
@@ -825,6 +955,7 @@ async function maybeAutoHealthCheck(){
       } else {
         refreshHealthBtn();
       }
+      markNetOk();
     }
   }catch(_){}
 }
@@ -896,8 +1027,8 @@ async function saveCurrentState(profileName){
   };
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async ()=>{
-    try { await fetch("/update_json",  { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(jsonBody)  }); } catch(_) {}
-    try { await postParamsMerge(paramsBody); } catch(_) {}
+    try { const r1 = await fetch("/update_json",  { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(jsonBody)  }); if (r1.ok) markNetOk(); } catch(_) {}
+    try { const ok = await postParamsMerge(paramsBody); if (ok) markNetOk(); } catch(_) {}
   }, 120);
   triggerDriverFeelIfProfileChanged();
 }
@@ -1067,7 +1198,6 @@ function ensureDecisionBoxSkeleton(){
       <div id="tmap_roadline" style="margin-bottom:6px;">
         <div id="tmap_line1" style="margin-bottom:4px;"></div>
         <div id="tmap_line2" style="margin-bottom:4px;"></div>
-         <!-- 새 줄: 구간 거리 아래 교통 정보 -->
         <div id="tmap_line2b" style="margin-bottom:6px;"></div>
         <div id="tmap_line3"
              style="margin-bottom:6px; padding-bottom:6px; border-bottom:1px solid rgba(255,255,255,0.25);"></div>
@@ -1095,13 +1225,13 @@ async function postParamsMerge(obj){
       headers: { "Content-Type":"application/json" },
       body: JSON.stringify(bodyClean)
     });
-    if (r.ok) return true;
+    if (r.ok) { markNetOk(); return true; }
   }catch(_){}
   try{
     const fd = new FormData();
     Object.entries(bodyClean).forEach(([k,v]) => fd.append(k, String(v)));
     const r2 = await fetch("/update_params", { method:"POST", body: fd });
-    return r2.ok;
+    if (r2.ok) { markNetOk(); return true; }
   }catch(_){}
   return false;
 }
@@ -1163,14 +1293,7 @@ function setDecisionRoadLine(basis){
 
   l1.innerHTML = `<b style="color:orange">통행 속도 : </b> ${speed} &nbsp;&nbsp;&nbsp; <b style="color:orange">혼잡도 : </b> ${congBadge}`;
   l2.innerHTML = `<b style="color:orange">도로 유형 : </b> ${rtype} &nbsp;&nbsp;&nbsp; <b style="color:orange">구간 거리 : </b> ${dist}`;
-
-  if (l2b){
-    const where = (sName || eName)
-      ? `${sName || '-'} 에서 ${eName || '-'} 방면`
-      : '현 구간';
-    l2b.innerHTML = `<b style="color:orange">교통 정보 :</b> ${where}`;
-  }
-
+  l2b.innerHTML = `<b style="color:orange">교통 정보 :</b> ${(sName||'-')} 에서 ${(eName||'-')} 방면`;
   l3.innerHTML = `<b style="color:orange">업데이트 시간 : </b> ${stamp}`;
 }
 
@@ -1272,7 +1395,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">GPS:</strong> <span id="profile_gps" style="color:#fff;">${gpsText}</span> &nbsp;
     <strong style="color:orange;">도로 :</strong> <span id="profile_roadtype" style="color:#fff;">${roadTypeText}</span><br>
     <strong style="color:orange;">현재 속도 :</strong> <span id="profile_speed" style="color:#fff;">${speedText}</span>
-  ";
+  `; /* ← 원본의 불필요한 따옴표 제거하여 문법 오류 수정 */
 
   removeProfileRoadStatus();
   if (profileName === "tmap") renderRoadStatus();
@@ -1305,6 +1428,7 @@ async function loadDriverStyle(){
     document.getElementById('accel_slider').value = d.accel_bias;
     refreshDriverSlidersColor();
     driverFailCount = 0;
+    markNetOk();
   } catch(e){
     driverFailCount++;
     const b = document.getElementById('brake_slider');
@@ -1486,11 +1610,12 @@ function bindAccelBoost(){
     if (shouldPersist()){
       await postParamsMerge(body);
       try {
-        await fetch("/update_json", {
+        const r = await fetch("/update_json", {
           method: "POST",
           headers: { "Content-Type":"application/json" },
           body: JSON.stringify({ accelBoost: val, currentProfile: profileKey })
         });
+        if (r.ok) markNetOk();
       } catch(_) {}
     }
     try {
@@ -1576,7 +1701,7 @@ async function fetchTrafficDecisionFast(){
       if (!res.ok) continue;
       const j = await res.json();
       const d = normalizeDecisionFromServer(j);
-      if (d) return { d, fastUrl: ep.url };
+      if (d) { markNetOk(); return { d, fastUrl: ep.url }; }
     }catch(_){}
   }
   throw new Error('all endpoints failed');
@@ -1658,7 +1783,7 @@ async function autoApplyTmap(decKey = null){
   if (!prevProfileKeyBeforeDecision) prevProfileKeyBeforeDecision = getSelectedProfileKey();
 
   try{
-    await fetch("/update_params", {
+    const r = await fetch("/update_params", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({
         AccelControl: j.accelProfile,
@@ -1667,6 +1792,7 @@ async function autoApplyTmap(decKey = null){
         globalDfMod:  j.globalDfMod
       })
     });
+    if (r.ok) markNetOk();
   }catch(e){}
 
   createButtons("dist_buttons",  DIST_OPTIONS,  j.distanceProfile);
@@ -1729,7 +1855,7 @@ async function applyDecisionStrict(){
     };
 
     try{
-      await fetch("/update_params", {
+      const r = await fetch("/update_params", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
           AccelControl: j.accelProfile,
@@ -1738,6 +1864,7 @@ async function applyDecisionStrict(){
           globalDfMod:  j.globalDfMod
         })
       });
+      if (r.ok) markNetOk();
     }catch(e){}
 
     createButtons("dist_buttons",  DIST_OPTIONS,  j.distanceProfile);
@@ -1770,7 +1897,7 @@ async function applyDecisionStrict(){
     const restoreKey = prevProfileKeyBeforeDecision || "custom";
 
     try{
-      await fetch("/update_params", {
+      const r = await fetch("/update_params", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
           AccelControl: s.accelProfile,
@@ -1780,6 +1907,7 @@ async function applyDecisionStrict(){
           currentProfile: restoreKey
         })
       });
+      if (r.ok) markNetOk();
     }catch(e){}
 
     createButtons("dist_buttons",  DIST_OPTIONS,  s.distanceProfile);
@@ -1827,6 +1955,7 @@ function startRoadAutoUpdate(intervalMs=ROAD_POLL_MS){
       if (!res.ok) throw new Error("Road fetch failed: "+res.status);
       const data = await res.json();
       latestRoadNorm = normalizeRoadData(data);
+      markNetOk();
     } catch(e){
       latestRoadNorm = null;
     } finally {
@@ -1895,7 +2024,7 @@ async function adv_saveParams(){
     globalDfMod:   state.globalDfMod,
     AccelBoost:    boost
   };
-  try { await postParamsMerge(body); } catch(_){}
+  try { const ok = await postParamsMerge(body); if (ok) markNetOk(); } catch(_){}
   refreshFilterBadges();
   triggerDriverFeelIfProfileChanged();
 }
@@ -2012,7 +2141,7 @@ function startBackgroundWorker(){
 function pad2(n){ return String(n).padStart(2,'0'); }
 function fmtYmdHms(d){
   return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())} `
-       + `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+       + `${d.getHours().toString().padStart(2,'0')}:${d.getMinutes().toString().padStart(2,'0')}:${d.getSeconds().toString().padStart(2,'0')}`;
 }
 function formatUpdateTime(u){
   if (u == null) return "-";
@@ -2124,6 +2253,7 @@ async function refreshHealthBtn(){
     }else{
       setHealthBtnState(false, "헬스 체크");
     }
+    markNetOk();
   }catch(e){
     setHealthBtnState(false, "헬스 체크");
   }
@@ -2146,8 +2276,9 @@ async function runHealthCheckOnce(){
       setHealthBtnState(false, "헬스 체크");
       return;
     }
-    const j = await r.json();
+    await r.json().catch(()=>({}));
     setHealthBtnState(true, "헬스체크 완료");
+    markNetOk();
   }catch(e){
     alert("헬스체크 오류: " + e.message);
     setHealthBtnState(false, "헬스 체크");
@@ -2191,7 +2322,7 @@ async function onLoad(){
     let params = null;
     try{
       const r = await fetch("/get_params", { cache:"no-store" });
-      if (r.ok) params = await r.json();
+      if (r.ok) { params = await r.json(); markNetOk(); }
     }catch(_){}
 
     if (params){
@@ -2239,8 +2370,25 @@ async function onLoad(){
 
     switchPollingForVisibility();
 
-    const btn = document.getElementById("btn_apply_decision");
-    if (btn) btn.onclick = applyDecisionStrict;
+    // ▼▼▼ 추가: 버튼 이벤트 바인딩 ▼▼▼
+    document.getElementById("btn_apply_decision")?.addEventListener('click', applyDecisionStrict);
+    document.getElementById("btn_refresh_decision")?.addEventListener('click', ()=>fetchDecision({force:true}));
+    document.getElementById("btn_mock_decision")?.addEventListener('click', ()=>{
+      lastDecision = { accelProfile:"TRAFFIC", distanceProfile:"AUTO", minTR:"1.5", globalDfMod:"1.6", basis: "mock" };
+      renderDecisionBoxContent(lastDecision, "(모의 권고)");
+      updateApplyButtonEnabled();
+    });
+
+    // ▼▼▼ 추가: 디버그 패널 버튼들 ▼▼▼
+    document.getElementById('btn_debug')?.addEventListener('click', toggleDebugPanel);
+    document.getElementById('btn_ping_all')?.addEventListener('click', pingAll);
+    document.getElementById('btn_ping_one')?.addEventListener('click', ()=>{
+      const ep = document.getElementById('endpoint_select'); if (!ep) return;
+      endpointPing(ep.value);
+    });
+    document.getElementById('btn_selftest')?.addEventListener('click', selfTest);
+    document.getElementById('btn_download_logs')?.addEventListener('click', ()=>downloadTextFile('opc_logs.txt', logBuffer.join('\\n')));
+    document.getElementById('btn_reset_local')?.addEventListener('click', resetLocal);
 
     if (isTmapSelected()) { fetchDecision().finally(()=>tryAutoApplyIfPossible()); }
 
@@ -2248,6 +2396,8 @@ async function onLoad(){
     await loadDriverFeel();
 
     updateEngineBrakeStatus(false);
+    initHealthCheckButton();
+    updateNetDot(); // 초기 연결 점 상태
   } finally {
     HYDRATING = false;
     persistEnd();
