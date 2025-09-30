@@ -38,6 +38,7 @@ from selfdrive.controls.lib.drive_helpers import V_CRUISE_MAX, V_CRUISE_MIN, CON
 from selfdrive.car.gm.values import SLOW_ON_CURVES, MIN_CURVE_SPEED
 # from decimal import Decimal
 from selfdrive.controls.lib.dynamic_follow.df_manager import dfManager
+from math import copysign
 
 MIN_SET_SPEED_KPH = V_CRUISE_MIN
 MAX_SET_SPEED_KPH = V_CRUISE_MAX
@@ -276,7 +277,182 @@ class Controls:
         self.rk = Ratekeeper(100, print_delay_threshold=None)
         self.prof = Profiler(False)  # off by default
 
+    # ================== EB 함수 시작 ======================== #
+    # 레벨별 엔진브레이크 통합 처리
+    # - EB ON 시 가속/콤마페달 감쇠, EB OFF 직후 소프트 리커버리
+    # - 레벨별 속도가중 스케일(저/중/고), a_max/jerk 캡(도심/고속)
+    # - 기존 코드와의 호환: self.sm['dynamicFollowData'].engineBrake, Params("EngineBrakeLevel")
+    # Author: PSK
+    # ======================================================= #
 
+    def _to_float(self, x, default=0.0):
+        try:
+            xv = float(x)
+            if math.isnan(xv) or math.isinf(xv):
+                return default
+            return xv
+        except Exception:
+            return default
+
+    def _lerp(self, x, x0, x1, y0, y1):
+        """안전 선형보간: 인자 캐스팅/클램프/비정상 구간 보호."""
+        x =  self._to_float(x, x0)
+        x0 = self._to_float(x0, 0.0)
+        x1 = self._to_float(x1, 1.0)
+        y0 = self._to_float(y0, 0.0)
+        y1 = self._to_float(y1, y0)
+        if x1 <= x0:
+            return y0
+        t = (x - x0) / (x1 - x0)
+        if t < 0.0: t = 0.0
+        if t > 1.0: t = 1.0
+        return y0 + t * (y1 - y0)
+
+    def _speed_scaled_pedal_gain(self, level: int, v_kph: float) -> float:
+        """
+        콤마페달 100%를 L2(중속) 기준으로,
+        레벨별 저/중/고속 스케일을 선형 보간해 반환.
+          - L1: 0.85 / 0.90 / 0.95
+          - L2: 0.95 / 1.00 / 1.05
+          - L3: 1.05 / 1.12 / 1.18
+        구간: ≤45kph→저속, 45~80→중속, ≥80→고속(110kph에서 hi 수렴)
+        """
+        PROF = {
+            1: (0.85, 0.90, 0.95),
+            2: (0.95, 1.00, 1.05),
+            3: (1.05, 1.12, 1.18),
+        }
+        lo, mid, hi = PROF.get(max(1, min(3, int(level))), (0.95, 1.00, 1.05))
+        vk = self._to_float(v_kph, 0.0)
+        if vk <= 45.0:
+            return lo
+        elif vk <= 80.0:
+            return self._lerp(vk, 45.0, 80.0, lo, mid)
+        else:
+            return self._lerp(vk, 80.0, 110.0, mid, hi)
+
+    def _level_caps(self, level: int, is_highway: bool, v_kph: float):
+        """
+        레벨/환경별 a_max, jerk_max (m/s^2, m/s^3).
+        속도에 따라 선형 보간(30/60/100 기준을 45/80/110 보간구간으로 근사).
+        """
+        CAP = {
+            1: {"CITY": dict(a=(1.0, 1.1, 1.2), jerk=0.6),
+                "HW": dict(a=(1.2, 1.3, 1.4), jerk=0.6)},
+            2: {"CITY": dict(a=(1.2, 1.3, 1.4), jerk=0.8),
+                "HW": dict(a=(1.4, 1.5, 1.6), jerk=0.8)},
+            3: {"CITY": dict(a=(1.4, 1.6, 1.8), jerk=1.1),
+                "HW": dict(a=(1.6, 1.7, 1.9), jerk=1.1)},
+        }
+        env = "HW" if is_highway else "CITY"
+        prof = CAP.get(max(1, min(3, int(level))), CAP[2])[env]
+        a30, a60, a100 = prof["a"]
+        vk = self._to_float(v_kph, 0.0)
+        if vk <= 45.0:
+            a_max = a30
+        elif vk <= 80.0:
+            a_max = self._lerp(vk, 45.0, 80.0, a30, a60)
+        else:
+            a_max = self._lerp(vk, 80.0, 110.0, a60, a100)
+        return float(a_max), float(self._to_float(prof["jerk"], 0.8))
+
+    def _slew_limit(self, curr: float, prev: float, jerk_max: float, dt: float) -> float:
+        """
+        jerk 상한으로 accel slew 제한. (|Δa| ≤ jerk_max * dt)
+        """
+        lim = max(0.0, self._to_float(jerk_max, 0.8) * max(1e-3, self._to_float(dt, 0.02)))
+        da = self._to_float(curr) - self._to_float(prev)
+        if da > lim:
+            return self._to_float(prev) + lim
+        if da < -lim:
+            return self._to_float(prev) - lim
+        return self._to_float(curr)
+
+    def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
+        """
+        컨트롤 루프 내 호출:
+          - EB 플래그: self.sm['dynamicFollowData'].engineBrake (bool)
+          - 레벨: Params('EngineBrakeLevel') ∈ {0,1,2,3}
+          - 속도: self.car_state.vEgo (m/s) 또는 self.v_ego
+          - 출력: actuators.accel / self.comma_pedal 스케일 + jerk/a_max 캡
+        """
+        # --- 내부 상태 초기화 ---
+        if not hasattr(self, "_eb_last_state"):
+            self._eb_last_state = False
+        if not hasattr(self, "_eb_release_t"):
+            self._eb_release_t = -1.0
+        if not hasattr(self, "_accel_prev"):
+            self._accel_prev = self._to_float(getattr(actuators, "accel", 0.0), 0.0)
+
+        # --- 입력 취득 ---
+        # EB on/off
+        try:
+            engine_brake_on = bool(self.sm['dynamicFollowData'].engineBrake)
+        except Exception:
+            engine_brake_on = False
+
+        # 레벨(0~3)
+        try:
+            from common.params import Params
+            eb_level = int(Params().get("EngineBrakeLevel", encoding="utf8"))
+        except Exception:
+            eb_level = 2
+        eb_level = max(0, min(3, eb_level))
+
+        # 속도(kph)
+        try:
+            v_mps = self._to_float(getattr(self.car_state, "vEgo", getattr(self, "v_ego", 0.0)), 0.0)
+        except Exception:
+            v_mps = self._to_float(getattr(self, "v_ego", 0.0), 0.0)
+        v_kph = v_mps * 3.6
+
+        # --- 레벨별 기본 스케일 ---
+        base_gain = 1.0 if eb_level == 0 else self._speed_scaled_pedal_gain(eb_level, v_kph)
+
+        # --- EB coupling: ON 감쇠/ OFF 소프트 리커버리 ---
+        eb_gain = 1.0
+        soft_gain = 1.0
+        try:
+            now_s = self.to_float(sec_since_boot(), 0.0)
+        except Exception:
+            import time as _time
+            now_s = self._to_float(_time.monotonic(), 0.0)
+
+        if engine_brake_on:
+            eb_gain = 0.85
+        else:
+            # ON→OFF 전이 시각 기록
+            if self._eb_last_state and (not engine_brake_on):
+                self._eb_release_t = now_s
+            # 해제 후 0.8s 동안 0.95×
+            if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= 0.80:
+                soft_gain = 0.95
+
+        # --- 최종 게인 및 가드 ---
+        final_gain = base_gain * eb_gain * soft_gain
+        final_gain = max(0.70, min(1.25, final_gain))  # 과도한 증폭/감쇠 방지
+
+        # --- a_max / jerk_max 상한 계산 ---
+        a_max, jerk_max = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
+
+        # --- 스케일 적용 ---
+        scaled_accel = self._to_float(getattr(actuators, "accel", 0.0), 0.0) * final_gain
+        try:
+            self.comma_pedal = self._to_float(getattr(self, "comma_pedal", 0.0), 0.0) * final_gain
+        except Exception:
+            pass
+
+        # --- jerk 제한(slew) → a_max 캡 순서로 적용 ---
+        accel_slewed = self._slew_limit(scaled_accel, self._to_float(self._accel_prev, 0.0), jerk_max, dt)
+        accel_capped = max(-a_max, min(a_max, accel_slewed))
+
+        # --- 반영 및 상태 업데이트 ---
+        actuators.accel = accel_capped
+        self._accel_prev = self._to_float(actuators.accel, accel_capped)
+        self._eb_last_state = bool(engine_brake_on)
+
+
+    # ================== EB 함수 종료 ======================== #
 
     def reset(self):
         self.max_speed_clu = 0.
@@ -882,7 +1058,7 @@ class Controls:
             actuators.accel = clip(actuators.accel, -3.0, 2.0)"""
 
             # 엔진브레이크 적용 accel = 0.0 (20250908)
-            if bool(self.sm['dynamicFollowData'].engineBrake):
+            """if bool(self.sm['dynamicFollowData'].engineBrake):
                 if int(Params().get("EngineBrakeLevel", encoding="utf8")) == 0:
                     actuators.accel *= 1.0  # 0% 감소
                     self.comma_pedal *= 1.0  # 0% 감소
@@ -894,8 +1070,9 @@ class Controls:
                     self.comma_pedal *= 0.85  # 15% 감소
                 elif int(Params().get("EngineBrakeLevel", encoding="utf8")) == 3:
                     actuators.accel *= 0.90  # 10% 감소
-                    self.comma_pedal *= 0.90  # 10% 감소
+                    self.comma_pedal *= 0.90  # 10% 감소"""
 
+            self.apply_engine_brake_level(actuators, is_highway=bool(self.sm['roadLimitSpeed'].isHighway), dt=0.02)
             # ======================================================================================= #
 
             # Steering PID loop and lateral MPC
