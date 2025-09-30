@@ -934,6 +934,7 @@ function profileKeyByLabel(label){
   return Object.keys(PROFILE_NAMES).find(k => PROFILE_NAMES[k] === label) || null;
 }
 function createProfileButtons(selectedProfileKey, category=null){
+  console.log('category : ', category);
   const container = document.getElementById("profile_buttons");
   if (!container) return;
   container.innerHTML = "";
