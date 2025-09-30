@@ -256,9 +256,6 @@ input[type="range"][data-readonly] {
       <div style="font-weight:bold; color:orange;">Min TR (0.6 ~ 2.4)</div>
       <select id="minTR_select" class="inline-select" aria-label="Min TR"></select>
     </div>
-    <!-- <div class="small" style="margin-top:0;">
-      * 최소 차간시간(Time Ratio) 하한값 (낮을수록 촘촘, 높을수록 여유)
-    </div> -->
   </div>
 
   <div class="box">
@@ -266,9 +263,6 @@ input[type="range"][data-readonly] {
       <div style="font-weight:bold; color:orange;">global DF (1.0 ~ 2.5)</div>
       <select id="globalDF_select" class="inline-select" aria-label="TR Safety Scale"></select>
     </div>
-    <!--<div class="small" style="margin-top:0;">
-      * 전체적인 안전 스케일(보수성) 계수 (값이 클수록 더 보수적으로 유지).
-    </div>-->
   </div>
 </div>
 
@@ -824,39 +818,31 @@ async function maybeAutoHealthCheck(){
   HC_AUTO_TRIED = true;
   try{
     const r = await fetch('/healthcheck_status', { cache:'no-store' });
-    if (!r.ok) return;
-    const j = await r.json();
-    if (j.script_exists && !j.ran_this_boot) {
-      await runHealthCheckOnce();
-    } else {
-      refreshHealthBtn();
+    if (r.ok) {
+      const j = await r.json();
+      if (j.script_exists && !j.ran_this_boot) {
+        await runHealthCheckOnce();
+      } else {
+        refreshHealthBtn();
+      }
     }
   }catch(_){}
 }
 
 // === [FIX] Boost 10%/15%가 UI에 정상 반영되지 않던 문제 ===
-// UI(선택값 미리보기/적용)는 raw 부스트를 사용하고,
-// 주행 중 동적 보정은 컨트롤러/백엔드에서 처리하도록 분리.
 function withBoostOverlay(t, accelProfile, useEffective = false) {
   if (!t) return t;
-
-  // 선택값(raw) vs 안전보정(effective) 중 무엇을 쓸지 선택
   const boost = useEffective ? effectiveBoost(accelProfile) : getAccelBoostPercent();
-
-  // 0~15% → 5% 스텝(0~3 스텝)
   const steps = Math.round(Math.max(0, Math.min(15, Number(boost) || 0)) / 5);
-
   const out = { ...t };
   const aBase = parseFloat(out.AgilityBump) || 0;
   const gBase = parseFloat(out.GlideAggressiveness) || 0;
   const jBase = parseFloat(out.JerkLimit) || 0;
 
-  // 스텝당 증감 규칙
   const a = clamp(aBase + 0.01 * steps, 0.00, 0.10);
   const g = clamp(gBase - 0.10 * steps, 0.00, 1.00);
   const j = clamp(jBase + 0.30 * steps, 1.00, 5.00);
 
-  // 프로필별 하한/상한
   const nonSport = normalize(accelProfile) !== 'SPORT';
   const glideMin = nonSport ? 0.10 : 0.00;
   const jerkMax  = nonSport ? 4.30 : 5.00;
@@ -1041,8 +1027,13 @@ function applyProfile(name, categoryHint=null){
 let lastDecisionAt = 0;
 const DECISION_MIN_GAP_MS = Math.floor(DECISION_POLL_MS * 0.92);
 
+// ✅ 하드 게이트: 티맵 프로파일 & 트래픽 활성화 상태에서만 true
+function tmapTrafficOn(){
+  return trafficEnabled && isTmapSelected();
+}
+
 async function fetchDecisionThrottled({ force = false } = {}) {
-  if (!trafficEnabled || !isTmapSelected()) return;
+  if (!tmapTrafficOn()) return; // 🔒 비T맵일 때 즉시 차단
   const now = Date.now();
   if (!force && now - lastDecisionAt < DECISION_MIN_GAP_MS) return;
 
@@ -1281,7 +1272,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">GPS:</strong> <span id="profile_gps" style="color:#fff;">${gpsText}</span> &nbsp;
     <strong style="color:orange;">도로 :</strong> <span id="profile_roadtype" style="color:#fff;">${roadTypeText}</span><br>
     <strong style="color:orange;">현재 속도 :</strong> <span id="profile_speed" style="color:#fff;">${speedText}</span>
-  `;
+  ";
 
   removeProfileRoadStatus();
   if (profileName === "tmap") renderRoadStatus();
@@ -1556,7 +1547,7 @@ function restoreCachedDecision(maxAgeMs = 60000){
 }
 
 async function fetchTrafficDecisionFast(){
-  if (!trafficEnabled || !isTmapSelected()) throw new Error('gate off');
+  if (!tmapTrafficOn()) throw new Error('gate off'); // 🔒 하드 게이트
 
   const eps = [
     { url: 'http://127.0.0.1:7766/decision', to: LOCAL_TIMEOUT_MS },
@@ -1650,10 +1641,10 @@ function toggleTmapUI(show){
   }
   if (show) {
     if (!lastDecision) restoreCachedDecision();
-    enableTrafficPolling();
+    enableTrafficPolling();  // ✅ T맵 선택 시에만 폴링/워커 on
   } else {
-    cancelTrafficFetches();
-    disableTrafficPolling();
+    cancelTrafficFetches();  // ✅ 진행 중 요청 즉시 중단
+    disableTrafficPolling(); // ✅ 비T맵이면 폴링/워커 off
   }
 }
 
@@ -1822,7 +1813,7 @@ function startRoadAutoUpdate(intervalMs=ROAD_POLL_MS){
   if (roadInterval) clearInterval(roadInterval);
 
   const tick = async () => {
-    if (!trafficEnabled || !isTmapSelected()) return;
+    if (!tmapTrafficOn()) return; // 🔒 비T맵이면 네트워크 호출 금지
 
     try { roadFetchAbortCtrl?.abort(); } catch(_) {}
     let timer;
@@ -1851,7 +1842,7 @@ function startRoadAutoUpdate(intervalMs=ROAD_POLL_MS){
     tryAutoApplyIfPossible('road');
   };
 
-  tick();
+  if (tmapTrafficOn()) tick(); // 🔒 시작 시점에도 체크
   roadInterval = setInterval(tick, intervalMs);
 }
 
@@ -1933,6 +1924,8 @@ function tryAutoApplyIfPossible(){
 
 function startBackgroundWorker(){
   if (bgWorker) return;
+  if (!tmapTrafficOn()) return; // 🔒 비T맵일 땐 워커 미시작
+
   const workerSrc = `
     const LOCAL_TIMEOUT_MS = ${LOCAL_TIMEOUT_MS};
     const REMOTE_TIMEOUT_MS = ${REMOTE_TIMEOUT_MS};
@@ -1992,7 +1985,7 @@ function startBackgroundWorker(){
   bgWorker = new Worker(bgWorkerUrl);
 
   bgWorker.onmessage = (e)=>{
-    if (!trafficEnabled || !isTmapSelected()) return;
+    if (!tmapTrafficOn()) return;
     const { type, payload } = e.data || {};
     if (type === 'gps'){
       const lat = typeof payload.lat==="number" ? payload.lat : (parseFloat(payload.lat) || null);
@@ -2041,8 +2034,8 @@ function stopBackgroundWorker(){
 
 function startDecisionAutoUpdate(intervalMs = DECISION_POLL_MS_VISIBLE){
   if (decisionInterval) clearInterval(decisionInterval);
-  const tick = ()=>{ if (trafficEnabled && isTmapSelected()) fetchDecision({force:false}).catch(()=>{}); };
-  tick();
+  const tick = ()=>{ if (tmapTrafficOn()) fetchDecision({force:false}).catch(()=>{}); };
+  if (tmapTrafficOn()) tick();     // 🔒 시작 시점에도 체크
   decisionInterval = setInterval(tick, intervalMs);
 }
 function switchPollingForVisibility(){
