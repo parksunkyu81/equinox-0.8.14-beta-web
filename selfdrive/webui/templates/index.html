@@ -834,27 +834,39 @@ async function maybeAutoHealthCheck(){
   }catch(_){}
 }
 
-function withBoostOverlay(t, accelProfile){
-  const eff = effectiveBoost(accelProfile);
-  if (!eff || !t) return t;
+// === [FIX] Boost 10%/15%가 UI에 정상 반영되지 않던 문제 ===
+// UI(선택값 미리보기/적용)는 raw 부스트를 사용하고,
+// 주행 중 동적 보정은 컨트롤러/백엔드에서 처리하도록 분리.
+function withBoostOverlay(t, accelProfile, useEffective = false) {
+  if (!t) return t;
 
-  const steps = Math.round(eff / 5);
+  // 선택값(raw) vs 안전보정(effective) 중 무엇을 쓸지 선택
+  const boost = useEffective ? effectiveBoost(accelProfile) : getAccelBoostPercent();
+
+  // 0~15% → 5% 스텝(0~3 스텝)
+  const steps = Math.round(Math.max(0, Math.min(15, Number(boost) || 0)) / 5);
+
   const out = { ...t };
+  const aBase = parseFloat(out.AgilityBump) || 0;
+  const gBase = parseFloat(out.GlideAggressiveness) || 0;
+  const jBase = parseFloat(out.JerkLimit) || 0;
 
-  const a = clamp((parseFloat(out.AgilityBump)||0)         + 0.01 * steps, 0.00, 0.10);
-  const g = clamp((parseFloat(out.GlideAggressiveness)||0) - 0.10 * steps, 0.00, 1.00);
-  const j = clamp((parseFloat(out.JerkLimit)||0)           + 0.30 * steps, 1.00, 5.00);
+  // 스텝당 증감 규칙
+  const a = clamp(aBase + 0.01 * steps, 0.00, 0.10);
+  const g = clamp(gBase - 0.10 * steps, 0.00, 1.00);
+  const j = clamp(jBase + 0.30 * steps, 1.00, 5.00);
 
-  const prof = normalize(accelProfile);
-  const nonSport = (prof !== 'SPORT');
+  // 프로필별 하한/상한
+  const nonSport = normalize(accelProfile) !== 'SPORT';
   const glideMin = nonSport ? 0.10 : 0.00;
-  const jerkMax  = nonSport ? 4.3  : 5.00;
+  const jerkMax  = nonSport ? 4.30 : 5.00;
 
-  out.AgilityBump = a.toFixed(2);
+  out.AgilityBump         = a.toFixed(2);
   out.GlideAggressiveness = Math.max(glideMin, g).toFixed(2);
-  out.JerkLimit = Math.min(jerkMax, j).toFixed(2);
+  out.JerkLimit           = Math.min(jerkMax, j).toFixed(2);
   return out;
 }
+
 
 function applyAccelTuningForProfile(accelProfile, { persist = true } = {}){
   let t = computeTuningForProfile(accelProfile);
