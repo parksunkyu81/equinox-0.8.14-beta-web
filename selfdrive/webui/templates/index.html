@@ -479,8 +479,8 @@ function startGpsSSE(){
           return;
         }
         applyGpsToUI(undefined, "GPS 신호 없음!");
-        createProfileButtons("city_heavy", getRoadCategoryFromGpsData(latestGpsData));
-        toggleTmapUI(false);  // 티맵 권고 숨김
+        //createProfileButtons("city_heavy", getRoadCategoryFromGpsData(latestGpsData));
+        //toggleTmapUI(false);  // 티맵 권고 숨김
         return;
       }
       latestGpsData = parsed;
