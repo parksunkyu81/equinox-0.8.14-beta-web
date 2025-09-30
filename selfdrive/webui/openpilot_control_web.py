@@ -626,6 +626,17 @@ def _heartbeat_writer():
             print("[HB] write error:", e)
         time.sleep(3)
 
+# ✅ 추가: 현재 GPS 신호가 살아있는지 확인(최근값/타임스탬프 기준)
+def has_gps_signal(max_age_s=GPS_NO_SIGNAL_TIMEOUT_S):
+    with GPS_LOCK:
+        lat = last_gps_status.get("lat")
+        lon = last_gps_status.get("lon")
+        ts  = last_gps_status.get("ts") or 0.0
+    if lat is None or lon is None:
+        return False
+    # ts가 있고, 너무 오래됐다면 신호 없음으로 간주
+    return (time.time() - ts) <= float(max_age_s)
+
 def _clamp_float(val, lo, hi, digits=2):
     try:
         v = float(val)
@@ -999,6 +1010,10 @@ def _pick_node_names_from_props(props):
 # 기존: 간단 이름 캐시
 @lru_cache(maxsize=512)
 def _reverse_geocode_cached(lon_r, lat_r):
+    # ✅ 추가: GPS 신호 없으면 T맵 호출 금지
+    if not has_gps_signal():
+        return None
+
     headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
     params = {
         "coordType": "WGS84GEO",
@@ -1038,6 +1053,10 @@ def reverse_geocode_name(lon, lat, round_digits=None):
 # ★ 통합: 역지오코딩 '풀정보' 캐시 + 동 추출/다수결 유틸
 @lru_cache(maxsize=4096)
 def _reverse_geocode_info_cached(lon_r, lat_r):
+    # ✅ 추가: GPS 신호 없으면 T맵 호출 금지
+    if not has_gps_signal():
+        return {}
+
     try:
         headers = {"appKey": TMAP_APP_KEY, "Accept": "application/json"}
         params = {
@@ -1331,6 +1350,13 @@ def traffic_fetcher(stop_evt):
     prev_fetch_ms = None
 
     while not stop_evt.is_set():
+
+        # ✅ 추가: 신호 없으면 대기/스킵 (get_current_gps() 폴백 좌표도 쓰지 않음)
+        if not has_gps_signal():
+            if stop_evt.wait(1.0):
+                break
+            continue
+
         lat, lon = get_current_gps()
         if lat is None or lon is None:
             if stop_evt.wait(1.0):
@@ -2068,12 +2094,13 @@ def _ensure_location_fields(payload, lat, lon, prev_payload=None):
         ename = prev_payload["features"][0].get("endNodeName") or ename
 
     # 3차: 역지오/동 찾기 시도(가벼운 쪽 먼저)
-    if not local_dong or local_dong == "-":
+    if (not local_dong or local_dong == "-") and has_gps_signal():
         try:
             local_dong = _dong_at(lon, lat) or local_dong
         except:
             pass
-    if (not local_dong or local_dong == "-") and callable(globals().get("reverse_geocode_name", None)):
+    if (not local_dong or local_dong == "-") and has_gps_signal() and callable(
+            globals().get("reverse_geocode_name", None)):
         try:
             local_dong = reverse_geocode_name(lon, lat) or local_dong
         except:
