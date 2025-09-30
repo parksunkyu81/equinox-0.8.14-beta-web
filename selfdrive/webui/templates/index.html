@@ -477,12 +477,13 @@ function startGpsSSE(){
         if (gpsFailCount >= 5) {
           isLiveGps = false;
           return;
-        } else { isLiveGps = true; }
+        }
         applyGpsToUI(undefined, "GPS 신호 없음");
         return;
       }
       latestGpsData = parsed;
       gpsFailCount = 0;
+      isLiveGps = true;
 
       const now = Date.now();
       if (now - lastDispatchAt < GPS_SSE_MIN_PUSH_MS) return;
