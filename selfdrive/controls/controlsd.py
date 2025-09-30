@@ -430,6 +430,51 @@ class Controls:
 
         # --- 최종 게인 및 가드 ---
         final_gain = base_gain * eb_gain * soft_gain
+
+        # === [ADD] EB 강도 +10%: EB가 켜져 있고 (1~3단계)일 때 최종 게인을 0.90배 ===
+        if engine_brake_on and 1 <= eb_level <= 3:
+            final_gain *= 0.90
+
+        # === [ADD] 출발 런치 부스트: 정지 후 출발 초반에 가속 +15% ===
+        # - 정지 판정: v_kph <= 1.0kph 이 0.4s 이상 유지되면 '완전 정지'로 간주
+        # - 런치 창: 출발 시점부터 최대 1.5s 동안, 속도 12kph까지 선형으로 부스트를 1.15→1.00으로 감쇠
+        # - 가속(양수)일 때만 적용
+        if not hasattr(self, "_stop_hold_t"):
+            self._stop_hold_t = -1.0
+        if not hasattr(self, "_launch_boost_until"):
+            self._launch_boost_until = -1.0
+
+        STOP_KPH = 1.0  # 완전 정지 판정 임계
+        MIN_HOLD_S = 0.40  # 이 시간 이상 정지 유지해야 '정지'로 인정
+        LAUNCH_MAX_S = 1.50  # 출발 후 최대 부스트 지속 시간
+        FADE_OUT_KPH = 12.0  # 이 속도까지 1.15→1.00 선형 감쇠
+        LAUNCH_BOOST = 1.15  # 요청: +15%
+
+        # 정지 유지 판정 업데이트
+        if v_kph <= STOP_KPH:
+            if self._stop_hold_t < 0.0:
+                self._stop_hold_t = now_s
+        else:
+            # 정지 상태에서 벗어난 '출발' 타이밍이면 부스트 창 오픈
+            if self._stop_hold_t >= 0.0 and (
+                    now_s - self._stop_hold_t) >= MIN_HOLD_S and self._launch_boost_until < now_s:
+                self._launch_boost_until = now_s + LAUNCH_MAX_S
+            self._stop_hold_t = -1.0
+
+        # 현재가 런치 창이고, 실제 가속 중(양의 accel)일 때만 +15% 적용
+        launch_gain = 1.0
+        if self._launch_boost_until >= now_s and self._to_float(getattr(actuators, "accel", 0.0), 0.0) > 0.0:
+            if v_kph < FADE_OUT_KPH:
+                launch_gain = self._lerp(v_kph, 0.0, FADE_OUT_KPH, LAUNCH_BOOST, 1.0)
+            else:
+                launch_gain = 1.0
+        else:
+            # 창 종료 정리
+            if self._launch_boost_until < now_s:
+                self._launch_boost_until = -1.0
+
+        final_gain *= launch_gain
+
         final_gain = max(0.70, min(1.25, final_gain))  # 과도한 증폭/감쇠 방지
 
         # --- a_max / jerk_max 상한 계산 ---
