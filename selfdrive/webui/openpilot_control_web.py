@@ -534,7 +534,7 @@ last_gps_status = {"lat": None, "lon": None, "speed": 0.0, "ts": 0.0, "heading":
 
 TMAP_APP_KEY = "51LQKkEf5a3JlI2fX423X5e661iUjISc2hy6LcRM"
 TMAP_RG_URL  = "https://apis.openapi.sk.com/tmap/geo/reversegeocoding"  # ★ 추가: 역지오코딩
-TRAFFIC_UPDATE_INTERVAL = 120
+TRAFFIC_UPDATE_INTERVAL = 60    # 2분주기 교통 정보 가져온다.
 ZOOM_LEVEL = 14
 GPS_PORT = 11123
 PARAM_FILE = "/data/params.json"
