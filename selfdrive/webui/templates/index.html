@@ -1774,17 +1774,26 @@ function toggleTmapUI(show){
   }
 }
 
-async function autoApplyTmap(decKey = null){
+// 권고 스냅샷 키 생성(템플릿 리터럴 대신 안전한 결합)
+function makeDecisionKey(j){
+  return String(j.accelProfile) + "|" +
+         String(j.distanceProfile) + "|" +
+         String(j.minTR) + "|" +
+         String(j.globalDfMod);
+}
+
+async function autoApplyTmap(decKey){
   if (!isTmapSelected()) return;
-  const j = lastDecision;
+  var j = lastDecision;
   if (!j) return;
 
   if (!prevStateBeforeDecision) prevStateBeforeDecision = getCurrentState();
   if (!prevProfileKeyBeforeDecision) prevProfileKeyBeforeDecision = getSelectedProfileKey();
 
   try{
-    const r = await fetch("/update_params", {
-      method:"POST", headers:{"Content-Type":"application/json"},
+    await fetch("/update_params", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
       body: JSON.stringify({
         AccelControl: j.accelProfile,
         DynamicTRGap: j.distanceProfile,
@@ -1792,7 +1801,6 @@ async function autoApplyTmap(decKey = null){
         globalDfMod:  j.globalDfMod
       })
     });
-    if (r.ok) markNetOk();
   }catch(e){}
 
   createButtons("dist_buttons",  DIST_OPTIONS,  j.distanceProfile);
@@ -1805,7 +1813,7 @@ async function autoApplyTmap(decKey = null){
   setSelectValue("globalDF_select", String(j.globalDfMod));
   createProfileButtons("tmap", lastRoadCategory);
 
-  const appliedState = {
+  var appliedState = {
     distanceProfile: j.distanceProfile,
     accelProfile:    j.accelProfile,
     minTR:           String(j.minTR),
@@ -1819,10 +1827,13 @@ async function autoApplyTmap(decKey = null){
   decisionApplied = true;
   setApplyButtonActive(true);
   updateApplyButtonEnabled();
-  lastAppliedDecisionKey = decKey || `${j.accelProfile}|${j.distanceProfile}|${j.minTR}|${j.globalDfMod}`;
+
+  // ⬇ 템플릿 리터럴 제거
+  lastAppliedDecisionKey = decKey || makeDecisionKey(j);
 
   renderDecisionBoxContent(j, "✓ 티맵 권고를 자동으로 적용했습니다.");
 }
+
 
 async function applyDecisionStrict(){
   if (!isTmapSelected()){ updateApplyButtonEnabled(); return; }
