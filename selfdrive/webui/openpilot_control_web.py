@@ -545,6 +545,9 @@ ZOOM_LEVEL = 14
 GPS_PORT = 11123
 PARAM_FILE = "/data/params.json"
 
+# ★★★ GPS 수신 타임아웃(초) — 이 시간 동안 새 NMEA가 없으면 모든 GPS 값을 null 로 리셋
+GPS_NO_SIGNAL_TIMEOUT_S = 3
+
 save_lock = threading.Lock()
 app = Flask(__name__)
 params = Params()
@@ -894,14 +897,13 @@ def gps_listener():
         except BlockingIOError:
             pass
         except Exception as e:
-            set_last_gps(None, None, 0.0, None)  # ★ heading도 초기화
+            # ★ 수신 실패: 모든 GPS 필드를 null 로 초기화
+            set_last_gps(None, None, None, None)
             print(f"[GPS] Error: {e}")
 
-        if time.time() - last_received_time > 3:
-            # ★ 좌표는 보존! 정지 상태만 반영
-            with GPS_LOCK:
-                last_gps_status["speed"] = 0.0
-                last_gps_status["heading"] = None
+        # ★ 타임아웃: NMEA가 일정 시간 없으면 모두 null 로 리셋
+        if time.time() - last_received_time > GPS_NO_SIGNAL_TIMEOUT_S:
+            set_last_gps(None, None, None, None)
 
         time.sleep(0.05)  # 20Hz
 
@@ -2349,6 +2351,12 @@ def gps_stream():
             else:
                 d_spd = abs((out["speed"] or 0.0) - (prev["speed"] or 0.0))
                 d_m = meters_between(prev["lat"], prev["lon"], out["lat"], out["lon"])
+
+                # ★ 방금 GPS가 끊긴 전이(값 → null)면 즉시 전송
+                if (prev.get("lat") is not None or prev.get("lon") is not None) and \
+                   (out.get("lat") is None or out.get("lon") is None):
+                    need_send = True
+
                 if d_spd >= THRESH_SPEED_KMH or d_m >= THRESH_MOVE_M:
                     need_send = True
                 elif (now - last_sent_t) >= FORCE_INTERVAL_S:
