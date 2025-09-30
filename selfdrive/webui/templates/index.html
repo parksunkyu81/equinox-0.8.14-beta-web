@@ -302,8 +302,8 @@ input[type="range"][data-readonly] {
 // ===== 공통 상수 =====
 const REQ_TIMEOUT_MS     = 5000;
 const GPS_POLL_MS        = 1000;
-const ROAD_POLL_MS       = 120000;
-const DECISION_POLL_MS   = 120000;
+const ROAD_POLL_MS       = 60000;    // 도로 새로고침 : 120초
+const DECISION_POLL_MS   = 60000;    // 권고 새로고침 : 120초
 
 // 가시 상태 튜닝용
 const LOCAL_TIMEOUT_MS = 1200;
