@@ -135,6 +135,25 @@ def _soft_housekeeping(force=False):
 
     _last_housekeep_ts = now
 
+# ✅ currentProfile 읽기 & 티맵 트래픽 사용 여부
+def _get_current_profile() -> str:
+    try:
+        v = params.get("currentProfile", encoding="utf8")
+        if v is not None:
+            return str(v).strip()
+    except Exception:
+        pass
+    try:
+        return str(load_params().get("currentProfile", "")).strip()
+    except Exception:
+        return ""
+
+def is_tmap_traffic_profile() -> bool:
+    s = _get_current_profile().lower()
+    # 'tmap', 't-map', '티맵' 포함시 티맵 트래픽 사용
+    return ("tmap" in s) or ("t-map" in s) or ("티맵" in s)
+
+
 def _prefilter_features_for_queue(features, lat, lon,
                                   topk=CANDIDATE_TOPK*2,
                                   radius_m=int(CANDIDATE_RADIUS_M*1.5)):
@@ -1353,6 +1372,12 @@ def traffic_fetcher(stop_evt):
 
         # ✅ 추가: 신호 없으면 대기/스킵 (get_current_gps() 폴백 좌표도 쓰지 않음)
         if not has_gps_signal():
+            if stop_evt.wait(1.0):
+                break
+            continue
+
+        # ✅ 추가: 프로파일이 티맵이 아니면 통신 금지
+        if not is_tmap_traffic_profile():
             if stop_evt.wait(1.0):
                 break
             continue
