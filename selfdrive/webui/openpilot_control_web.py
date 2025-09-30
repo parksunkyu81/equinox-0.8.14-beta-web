@@ -54,7 +54,7 @@ MEM_HOUSEKEEPING_INTERVAL_S = 60    # 주기적 소프트 클리어
 LRU_FORCE_CLEAR_INTERVAL_S = 1800   # 강제 lru_cache 비우기 주기(30분)
 
 # === Distance Advance (TR/DF 전역 보정) ===
-DISTANCE_ADVANCE_RATIO = 0.80  # 20% 앞당김 (0.80=20% 감소, 1.0=기본)
+DISTANCE_ADVANCE_RATIO = 0.90  # 20% 앞당김 (0.80=20% 감소, 1.0=기본)
 
 _last_housekeep_ts = 0.0
 _last_lru_clear_ts = 0.0
