@@ -479,7 +479,7 @@ function startGpsSSE(){
           return;
         }
         applyGpsToUI(undefined, "GPS 신호 없음!");
-        createProfileButtons("custom", getRoadCategoryFromGpsData(latestGpsData));
+        createProfileButtons("city_heavy", getRoadCategoryFromGpsData(latestGpsData));
         return;
       }
       latestGpsData = parsed;
