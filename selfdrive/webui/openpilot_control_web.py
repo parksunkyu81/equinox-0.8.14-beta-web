@@ -53,6 +53,9 @@ NAME_CACHE_SOFT_MAX = 2048          # _name_cache 소프트 상한 (현재 미�
 MEM_HOUSEKEEPING_INTERVAL_S = 60    # 주기적 소프트 클리어
 LRU_FORCE_CLEAR_INTERVAL_S = 1800   # 강제 lru_cache 비우기 주기(30분)
 
+# === Distance Advance (TR/DF 전역 보정) ===
+DISTANCE_ADVANCE_RATIO = 0.80  # 20% 앞당김 (0.80=20% 감소, 1.0=기본)
+
 _last_housekeep_ts = 0.0
 _last_lru_clear_ts = 0.0
 
@@ -153,6 +156,21 @@ def is_tmap_traffic_profile() -> bool:
     # 'tmap', 't-map', '티맵' 포함시 티맵 트래픽 사용
     return ("tmap" in s) or ("t-map" in s) or ("티맵" in s)
 
+def _apply_distance_advance(minTR_val: float, df_val: float, ratio: float = DISTANCE_ADVANCE_RATIO):
+    """
+    TR은 단순 비례 축소, DF는 1.0(민첩 기준)쪽으로 동일 비율 수축.
+    ratio=0.80이면 '20% 앞당김'을 의미.
+    """
+    try:
+        r = float(ratio)
+    except Exception:
+        r = 1.0
+    r = max(0.0, min(1.0, r))
+    # TR: 더 짧게 (비례 축소)
+    minTR_new = float(minTR_val) * r
+    # DF: 1.0을 기준으로 r배만큼만 남기기 (민첩 ↑, 코스트 ↓)
+    df_new = 1.0 + (float(df_val) - 1.0) * r
+    return minTR_new, df_new
 
 def _prefilter_features_for_queue(features, lat, lon,
                                   topk=CANDIDATE_TOPK*2,
@@ -1958,6 +1976,9 @@ def decide_params_from_traffic(tr):
     ped = _compute_pedal_overrides()
     df     = df    + float(ped.get("df_bias", 0.0))
     minTR  = minTR + float(ped.get("mintr_bias", 0.0))
+
+    # ---- 거리모드 20% 앞당김 (도심/고속 공통, TR/DF) --------------------
+    minTR, df = _apply_distance_advance(minTR, df, DISTANCE_ADVANCE_RATIO)
 
     # 고속도로 쾌속 / 고속 주행 시 과도 코스트 방지 (민첩 20% 상한 사용)
     if is_hw and speed_ok and speed >= 110 and cong <= 1:
