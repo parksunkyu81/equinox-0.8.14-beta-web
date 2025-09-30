@@ -918,7 +918,13 @@ async function saveCurrentState(profileName){
 
 const CITY_KEYS = ["city_heavy","city_free","auto_city"];
 const HIGHWAY_KEYS = ["highway_heavy","highway_free","auto_highway"];
-function getRoadCategoryFromGpsData(gps){ if (!gps) return null; return gps.isHighway ? "highway" : "city"; }
+
+function getRoadCategoryFromGpsData(gps){
+  // 도로 정보가 없으면 기본 "city" 처리
+  if (!gps || typeof gps.isHighway !== 'boolean') return "city";
+  return gps.isHighway ? "highway" : "city";
+}
+
 function allowedKeysFor(category){
   if (category === "city")    return [...CITY_KEYS, "tmap", "custom"];
   if (category === "highway") return [...HIGHWAY_KEYS, "tmap", "custom"];
@@ -2173,7 +2179,10 @@ async function onLoad(){
   HYDRATING = true;
 
   try {
-    createProfileButtons("custom", null);
+    //createProfileButtons("custom", null);
+    // 기본 카테고리 전달
+    createProfileButtons("custom", getRoadCategoryFromGpsData(latestGpsData));
+
     createButtons("dist_buttons", DIST_OPTIONS,  "AUTO");
     createButtons("accel_buttons", ACCEL_OPTIONS, "AUTO");
     createSelect("minTR_select",   MIN_TR_OPTIONS,    "1.0");
