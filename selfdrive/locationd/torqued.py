@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Equinox 2020 Diesel — Real-time Torque Estimator (Corner-Response & Centering, Cleaned)
-- Corner 즉응성 강화: 낮은 yaw-rate에서도 빠르게 감지/상승, 복원은 느리게
-- Straight blending 억제(워밍업/코너 중), 안전 밴드 내 임시 corner boost
-- Turn시 마찰 소폭 bump(정지마찰 돌파), 직선 주행 리센터링(왼쪽/오른쪽 붙음 완화)
-- Deterministic RNG, ring-buffer NPQueue, stratified sampling
-- L/R 커버리지·총량 기반 유효성 체크 + 데이터 충분 시 밴드 자동 축소
-- 세션 간 EMA 누적 저장
+Equinox 2020 Diesel — Real-time Torque Estimator (Corner-Response & Centering, Hardened)
+- Corner 즉응성 강화 + 직선 리센터링 강화
+- Saturation Guard: 끝단(±)으로 달라붙는 현상 억제
+- 좌/우 커버리지 불균형 보정, 소프트 데드존으로 중앙 정렬 안정화
 """
 
 import os
@@ -25,24 +22,24 @@ from selfdrive.swaglog import cloudlog
 from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 
 # =========================
-# Core tunables (no duplicates)
+# Core tunables
 # =========================
-HISTORY = 5.0                 # seconds kept for interpolation guards
+HISTORY = 5.0
 POINTS_PER_BUCKET = 1500
 
-MIN_POINTS_TOTAL = 2200       # corner dataset size target
+MIN_POINTS_TOTAL = 2200
 MIN_POINTS_TOTAL_QLOG = 700
 FIT_POINTS_TOTAL = 2200
 FIT_POINTS_TOTAL_QLOG = 700
 
-# === Equinox 2020 Diesel anchors ===
+# === Anchors ===
 LAT_ACCEL_FACTOR_ANCHOR = 3.15
 FRICTION_ANCHOR         = 0.185
 
 # === velocity thresholds (m/s) ===
-MIN_VEL_CURVE_MS    = 3.60    # ≥ 12.96 km/h: start collecting corners earlier
-MIN_VEL_MS          = 6.94    # ≥ 25 km/h: straight learning
-FREEZE_UPDATE_MS    = 4.50    # < 16.2 km/h: freeze filter updates
+MIN_VEL_CURVE_MS    = 3.60
+MIN_VEL_MS          = 6.94
+FREEZE_UPDATE_MS    = 4.50
 PARK_VEL_MS         = 0.30
 FREEZE_AFTER_STOP_S = 2.0
 
@@ -52,10 +49,10 @@ STRAIGHT_KEEP_PROB  = 0.06
 
 # === safety bands / conversion ===
 FRICTION_FACTOR   = 1.5
-FACTOR_SANITY     = 0.25      # ±25%
-FRICTION_SANITY   = 0.45      # ±45%
-OFFSET_SANITY_ABS = 0.45
-LAT_ACC_THRESHOLD = 3.5       # max |latacc| used for collection
+FACTOR_SANITY     = 0.25
+FRICTION_SANITY   = 0.45
+OFFSET_SANITY_ABS = 0.45  # 초기 상한(동적으로 더 줄임)
+LAT_ACC_THRESHOLD = 3.5
 
 # === buckets (L/R symmetric) ===
 STEER_BUCKET_BOUNDS = [
@@ -76,33 +73,42 @@ STRAIGHT_LATACC_MAX   = 0.27
 WARMUP_SECS = 30.0
 EMA_ALPHA   = 0.10
 
-# asymmetric adaptation (fast up in curves, slow down on straight)
+# asymmetric adaptation
 MIN_FILTER_DECAY      = 10
 MAX_FILTER_DECAY      = 250
 CURVE_YAWRATE_MIN     = 0.028
 CURVE_UP_FAST_MULT    = 0.32
 CURVE_DOWN_SLOW_MULT  = 1.80
-STRAIGHT_WARMUP_MAX_W = 0.32
+STRAIGHT_WARMUP_MAX_W = 0.50  # [FIX] 0.40 → 0.50, 직선 블렌딩 강화
 STEER_MIN_THRESHOLD   = 0.0045
 
-# corner boost (within dynamic bands)
-CURVE_BOOST_MAX       = 0.15   # up to +15% temporary factor bump
-CURVE_BOOST_YAW_REF   = 0.11   # scaling ref (~6.3°/s)
+# corner boost (within bands)
+CURVE_BOOST_MAX       = 0.15
+CURVE_BOOST_YAW_REF   = 0.11
 
-# friction bump on turn (within bands)
+# friction bump on turn
 FRICTION_CURVE_BUMP_MAX = 0.028
 
 # straight recentering (reduce left/right hug)
-RECENTER_SPEED_MIN_MS = 8.33   # ≥ 30 km/h
-RECENTER_YAW_MAX      = 0.020
-RECENTER_LATACC_MAX   = 0.10   # informational (gate if needed)
-RECENTER_GAIN         = 0.20   # offset *= (1 - 0.20) per update
+RECENTER_SPEED_MIN_MS = 8.33
+RECENTER_YAW_MAX      = 0.022  # [FIX] 소폭 완화
+RECENTER_LATACC_MAX   = 0.12   # informative
+RECENTER_GAIN         = 0.35   # [FIX] 0.20 → 0.35 더 강하게 중앙으로
+
+# === Saturation guard ===
+SAT_STEER_THRESH      = 0.52   # 양끝 버킷 근처
+SAT_WINDOW_SAMPLES    = 400    # 약 20초(20Hz 기준)
+SAT_RATIO_HIGH        = 0.10   # 10% 이상이면 개입 시작
+SAT_RATIO_SEVERE      = 0.25   # 25% 이상이면 강하게
+
+# soft deadzone for offset
+OFFSET_ZERO_DZ        = 0.02   # |offset| < 0.02 → 0
 
 MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # secs
 
-VERSION = 8  # corner boost + recentering
+VERSION = 9  # [FIX] saturation guard + stronger recentering + deadzone
 
 # =========================
 # Utils
@@ -119,6 +125,14 @@ def merge_with_cache(old_val, new_val, alpha=EMA_ALPHA):
 
 def _finite(val): return val is not None and np.isfinite(val)
 def _sanitize_num(val, fallback): return float(val) if _finite(val) else float(fallback)
+
+def signed_soft_deadzone(x: float, dz: float) -> float:
+  """[FIX] 작은 오프셋은 0으로 눌러 붙여 중앙 쏠림 방지."""
+  if not np.isfinite(x): return x
+  ax = abs(x)
+  if ax <= dz: return 0.0
+  # 부드럽게 이어지도록 선형 이동
+  return np.sign(x) * (ax - dz)
 
 # =========================
 # Ring buffer queue
@@ -155,15 +169,18 @@ class PointBuckets:
   def __len__(self):
     return sum(self.bucket_lengths())
 
-  def is_valid(self):
-    total_ok = self.__len__() >= self.min_points_total
-    bucket_ok = all(cur >= tgt for cur, tgt in zip(self.bucket_lengths(), self.min_pts))
-    # L/R coverage guard
+  def left_right_counts(self):
     left = right = 0
     for (low, high), q in zip(self.bounds, self.buckets):
       c = len(q)
       if high <= 0.0 or low < 0.0: left += c
       if low >= 0.0 or high > 0.0: right += c
+    return left, right
+
+  def is_valid(self):
+    total_ok = self.__len__() >= self.min_points_total
+    bucket_ok = all(cur >= tgt for cur, tgt in zip(self.bucket_lengths(), self.min_pts))
+    left, right = self.left_right_counts()
     coverage_ok = (left >= 0.2 * self.min_points_total) and (right >= 0.2 * self.min_points_total)
     return total_ok or (bucket_ok and coverage_ok)
 
@@ -251,9 +268,13 @@ class TorqueEstimator:
     self.last_is_frozen = False
     self.stop_freeze_until = 0.0
 
+    # [FIX] saturation tracker
+    self.sat_hits = deque(maxlen=SAT_WINDOW_SAMPLES)
+    self.sat_ratio = 0.0
+
     self.reset()
 
-    # initial filters (fast start)
+    # initial filters
     initial_params = {
       'latAccelFactor': self.offline_latAccelFactor,
       'latAccelOffset': 0.0,
@@ -272,13 +293,13 @@ class TorqueEstimator:
       return 0.0
     if vego is None:
       return 0.0
-    if vego < 15.0:   w = 0.10
-    elif vego < 30.0: w = 0.18
+    if vego < 15.0:   w = 0.12
+    elif vego < 30.0: w = 0.20
     else:             w = 0.32
     if (self.start_time is not None) and (t - self.start_time < WARMUP_SECS):
       w *= 1.5
       w = min(w, STRAIGHT_WARMUP_MAX_W)
-    return float(max(0.0, min(0.40, w)))
+    return float(max(0.0, min(0.50, w)))  # [FIX] 상한 0.50
 
   def get_restore_key(self, CP, version):
     which = CP.lateralTuning.which()
@@ -361,13 +382,19 @@ class TorqueEstimator:
     max_fric = (1.0 + friction_band) * self.offline_friction
     return min_factor, max_factor, min_fric, max_fric
 
+  def _dynamic_offset_cap(self):
+    """[FIX] 데이터 충분 시 오프셋 상한 축소(끝단 쏠림 방지)."""
+    enough = (len(self.corner_points) > 1.5 * self.min_points_total)
+    return self.max_offset_abs * (0.65 if enough else 1.0)
+
   def _coerce_params(self, latFactor, latOffset, friction):
     curF = _sanitize_num(self.filtered_params['latAccelFactor'].x, self.offline_latAccelFactor)
     curO = _sanitize_num(self.filtered_params['latAccelOffset'].x, 0.0)
     curR = _sanitize_num(self.filtered_params['frictionCoefficient'].x, self.offline_friction)
     min_factor, max_factor, min_fric, max_fric = self._dynamic_bands()
     latF = np.clip(_sanitize_num(latFactor, curF), min_factor, max_factor)
-    latO = np.clip(_sanitize_num(latOffset, curO), -self.max_offset_abs, self.max_offset_abs)
+    off_cap = self._dynamic_offset_cap()     # [FIX]
+    latO = np.clip(_sanitize_num(latOffset, curO), -off_cap, off_cap)
     fric = np.clip(_sanitize_num(friction, curR), min_fric, max_fric)
     return float(latF), float(latO), float(fric)
 
@@ -379,9 +406,10 @@ class TorqueEstimator:
 
   def is_sane(self, latF, latO, fric):
     minF, maxF, minR, maxR = self._dynamic_bands()
+    off_cap = self._dynamic_offset_cap()
     return (
       _finite(latF) and _finite(latO) and _finite(fric) and
-      (minF <= latF <= maxF) and (-self.max_offset_abs <= latO <= self.max_offset_abs) and
+      (minF <= latF <= maxF) and (-off_cap <= latO <= off_cap) and
       (minR <= fric <= maxR)
     )
 
@@ -427,6 +455,10 @@ class TorqueEstimator:
           steer = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque']))
         else:
           return
+
+        # [FIX] Saturation tracker 업데이트
+        self.sat_hits.append(1 if abs(steer) >= SAT_STEER_THRESH else 0)
+        self.sat_ratio = (sum(self.sat_hits) / len(self.sat_hits)) if len(self.sat_hits) > 12 else 0.0
 
         is_frozen = self._freeze_check(t, vego)
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
@@ -487,11 +519,22 @@ class TorqueEstimator:
       latO_blend = (1.0 - w) * latO_c + w * latO_s if np.isfinite(latO_c) and np.isfinite(latO_s) else latO_c
       fric_use   = fric_c
 
-      # Straight recentering (gently pull offset -> 0)
+      # [FIX] 좌/우 커버리지 불균형 시 오프셋 감쇠
+      L, R = self.corner_points.left_right_counts()
+      total_lr = max(1, L + R)
+      lr_bias = abs(L - R) / total_lr
+      if lr_bias > 0.30 and _finite(latO_blend):
+        latO_blend *= (1.0 - min(0.20 + 0.30 * (lr_bias - 0.30), 0.40))
+
+      # Straight recentering 강화
       yaw = abs(self.last_yaw_rate) if self.last_yaw_rate is not None else 0.0
       v   = self.last_vego if self.last_vego is not None else 0.0
-      if (v >= RECENTER_SPEED_MIN_MS) and (yaw < RECENTER_YAW_MAX) and (abs(latO_blend) < self.max_offset_abs):
+      if (v >= RECENTER_SPEED_MIN_MS) and (yaw < RECENTER_YAW_MAX) and _finite(latO_blend):
         latO_blend *= (1.0 - RECENTER_GAIN)
+
+      # [FIX] 소프트 데드존: 작은 오프셋은 0으로
+      if _finite(latO_blend):
+        latO_blend = signed_soft_deadzone(latO_blend, OFFSET_ZERO_DZ)
 
       # Corner boost (within bands) + friction bump
       if (v > MIN_VEL_CURVE_MS) and (yaw > CURVE_YAWRATE_MIN):
@@ -502,6 +545,15 @@ class TorqueEstimator:
         if _finite(fric_use):
           _, _, minR, maxR = self._dynamic_bands()
           fric_use = min(maxR, fric_use + FRICTION_CURVE_BUMP_MAX * intensity)
+
+      # [FIX] Saturation guard: 끝단 비율 높으면 즉시 중앙 당김 + 기울기 완화
+      if self.sat_ratio >= SAT_RATIO_HIGH:
+        pull = 0.25 if self.sat_ratio < SAT_RATIO_SEVERE else 0.40
+        if _finite(latO_blend):
+          latO_blend *= (1.0 - pull)
+        if _finite(latF_blend):
+          scale = 0.96 if self.sat_ratio < SAT_RATIO_SEVERE else 0.92
+          latF_blend *= scale
 
       # fill Raw
       if _finite(latF_blend): ltp.latAccelFactorRaw = float(latF_blend)
@@ -542,8 +594,9 @@ class TorqueEstimator:
 
     # filtered & clamped outputs
     minF, maxF, minR, maxR = self._dynamic_bands()
+    off_cap = self._dynamic_offset_cap()
     fF = float(np.clip(_sanitize_num(self.filtered_params['latAccelFactor'].x, self.offline_latAccelFactor), minF, maxF))
-    fO = float(np.clip(_sanitize_num(self.filtered_params['latAccelOffset'].x, 0.0), -self.max_offset_abs, self.max_offset_abs))
+    fO = float(np.clip(_sanitize_num(self.filtered_params['latAccelOffset'].x, 0.0), -off_cap, off_cap))
     fR = float(np.clip(_sanitize_num(self.filtered_params['frictionCoefficient'].x, self.offline_friction), minR, maxR))
 
     ltp.latAccelFactorFiltered = fF
@@ -553,6 +606,10 @@ class TorqueEstimator:
     ltp.bucketPoints = "[Corner]\n" + self.corner_points.show_bucket_status() + "[Straight]\n" + self.straight_points.show_bucket_status()
     ltp.decay = self.decay
     ltp.maxResets = self.resets
+
+    # [FIX] 모니터링용 메타
+    ltp.extra = f"sat_ratio={self.sat_ratio:.3f}, off_cap={off_cap:.3f}"
+
     return msg
 
 # =========================
@@ -601,7 +658,7 @@ def main(sm=None, pm=None):
         t = sm.logMonoTime[which] * 1e-9
         estimator.handle_log(t, which, sm[which])
 
-    # 4 Hz publish (DT_MDL=0.05 → 20 Hz; 5 frames ≈ 0.25 s)
+    # 4 Hz publish
     if sm.frame % 5 == 0:
       pm.send('liveTorqueParameters', estimator.get_msg(valid=sm.all_checks()))
 
