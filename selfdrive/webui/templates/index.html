@@ -946,10 +946,6 @@ function createProfileButtons(selectedProfileKey, category=null){
   console.log('selectedProfileKey : ', selectedProfileKey);
   console.log('isLiveGps : ', isLiveGps);
 
-  // GPS 신호 없음 경우에는 기본값 설정 (PSK)
-  if (isLiveGps === false) {
-    selectedProfileKey = "city_heavy";
-  }
 
   const container = document.getElementById("profile_buttons");
   if (!container) return;
