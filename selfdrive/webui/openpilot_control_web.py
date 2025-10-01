@@ -2153,7 +2153,7 @@ def _get_distance_advance_factor() -> float:
     v = max(-10, min(10, v))
     return 1.0 + (v / 100.0)
 
-def _apply_distance_advance(minTR, df, factor: float | None = None):
+def _apply_distance_advance(minTR, df, factor=None):
     """
     TR은 단순 곱, DF는 1.0 기준 상대 스케일로 반영.
       minTR' = minTR * factor
@@ -2162,7 +2162,7 @@ def _apply_distance_advance(minTR, df, factor: float | None = None):
     print("_apply_distance_advance : ========== 1")
     if factor is None:
         factor = _get_distance_advance_factor()
-        print("_apply_distance_advance : ========== 2 : ")
+        print("_apply_distance_advance : ========== 2 : ", factor)
     try:
         minTR = float(minTR) * float(factor)
     except Exception:
