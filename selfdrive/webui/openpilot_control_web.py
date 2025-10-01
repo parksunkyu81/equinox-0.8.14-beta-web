@@ -1857,7 +1857,7 @@ def decide_params_from_traffic(tr):
         except Exception:
             pass
         try:
-            df = 1.0 + (float(df) - 1.0) * float(factor)
+            df = float(df) * float(factor)
         except Exception:
             pass
         return minTR, df
