@@ -1867,8 +1867,8 @@ def decide_params_from_traffic(tr):
 
     f        = tr["features"][0]
     cong_raw = f.get("congestion", 0)
-    spd      = f.get("nearestSpeed", None) or f.get("speed", None)
-    dist     = f.get("distance", None)
+    spd      = f.get("nearestSpeed", None) or f.get("speed", None)  # ← TMAP 통행속도 우선
+    dist     = f.get("distance", None)                              # ← 구간 거리(가까운 세그먼트까지 m)
     rtyp     = f.get("roadType", None)
     ts       = f.get("updateTime", None)
     sname    = f.get("startNodeName")
@@ -1893,7 +1893,7 @@ def decide_params_from_traffic(tr):
 
     # ---- baseline table (튜닝) -----------------------------------------
     # 도심: 끼어들기 완화 위해 2~3단계 거리 프로파일을 한 단계 짧게
-    URBAN_TABLE = {
+    """URBAN_TABLE = {
         1: dict(d="MEDIUM", a="NORMAL",  min=1.35, min_cap=1.55, df=1.25, df_cap=1.35),
         2: dict(d="MEDIUM", a="TRAFFIC", min=1.55, min_cap=1.75, df=1.45, df_cap=1.55),  # LONG→MEDIUM
         3: dict(d="MEDIUM", a="TRAFFIC", min=1.85, min_cap=2.05, df=1.70, df_cap=1.85),  # LONG→MEDIUM, ECO→TRAFFIC
@@ -1904,6 +1904,28 @@ def decide_params_from_traffic(tr):
         2: dict(d="LONG", a="TRAFFIC", min=1.80, min_cap=1.95, df=1.60, df_cap=1.65),
         3: dict(d="LONG", a="ECO",     min=2.00, min_cap=2.15, df=1.80, df_cap=1.95),
         4: dict(d="LONG", a="ECO",     min=2.20, min_cap=2.35, df=2.00, df_cap=2.15),
+    }"""
+
+    URBAN_TABLE = {
+        # 혼잡 1(원활): 가속 SPORT로 더 즉답, 간격/보수성 살짝 완화
+        1: dict(d="MEDIUM", a="SPORT", min=1.25, min_cap=1.45, df=1.15, df_cap=1.25),
+        # 혼잡 2(서행): 가속 NORMAL, 여유는 여전히 MEDIUM 유지
+        2: dict(d="MEDIUM", a="NORMAL", min=1.45, min_cap=1.65, df=1.30, df_cap=1.45),
+        # 혼잡 3(지체): 저속 합류 대응 위해 간격은 기존보다 0.15↓, df도 0.15↓
+        3: dict(d="MEDIUM", a="TRAFFIC", min=1.70, min_cap=1.90, df=1.55, df_cap=1.70),
+        # 혼잡 4(정체): 안전 버퍼 유지. 다만 df/캡을 한 스텝 낮춰 과감속 줄임
+        4: dict(d="LONG", a="TRAFFIC", min=1.95, min_cap=2.15, df=1.80, df_cap=1.95),
+    }
+
+    HW_TABLE = {
+        # 고속 원활: SPORT로 추월/합류 즉답성↑, 간격/df는 한 단계 완화
+        1: dict(d="LONG", a="SPORT", min=1.50, min_cap=1.70, df=1.30, df_cap=1.40),
+        # 고속 서행: NORMAL로 유지(너무 예민하지 않게), 소폭 완화
+        2: dict(d="LONG", a="NORMAL", min=1.70, min_cap=1.90, df=1.50, df_cap=1.60),
+        # 고속 지체: ECO 대신 TRAFFIC(응답성 확보), df/간격은 기존 대비 0.10~0.15↓
+        3: dict(d="LONG", a="TRAFFIC", min=1.90, min_cap=2.05, df=1.70, df_cap=1.85),
+        # 고속 정체: 안전 프레임은 유지하되 과감속 완화
+        4: dict(d="LONG", a="TRAFFIC", min=2.10, min_cap=2.25, df=1.90, df_cap=2.05),
     }
 
     # ---- congestion blending (완화) -------------------------------------
