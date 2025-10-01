@@ -1021,6 +1021,11 @@ function applyProfile(name, categoryHint=null){
 
   createProfileButtons(name, categoryHint ?? lastRoadCategory);
 
+  // 티맵 진입 시, 이전 자동적용 키를 초기화(재진입에도 재적용되도록)
+  if (name === 'tmap') {
+    lastAppliedDecisionKey = null;
+  }
+
   if (!p) {
     toggleTmapUI(false);
     decisionApplied = false;
@@ -1051,6 +1056,8 @@ function applyProfile(name, categoryHint=null){
   } else {
     decisionApplied = false;
     setApplyButtonActive(false);
+    // 티맵에서 벗어날 때도 초기화(다음 진입 때 확실히 재적용)
+    lastAppliedDecisionKey = null;
   }
 
   saveCurrentState(name);
@@ -1556,7 +1563,7 @@ function normalizeDecisionFromServer(j){
     accelProfile:    canonicalAccel(src.accelProfile ?? src.AccelControl ?? src.accel ?? src.accel_mode),
     distanceProfile: canonicalDistance(src.distanceProfile ?? src.DynamicTRGap ?? src.distance ?? src.distance_mode),
     minTR:           String(src.minTR ?? src.min_tr ?? src.minTr ?? '1.0'),
-    globalDfMod:     String(src.globalDfMod ?? src.tr_safety_scale ?? src.dfmod ?? src.global_df ?? '1.0'),
+    globalDfMod:     String(src.globalDfMod ?? src.tr_safety_scale ?? src.dfmod ?? src.global_df_mod ?? src.global_df ?? '1.0'),
     basis:           j.basis || j.roadStatus || j.traffic || j.traffic_status || src.basis || src.roadStatus || j.features?.[0] || null
   };
 }
@@ -1669,6 +1676,8 @@ function toggleTmapUI(show){
   }
   if (show) {
     if (!lastDecision) restoreCachedDecision();
+    // 티맵 섹션을 보일 때마다 재적용 키 초기화
+    lastAppliedDecisionKey = null;
     enableTrafficPolling();
     // ★ 추가: 캐시된 권고가 있으면 즉시 셀렉트/버튼에 반영
     tryAutoApplyIfPossible('toggle');
@@ -1952,8 +1961,20 @@ function tryAutoApplyIfPossible(source){
     source === 'road';        // 도로상태 수신 직후
   if (!bypassFreeze && Date.now() < selectionFreezeUntil) return;
    const key = `${lastDecision.accelProfile}|${lastDecision.distanceProfile}|${lastDecision.minTR}|${lastDecision.globalDfMod}`;
-  if (key === lastAppliedDecisionKey) return;
-  autoApplyTmap(key);
+
+  // 현재 UI가 이미 권고와 동일하면 스킵, 아니면 키가 같아도 재적용
+  const cs = getCurrentState();
+  const alreadyApplied =
+    normalize(cs.accelProfile)    === normalize(lastDecision.accelProfile) &&
+    normalize(cs.distanceProfile) === normalize(lastDecision.distanceProfile) &&
+    String(cs.minTR)              === String(lastDecision.minTR) &&
+    String(cs.globalDfMod)        === String(lastDecision.globalDfMod);
+
+  if (alreadyApplied) {
+    lastAppliedDecisionKey = key;
+    return;
+  }
+ autoApplyTmap(key);
 }
 
 function startBackgroundWorker(){
