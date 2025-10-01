@@ -1831,6 +1831,39 @@ def decide_params_from_traffic(tr):
             "applyEnabled": False
         }
 
+    def _get_distance_advance_factor() -> float:
+        """
+        params.json 의 DistanceAdvanceRatio(-10~+10)를 0.90~1.10 배율로 환산.
+        예) -10 -> 0.90, 0 -> 1.00, +10 -> 1.10
+        """
+        try:
+            v = load_params().get("DistanceAdvanceRatio", 0)
+            v = int(float(v))
+        except Exception:
+            v = 0
+        v = max(-10, min(10, v))
+        return 1.0 + (v / 100.0)
+
+    def _apply_distance_advance(minTR, df, factor=None):
+        """
+        TR은 단순 곱, DF는 1.0 기준 상대 스케일로 반영.
+          minTR' = minTR * factor
+          df'    = 1.0 + (df - 1.0) * factor
+        """
+        print("_apply_distance_advance : ========== 1")
+        if factor is None:
+            factor = _get_distance_advance_factor()
+            print("_apply_distance_advance : ========== 2 : ", factor)
+        try:
+            minTR = float(minTR) * float(factor)
+        except Exception:
+            pass
+        try:
+            df = 1.0 + (float(df) - 1.0) * float(factor)
+        except Exception:
+            pass
+        return minTR, df
+
     def _speed_congestion(speed_kph, is_hw):
         if speed_kph is None: return 0  # 자료없음
         v = max(0.0, float(speed_kph))
@@ -2139,39 +2172,6 @@ def decide_params_from_traffic(tr):
         "pedal":           ped,
         "dyntr":           dyn,
     }
-
-def _get_distance_advance_factor() -> float:
-    """
-    params.json 의 DistanceAdvanceRatio(-10~+10)를 0.90~1.10 배율로 환산.
-    예) -10 -> 0.90, 0 -> 1.00, +10 -> 1.10
-    """
-    try:
-        v = load_params().get("DistanceAdvanceRatio", 0)
-        v = int(float(v))
-    except Exception:
-        v = 0
-    v = max(-10, min(10, v))
-    return 1.0 + (v / 100.0)
-
-def _apply_distance_advance(minTR, df, factor=None):
-    """
-    TR은 단순 곱, DF는 1.0 기준 상대 스케일로 반영.
-      minTR' = minTR * factor
-      df'    = 1.0 + (df - 1.0) * factor
-    """
-    print("_apply_distance_advance : ========== 1")
-    if factor is None:
-        factor = _get_distance_advance_factor()
-        print("_apply_distance_advance : ========== 2 : ", factor)
-    try:
-        minTR = float(minTR) * float(factor)
-    except Exception:
-        pass
-    try:
-        df = 1.0 + (float(df) - 1.0) * float(factor)
-    except Exception:
-        pass
-    return minTR, df
 
 
 def _rate_limit_seconds():
