@@ -153,6 +153,7 @@ def _get_current_profile() -> str:
 
 def is_tmap_traffic_profile() -> bool:
     s = _get_current_profile().lower()
+    print("=============================== TMAP ========================== : ", s)
     # 'tmap', 't-map', '티맵' 포함시 티맵 트래픽 사용
     return ("tmap" in s) or ("t-map" in s) or ("티맵" in s)
 
