@@ -79,7 +79,7 @@ RG_AHEAD_M            = 20  # 진행방향 앞쪽 샘플 거리(m)
 RG_MAJ_DIST           = (40, 100, 200)  # 다수결 샘플 지점들(±m)
 
 # === Distance Advance (TR/DF 전역 보정) ===
-DISTANCE_ADVANCE_RATIO = 0.80  # 20% 앞당김 (0.80=20% 감소, 1.0=기본)
+DISTANCE_ADVANCE_RATIO = 1.00  # DEF
 # ===============================================================================#
 
 def _read_meminfo_kb():
@@ -1912,9 +1912,9 @@ def decide_params_from_traffic(tr):
         # 혼잡 2(서행): 가속 NORMAL, 여유는 여전히 MEDIUM 유지
         2: dict(d="MEDIUM", a="NORMAL", min=1.45, min_cap=1.65, df=1.30, df_cap=1.45),
         # 혼잡 3(지체): 저속 합류 대응 위해 간격은 기존보다 0.15↓, df도 0.15↓
-        3: dict(d="MEDIUM", a="TRAFFIC", min=1.70, min_cap=1.90, df=1.55, df_cap=1.70),
+        3: dict(d="MEDIUM", a="TRAFFIC", min=1.60, min_cap=1.80, df=1.45, df_cap=1.60),
         # 혼잡 4(정체): 안전 버퍼 유지. 다만 df/캡을 한 스텝 낮춰 과감속 줄임
-        4: dict(d="LONG", a="TRAFFIC", min=1.95, min_cap=2.15, df=1.80, df_cap=1.95),
+        4: dict(d="LONG", a="TRAFFIC", min=1.75, min_cap=1.90, df=1.55, df_cap=1.70),
     }
 
     HW_TABLE = {
