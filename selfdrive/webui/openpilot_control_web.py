@@ -2051,15 +2051,21 @@ def decide_params_from_traffic(tr):
 
             base_boost = int(ped.get("accelBoost", 0) or 0)
             ped["accelBoost"] = max(base_boost, int(round(1.2 * 15)))  # 18
-            try: ga = float(ped.get("GlideAggressiveness", 0.5))
-            except Exception: ga = 0.5
-            ped["GlideAggressiveness"] = f"{min(ga, 0.35):.2f}"       # 0.40→0.35
-            try: jl = float(ped.get("JerkLimit", 2.5))
-            except Exception: jl = 2.5
-            ped["JerkLimit"] = f"{max(jl, 2.80):.2f}"                  # 2.40→2.80 (+~20%)
-            try: ab = float(ped.get("AgilityBump", 0.02))
-            except Exception: ab = 0.02
-            ped["AgilityBump"] = f"{max(ab, 0.12):.2f}"                # 0.10→0.12
+            try:
+                ga = float(ped.get("GlideAggressiveness", 0.5))
+            except Exception:
+                ga = 0.5
+            ped["GlideAggressiveness"] = f"{min(ga, 0.35):.2f}"  # 0.40→0.35
+            try:
+                jl = float(ped.get("JerkLimit", 2.5))
+            except Exception:
+                jl = 2.5
+            ped["JerkLimit"] = f"{max(jl, 2.80):.2f}"  # 2.40→2.80 (+~20%)
+            try:
+                ab = float(ped.get("AgilityBump", 0.02))
+            except Exception:
+                ab = 0.02
+            ped["AgilityBump"] = f"{max(ab, 0.12):.2f}"  # 0.10→0.12
 
         else:
             # 8~25km/h: 한 단계만 완화 + 민첩 +20%
@@ -2072,53 +2078,23 @@ def decide_params_from_traffic(tr):
 
             base_boost = int(ped.get("accelBoost", 0) or 0)
             ped["accelBoost"] = max(base_boost, int(round(1.2 * 10)))  # 12
-            try: ga = float(ped.get("GlideAggressiveness", 0.5))
-            except Exception: ga = 0.5
-            ped["GlideAggressiveness"] = f"{min(ga, 0.45):.2f}"        # 0.50→0.45
-            try: jl = float(ped.get("JerkLimit", 2.5))
-            except Exception: jl = 2.5
-            ped["JerkLimit"] = f"{max(jl, 2.60):.2f}"                  # 2.20→2.60
-            try: ab = float(ped.get("AgilityBump", 0.02))
-            except Exception: ab = 0.02
-            ped["AgilityBump"] = f"{max(ab, 0.10):.2f}"                # 0.08→0.10
-
-        # === [추가] TMAP 혼잡도 기반: TR/DF만 25% 축소 + 저속에서는 가속부스트 롤백 ===
-        if is_tmap_traffic_profile():
-            # 1) 값 축소 (TR/DF만)
-            minTR *= DISTANCE_ADVANCE_RATIO
-            df = 1.0 + (df - 1.0) * DISTANCE_ADVANCE_RATIO
-
-            # 2) 저속 구간이면, 아래쪽 가속모드/페달 부스트가 붙지 않도록 원복
-            if speed_ok and speed < 25.0:
-                # 가속모드는 표 기반 원본으로 고정
-                aprof = aprof_base
-
-                # 페달 파라미터는 '기본보다 더 공격적'으로 올라가지 않게 캡
-                try:
-                    cur_boost = int(ped.get("accelBoost", 0) or 0)
-                    base_boost = int(ped_base.get("accelBoost", 0) or 0)
-                    ped["accelBoost"] = min(cur_boost, base_boost)
-                except Exception:
-                    ped["accelBoost"] = ped_base.get("accelBoost", 0)
-
-                # GlideAggressiveness는 낮아지면 공격적이라 기본 이상으로 유지
-                try:
-                    ga_now = float(ped.get("GlideAggressiveness", ped_base.get("GlideAggressiveness", 0.5)))
-                    ga_base = float(ped_base.get("GlideAggressiveness", ga_now))
-                    ped["GlideAggressiveness"] = f"{max(ga_now, ga_base):.2f}"
-                except Exception:
-                    ped["GlideAggressiveness"] = ped_base.get("GlideAggressiveness", "0.50")
-
-                # Jerk/AgilityBump는 기본보다 더 커지지 않게 캡(가속 날카로움 억제)
-                for key in ("JerkLimit", "AgilityBump"):
-                    try:
-                        now_v = float(ped.get(key, ped_base.get(key, 0.0)))
-                        base_v = float(ped_base.get(key, now_v))
-                        ped[key] = f"{min(now_v, base_v):.2f}"
-                    except Exception:
-                        ped[key] = ped_base.get(key)
-
-    minTR, df = _apply_distance_advance(minTR, df)  # 가중치 설정 (20251001)
+            try:
+                ga = float(ped.get("GlideAggressiveness", 0.5))
+            except Exception:
+                ga = 0.5
+            ped["GlideAggressiveness"] = f"{min(ga, 0.45):.2f}"  # 0.50→0.45
+            try:
+                jl = float(ped.get("JerkLimit", 2.5))
+            except Exception:
+                jl = 2.5
+            ped["JerkLimit"] = f"{max(jl, 2.60):.2f}"  # 2.20→2.60
+            try:
+                ab = float(ped.get("AgilityBump", 0.02))
+            except Exception:
+                ab = 0.02
+            ped["AgilityBump"] = f"{max(ab, 0.10):.2f}"  # 0.08→0.10
+    else:
+        minTR, df = _apply_distance_advance(minTR, df)  # 가중치 설정 (20251001)
 
     # 최종 안전 클램프
     try:
