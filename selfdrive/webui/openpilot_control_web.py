@@ -156,21 +156,6 @@ def is_tmap_traffic_profile() -> bool:
     # 'tmap', 't-map', '티맵' 포함시 티맵 트래픽 사용
     return ("tmap" in s) or ("t-map" in s) or ("티맵" in s)
 
-def _apply_distance_advance(minTR_val: float, df_val: float, ratio: float = DISTANCE_ADVANCE_RATIO):
-    """
-    TR은 단순 비례 축소, DF는 1.0(민첩 기준)쪽으로 동일 비율 수축.
-    ratio=0.80이면 '20% 앞당김'을 의미.
-    """
-    try:
-        r = float(ratio)
-    except Exception:
-        r = 1.0
-    r = max(0.0, min(1.0, r))
-    # TR: 더 짧게 (비례 축소)
-    minTR_new = float(minTR_val) * r
-    # DF: 1.0을 기준으로 r배만큼만 남기기 (민첩 ↑, 코스트 ↓)
-    df_new = 1.0 + (float(df_val) - 1.0) * r
-    return minTR_new, df_new
 
 def _prefilter_features_for_queue(features, lat, lon,
                                   topk=CANDIDATE_TOPK*2,
