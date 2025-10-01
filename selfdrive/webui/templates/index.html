@@ -1374,10 +1374,10 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
 
   detailsDiv.innerHTML = `
     <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
-    <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance" style="color:#fff;">${state.distanceProfile}</span><br>
+    <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance" style="color:#fff;">${state.distanceProfile}</span> &nbsp;
+    <strong style="color:orange;">Advance:</strong> <span id="profile_dar" style="color:#fff;">0%</span><br>
     <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel" style="color:#fff;">${state.accelProfile}</span> &nbsp;
     <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost" style="color:#fff;">${accelBoostVal}%</span><br>
-    <strong style="color:orange;">Distance Advance:</strong> <span id="profile_dar" style="color:#fff;">0%</span><br>
     <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span> &nbsp;
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
     <strong style="color:orange;">Filters:</strong>
