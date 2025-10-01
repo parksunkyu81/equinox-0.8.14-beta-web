@@ -1080,8 +1080,8 @@ function applyProfile(name, categoryHint=null){
 }
 
 // ===== distanceAdvanceRatio (DAR) =====
-const DAR_MIN = -10;
-const DAR_MAX =  10;
+const DAR_MIN = -20;
+const DAR_MAX =  20;
 
 function clampInt(n, min, max){ return Math.min(max, Math.max(min, (parseInt(n,10)||0))); }
 function signedPercent(n){ return (n>0? `+${n}%` : `${n}%`); }

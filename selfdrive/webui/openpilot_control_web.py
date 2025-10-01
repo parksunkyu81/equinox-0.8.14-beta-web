@@ -1969,8 +1969,6 @@ def decide_params_from_traffic(tr):
     else:
         cong = max(cong_api, cong_speed)
 
-    print("=============================== TMAP ========================== 2")
-
 
     # “내 속도 우선” 강화
     # “실제 저속(≤20km/h) + 신선·근접 데이터일 때 혼잡도를 더 높게 잡는” 기능 (PSK)
