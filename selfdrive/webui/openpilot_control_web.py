@@ -2162,7 +2162,7 @@ def _apply_distance_advance(minTR, df, factor: float | None = None):
     print("_apply_distance_advance : ========== 1")
     if factor is None:
         factor = _get_distance_advance_factor()
-        print("_apply_distance_advance : ========== 2 : ", factor)
+        print("_apply_distance_advance : ========== 2 : ")
     try:
         minTR = float(minTR) * float(factor)
     except Exception:
