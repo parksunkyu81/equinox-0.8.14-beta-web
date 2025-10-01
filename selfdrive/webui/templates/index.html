@@ -1080,6 +1080,55 @@ function applyProfile(name, categoryHint=null){
   selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
 }
 
+// ===== distanceAdvanceRatio (DAR) =====
+const DAR_MIN = -10;
+const DAR_MAX =  10;
+
+function clampInt(n, min, max){ return Math.min(max, Math.max(min, (parseInt(n,10)||0))); }
+function signedPercent(n){ return (n>0? `+${n}%` : `${n}%`); }
+
+function setDistanceAdvanceRatioUI(n){
+  const v = clampInt(n, DAR_MIN, DAR_MAX);
+  const el = document.getElementById('distanceAdvanceRatio_slider');
+  const lab = document.getElementById('dar_value');
+  if (el){ el.value = String(v); colorizeSlider(el); }
+  if (lab){ lab.textContent = signedPercent(v); }
+  // 프로필 상세 배지 갱신
+  const pd = document.getElementById('profile_dar');
+  if (pd) pd.textContent = signedPercent(v);
+}
+
+async function saveDistanceAdvanceRatio(n){
+  const v = clampInt(n, DAR_MIN, DAR_MAX);
+  // postParamsMerge는 허용 키만 서버에 보냅니다. (아래 #3에서 허용 목록에 추가함)
+  try { await postParamsMerge({ DistanceAdvanceRatio: v }); } catch(_) {
+    // 폴백
+    try {
+      const r = await fetch('/update_params', {
+        method: 'POST',
+        headers: { 'Content-Type':'application/json' },
+        body: JSON.stringify({ DistanceAdvanceRatio: v })
+      });
+      if (!r.ok) throw new Error(r.status);
+    } catch(e){}
+  }
+}
+
+function bindDistanceAdvanceRatio(){
+  const el = document.getElementById('distanceAdvanceRatio_slider');
+  if (!el) return;
+  // 즉시 미리보기(색/수치)
+  el.addEventListener('input', ()=>{
+    const v = clampInt(el.value, DAR_MIN, DAR_MAX);
+    setDistanceAdvanceRatioUI(v);
+  });
+  // 값 확정 시 저장
+  el.addEventListener('change', async ()=>{
+    const v = clampInt(el.value, DAR_MIN, DAR_MAX);
+    await saveDistanceAdvanceRatio(v);
+  });
+}
+
 let lastDecisionAt = 0;
 const DECISION_MIN_GAP_MS = Math.floor(DECISION_POLL_MS * 0.92);
 
@@ -1314,6 +1363,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance" style="color:#fff;">${state.distanceProfile}</span><br>
     <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel" style="color:#fff;">${state.accelProfile}</span> &nbsp;
     <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost" style="color:#fff;">${accelBoostVal}%</span><br>
+    <strong style="color:orange;">Distance Advance:</strong> <span id="profile_dar" style="color:#fff;">0%</span><br>
     <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span> &nbsp;
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
     <strong style="color:orange;">Filters:</strong>
@@ -1336,12 +1386,15 @@ function refreshFilterBadges(){
   const agilityVal = document.getElementById("agility_select_adv")?.value ?? "-";
   const glideVal   = document.getElementById("glide_select_adv")?.value ?? "-";
   const jerkVal    = document.getElementById("jerk_select_adv")?.value ?? "-";
+  const darEl = document.getElementById('distanceAdvanceRatio_slider');
+  const pd = document.getElementById('profile_dar');
   const a = document.getElementById("profile_agility");
   const g = document.getElementById("profile_glide");
   const j = document.getElementById("profile_jerk");
   if (a) a.textContent = `Agility ${agilityVal}`;
   if (g) g.textContent = `Glide ${glideVal}`;
   if (j) j.textContent = `Jerk ${jerkVal}`;
+  if (pd && darEl) pd.textContent = signedPercent(clampInt(darEl.value, DAR_MIN, DAR_MAX));
 }
 
 let driverFailCount = 0;
@@ -2138,7 +2191,8 @@ window.addEventListener('beforeunload', ()=>{
 
 const PARAM_ALLOWED = new Set([
   'AccelControl','DynamicTRGap','minTR','globalDfMod',
-  'AccelBoost','AgilityBump','GlideAggressiveness','JerkLimit'
+  'AccelBoost','AgilityBump','GlideAggressiveness','JerkLimit',
+  'DistanceAdvanceRatio'
 ]);
 const PARAM_ALIAS = {
   accelboost: 'AccelBoost',
@@ -2265,6 +2319,12 @@ async function onLoad(){
       if (r.ok) params = await r.json();
     }catch(_){}
 
+    if (params && Object.prototype.hasOwnProperty.call(params, 'distanceAdvanceRatio')) {
+      setDistanceAdvanceRatioUI(parseInt(params.distanceAdvanceRatio, 10));
+    } else {
+      setDistanceAdvanceRatioUI(0);
+    }
+
     if (params){
       const boost = pickAccelBoost(params);
       const sel = document.getElementById("accelBoost_select");
@@ -2274,6 +2334,7 @@ async function onLoad(){
       if ('AgilityBump' in params)         snapToExistingOption('agility_select_adv', params.AgilityBump, 2);
       if ('GlideAggressiveness' in params) snapToExistingOption('glide_select_adv',   params.GlideAggressiveness, 2);
       if ('JerkLimit' in params)           snapToExistingOption('jerk_select_adv',    params.JerkLimit, 2);
+
 
       const state = {
         distanceProfile: canonicalDistance(params.DynamicTRGap || "AUTO"),
@@ -2307,6 +2368,7 @@ async function onLoad(){
     }
 
     bindAccelBoost();
+    bindDistanceAdvanceRatio();
 
     switchPollingForVisibility();
 
