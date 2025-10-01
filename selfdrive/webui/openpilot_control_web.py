@@ -2123,6 +2123,7 @@ def decide_params_from_traffic(tr):
                     except Exception:
                         ped[key] = ped_base.get(key)
 
+    minTR, df = _apply_distance_advance(minTR, df)  # 가중치 설정 (20251001)
 
     # 최종 안전 클램프
     try:
