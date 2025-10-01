@@ -473,7 +473,7 @@ class Controls:
 
             STOP_KPH = 1.0  # 완전 정지 판정 임계
             MIN_HOLD_S = 0.40  # 이 시간 이상 정지 유지해야 '정지'로 인정
-            LAUNCH_MAX_S = 2.50  # 출발 후 최대 부스트 지속 시간 (DEF : 1.50)
+            LAUNCH_MAX_S = 3.50  # 출발 후 최대 부스트 지속 시간 (DEF : 1.50)
             FADE_OUT_KPH = 22.0  # 이 속도까지 1.15→1.00 선형 감쇠 (DEF : 12.0km)
             LAUNCH_BOOST = 1.20  # 요청: +15% (DEF : 1.15)
 
