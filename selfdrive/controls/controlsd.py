@@ -433,9 +433,6 @@ class Controls:
         v_kph = v_mps * 3.6
 
         # --- 레벨/속도 기반 베이스 게인(EB 레벨↑ → 억제↑, 저속일수록 억제↑) ---
-        # 레벨1: ≈ 0.95(저속) ~ 0.98(고속)
-        # 레벨2: ≈ 0.90 ~ 0.96
-        # 레벨3: ≈ 0.85 ~ 0.95
         base_gain = 1.0 if eb_level == 0 else self._speed_scaled_pedal_gain(eb_level, v_kph)
 
         # --- EB coupling: ON 감쇠/ OFF 소프트 리커버리 ---
