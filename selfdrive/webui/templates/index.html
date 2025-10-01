@@ -1140,6 +1140,7 @@ function bindDistanceAdvanceRatio(){
   el.addEventListener('change', async ()=>{
     const v = clampInt(el.value, DAR_MIN, DAR_MAX);
     await saveDistanceAdvanceRatio(v);
+    window.location.reload();   // ✅ 슬라이더 변경 후 즉시 페이지 리로드
   });
 }
 
