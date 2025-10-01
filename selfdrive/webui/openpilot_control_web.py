@@ -53,9 +53,6 @@ NAME_CACHE_SOFT_MAX = 2048          # _name_cache 소프트 상한 (현재 미�
 MEM_HOUSEKEEPING_INTERVAL_S = 60    # 주기적 소프트 클리어
 LRU_FORCE_CLEAR_INTERVAL_S = 1800   # 강제 lru_cache 비우기 주기(30분)
 
-# === Distance Advance (TR/DF 전역 보정) ===
-# DISTANCE_ADVANCE_RATIO = 0.90  # 20% 앞당김 (0.80=20% 감소, 1.0=기본)
-
 _last_housekeep_ts = 0.0
 _last_lru_clear_ts = 0.0
 
@@ -80,6 +77,9 @@ RG_ROUND_DIGITS_URBAN = 6   # 도심은 정밀도↑ (≈ 0.11 m)
 RG_ROUND_DIGITS_HW    = 5   # 고속은 캐시 효율 우선
 RG_AHEAD_M            = 20  # 진행방향 앞쪽 샘플 거리(m)
 RG_MAJ_DIST           = (40, 100, 200)  # 다수결 샘플 지점들(±m)
+
+# === Distance Advance (TR/DF 전역 보정) ===
+DISTANCE_ADVANCE_RATIO = 0.85  # 20% 앞당김 (0.80=20% 감소, 1.0=기본)
 # ===============================================================================#
 
 def _read_meminfo_kb():
@@ -2030,8 +2030,8 @@ def decide_params_from_traffic(tr):
         # === [추가] TMAP 혼잡도 기반: TR/DF만 25% 축소 + 저속에서는 가속부스트 롤백 ===
         if is_tmap_traffic_profile():
             # 1) 값 축소 (TR/DF만)
-            minTR *= 0.80
-            df = 1.0 + (df - 1.0) * 0.80
+            minTR *= DISTANCE_ADVANCE_RATIO
+            df = 1.0 + (df - 1.0) * DISTANCE_ADVANCE_RATIO
 
             # 2) 저속 구간이면, 아래쪽 가속모드/페달 부스트가 붙지 않도록 원복
             if speed_ok and speed < 25.0:
