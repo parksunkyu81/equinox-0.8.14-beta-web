@@ -335,6 +335,8 @@ class Controls:
         """
         레벨/환경별 a_max, jerk_max (m/s^2, m/s^3).
         속도에 따라 선형 보간(30/60/100 기준을 45/80/110 보간구간으로 근사).
+        레벨·도로·속도를 보고, 가속/감속 최대치와 가속변화율 한계를 부드럽게 정해
+        급격한 명령을 막고 승차감·안정성을 확보하는 안전 커브를 만들어 줍니다.
         """
         CAP = {
             1: {"CITY": dict(a=(1.0, 1.1, 1.2), jerk=0.6),
@@ -367,6 +369,30 @@ class Controls:
         if da < -lim:
             return self._to_float(prev) - lim
         return self._to_float(curr)
+
+    def _eb_strength_scale(self, level: int, v_kph: float) -> float:
+        """
+        EB ON일 때 레벨·속도별 추가 감쇠 스케일(1.0보다 작음).
+        - 저속일수록 더 강하게 억제(= 더 작은 값), 고속으로 갈수록 조금 완화.
+        - Level1: [0.94(저속) → 0.97(고속)]
+        - Level2: [0.90       → 0.94]
+        - Level3: [0.86       → 0.92]
+        """
+        try:
+            vk = float(v_kph)
+        except Exception:
+            vk = 0.0
+        vk = max(0.0, vk)
+
+        if level == 1:
+            lo, hi = 0.90, 0.94
+        elif level == 2:
+            lo, hi = 0.86, 0.92
+        else:
+            lo, hi = 0.82, 0.90
+
+        # 0 km/h → lo (강하게), 120 km/h → hi (약하게)
+        return self._lerp(vk, 0.0, 120.0, lo, hi)
 
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
@@ -406,7 +432,10 @@ class Controls:
             v_mps = self._to_float(getattr(self, "v_ego", 0.0), 0.0)
         v_kph = v_mps * 3.6
 
-        # --- 레벨별 기본 스케일 ---
+        # --- 레벨/속도 기반 베이스 게인(EB 레벨↑ → 억제↑, 저속일수록 억제↑) ---
+        # 레벨1: ≈ 0.95(저속) ~ 0.98(고속)
+        # 레벨2: ≈ 0.90 ~ 0.96
+        # 레벨3: ≈ 0.85 ~ 0.95
         base_gain = 1.0 if eb_level == 0 else self._speed_scaled_pedal_gain(eb_level, v_kph)
 
         # --- EB coupling: ON 감쇠/ OFF 소프트 리커버리 ---
@@ -431,9 +460,10 @@ class Controls:
         # --- 최종 게인 및 가드 ---
         final_gain = base_gain * eb_gain * soft_gain
 
-        # === [ADD] EB 강도 +10%: EB가 켜져 있고 (1~3단계)일 때 최종 게인을 0.90배 ===
+        # [STRONGER EB] 레벨·속도별 추가 감쇠 + 기존 0.90 → 0.88로 강화
         if engine_brake_on and 1 <= eb_level <= 3:
-            final_gain *= 0.90
+            final_gain *= self._eb_strength_scale(eb_level, v_kph)  # 레벨·속도별 추가 억제
+            final_gain *= 0.88  # 기존 0.90보다 2%p 더 강하게
 
         # === [ADD] 출발 런치 부스트: 정지 후 출발 초반에 가속 +15% ===
         # - 정지 판정: v_kph <= 1.0kph 이 0.4s 이상 유지되면 '완전 정지'로 간주
@@ -446,9 +476,9 @@ class Controls:
 
         STOP_KPH = 1.0  # 완전 정지 판정 임계
         MIN_HOLD_S = 0.40  # 이 시간 이상 정지 유지해야 '정지'로 인정
-        LAUNCH_MAX_S = 1.50  # 출발 후 최대 부스트 지속 시간
-        FADE_OUT_KPH = 12.0  # 이 속도까지 1.15→1.00 선형 감쇠
-        LAUNCH_BOOST = 1.15  # 요청: +15%
+        LAUNCH_MAX_S = 2.50  # 출발 후 최대 부스트 지속 시간 (DEF : 1.50)
+        FADE_OUT_KPH = 18.0  # 이 속도까지 1.15→1.00 선형 감쇠 (DEF : 12.0km)
+        LAUNCH_BOOST = 1.17  # 요청: +15% (DEF : 1.15)
 
         # 정지 유지 판정 업데이트
         if v_kph <= STOP_KPH:
