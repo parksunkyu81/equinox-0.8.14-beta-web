@@ -2090,13 +2090,8 @@ def decide_params_from_traffic(tr):
         # === [추가] TMAP 혼잡도 기반: TR/DF만 25% 축소 + 저속에서는 가속부스트 롤백 ===
         if is_tmap_traffic_profile():
             # 1) 값 축소 (TR/DF만)
-            #minTR *= DISTANCE_ADVANCE_RATIO
-            #df = 1.0 + (df - 1.0) * DISTANCE_ADVANCE_RATIO
-            # 1) params.json DistanceAdvanceRatio(-10~+10) → 0.90~1.10 배율로 TR/DF 조정
-            print("=============================== TMAP ==========================")
-            #minTR, df = _apply_distance_advance(minTR, df)
-            minTR = 1.0
-            df = 10.0
+            minTR *= DISTANCE_ADVANCE_RATIO
+            df = 1.0 + (df - 1.0) * DISTANCE_ADVANCE_RATIO
 
             # 2) 저속 구간이면, 아래쪽 가속모드/페달 부스트가 붙지 않도록 원복
             if speed_ok and speed < 25.0:
@@ -2127,6 +2122,9 @@ def decide_params_from_traffic(tr):
                         ped[key] = f"{min(now_v, base_v):.2f}"
                     except Exception:
                         ped[key] = ped_base.get(key)
+
+    minTR = 1.0
+    df = 1.0
 
     # 최종 안전 클램프
     try:
