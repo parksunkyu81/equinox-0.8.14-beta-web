@@ -2191,7 +2191,7 @@ window.addEventListener('beforeunload', ()=>{
 const PARAM_ALLOWED = new Set([
   'AccelControl','DynamicTRGap','minTR','globalDfMod',
   'AccelBoost','AgilityBump','GlideAggressiveness','JerkLimit',
-  'DistanceAdvanceRatio'
+  'distanceAdvanceRatio'
 ]);
 const PARAM_ALIAS = {
   accelboost: 'AccelBoost',
@@ -2204,6 +2204,7 @@ const PARAM_ALIAS = {
   agility_bump: 'AgilityBump',
   glide_aggressiveness: 'GlideAggressiveness',
   jerk_limit: 'JerkLimit',
+  DistanceAdvanceRatio: 'distanceAdvanceRatio',
 };
 function sanitizeParamsPayload(obj){
   const out = {};
