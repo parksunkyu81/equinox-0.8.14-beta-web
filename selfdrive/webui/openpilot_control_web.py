@@ -2123,8 +2123,6 @@ def decide_params_from_traffic(tr):
                     except Exception:
                         ped[key] = ped_base.get(key)
 
-    minTR = 1.0
-    df = 1.0
 
     # 최종 안전 클램프
     try:
