@@ -153,7 +153,6 @@ def _get_current_profile() -> str:
 
 def is_tmap_traffic_profile() -> bool:
     s = _get_current_profile().lower()
-    print("=============================== TMAP ========================== : ", s)
     # 'tmap', 't-map', '티맵' 포함시 티맵 트래픽 사용
     return ("tmap" in s) or ("t-map" in s) or ("티맵" in s)
 
@@ -1851,10 +1850,8 @@ def decide_params_from_traffic(tr):
           minTR' = minTR * factor
           df'    = 1.0 + (df - 1.0) * factor
         """
-        print("_apply_distance_advance : ========== 1")
         if factor is None:
             factor = _get_distance_advance_factor()
-            print("_apply_distance_advance : ========== 2 : ", factor)
         try:
             minTR = float(minTR) * float(factor)
         except Exception:
