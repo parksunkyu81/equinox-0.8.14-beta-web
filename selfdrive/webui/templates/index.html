@@ -229,6 +229,22 @@ input[type="range"][data-readonly] {
   </div>
 </div>
 
+<div class="section-box">
+  <div class="header-inline">
+    <h2 style="margin:0;">거리 선행 조정</h2>
+    <span id="dar_value" style="font-weight:700;">0%</span>
+  </div>
+  <input
+    type="range"
+    id="distanceAdvanceRatio_slider"
+    min="-10"
+    max="10"
+    step="1"
+    aria-label="거리 선행 조정 (distanceAdvanceRatio)"
+  >
+  <div class="small">* -10% ~ +10% (기본 0%)</div>
+</div>
+
 <div class="section-box" id="tmap_section" style="display:none;">
   <h2>T맵 교통 권고</h2>
   <div id="decision_box" class="decision-details" style="display:none;"></div>
