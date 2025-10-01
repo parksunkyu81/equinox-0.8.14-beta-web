@@ -240,7 +240,7 @@ input[type="range"] {
     min="-10"
     max="10"
     step="1"
-    aria-label="거리 선행 조정 (distanceAdvanceRatio)"
+    aria-label="거리 선행 조정 (DistanceAdvanceRatio)"
   >
 </div>
 
@@ -1099,7 +1099,7 @@ function setDistanceAdvanceRatioUI(n){
 
 async function saveDistanceAdvanceRatio(n){
   const v = clampInt(n, DAR_MIN, DAR_MAX);
-  const payload = { distanceAdvanceRatio: v };
+  const payload = { DistanceAdvanceRatio: v };
 
   // 1) params.json에 영속 저장
   try {
@@ -2206,7 +2206,7 @@ window.addEventListener('beforeunload', ()=>{
 const PARAM_ALLOWED = new Set([
   'AccelControl','DynamicTRGap','minTR','globalDfMod',
   'AccelBoost','AgilityBump','GlideAggressiveness','JerkLimit',
-  'distanceAdvanceRatio'
+  'DistanceAdvanceRatio'
 ]);
 const PARAM_ALIAS = {
   accelboost: 'AccelBoost',
@@ -2219,7 +2219,7 @@ const PARAM_ALIAS = {
   agility_bump: 'AgilityBump',
   glide_aggressiveness: 'GlideAggressiveness',
   jerk_limit: 'JerkLimit',
-  DistanceAdvanceRatio: 'distanceAdvanceRatio',
+  distanceAdvanceRatio: 'DistanceAdvanceRatio',
 };
 function sanitizeParamsPayload(obj){
   const out = {};
@@ -2233,7 +2233,7 @@ function sanitizeParamsPayload(obj){
         || normKey === 'JerkLimit') {
       val = String(v);
     }
-    if (normKey === 'distanceAdvanceRatio') {     // ✅ 추가: -10 ~ +10 정규화
+    if (normKey === 'DistanceAdvanceRatio') {     // ✅ 추가: -10 ~ +10 정규화
       val = clampInt(v, DAR_MIN, DAR_MAX);
     }
     out[normKey] = val;
@@ -2339,6 +2339,13 @@ async function onLoad(){
 
     if (params && Object.prototype.hasOwnProperty.call(params, 'distanceAdvanceRatio')) {
       setDistanceAdvanceRatioUI(parseInt(params.distanceAdvanceRatio, 10));
+    } else {
+      setDistanceAdvanceRatioUI(0);
+    }
+
+    const darRaw = params?.DistanceAdvanceRatio ?? params?.distanceAdvanceRatio;
+    if (darRaw != null) {
+      setDistanceAdvanceRatioUI(parseInt(darRaw, 10));
     } else {
       setDistanceAdvanceRatioUI(0);
     }
