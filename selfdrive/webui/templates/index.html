@@ -1044,7 +1044,10 @@ function applyProfile(name, categoryHint=null){
   toggleTmapUI(name === "tmap");
 
   if (name === "tmap") {
-    fetchDecision({ force:true }).finally(()=>tryAutoApplyIfPossible('select'));
+    // ★ 추가: 캐시/직전 결과가 있으면 즉시 UI에 반영
+    tryAutoApplyIfPossible('select');
+    // 이후 네트워크 갱신 도착 시에도 즉시 반영
+    fetchDecision({ force:true }).finally(()=>tryAutoApplyIfPossible('decision'));
   } else {
     decisionApplied = false;
     setApplyButtonActive(false);
@@ -1667,6 +1670,8 @@ function toggleTmapUI(show){
   if (show) {
     if (!lastDecision) restoreCachedDecision();
     enableTrafficPolling();
+    // ★ 추가: 캐시된 권고가 있으면 즉시 셀렉트/버튼에 반영
+    tryAutoApplyIfPossible('toggle');
   } else {
     cancelTrafficFetches();
     disableTrafficPolling();
@@ -1936,14 +1941,18 @@ function setSelectValue(selectId, value) {
   sel.value = val;
 }
 
-function tryAutoApplyIfPossible(){
+// ★ 수정: source에 따라 클릭 그레이스 무시(bypass) 가능
+function tryAutoApplyIfPossible(source){
   if (!isTmapSelected()) return;
   if (!lastDecision) return;
-  if (Date.now() < selectionFreezeUntil) return;
-
-  const key = `${lastDecision.accelProfile}|${lastDecision.distanceProfile}|${lastDecision.minTR}|${lastDecision.globalDfMod}`;
+  const bypassFreeze =
+    source === 'select'   ||  // 프로파일 전환 직후
+    source === 'toggle'   ||  // 티맵 UI 토글 직후
+    source === 'decision' ||  // 권고 수신 직후
+    source === 'road';        // 도로상태 수신 직후
+  if (!bypassFreeze && Date.now() < selectionFreezeUntil) return;
+   const key = `${lastDecision.accelProfile}|${lastDecision.distanceProfile}|${lastDecision.minTR}|${lastDecision.globalDfMod}`;
   if (key === lastAppliedDecisionKey) return;
-
   autoApplyTmap(key);
 }
 
