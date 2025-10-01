@@ -943,13 +943,6 @@ function profileKeyByLabel(label){
 }
 
 function createProfileButtons(selectedProfileKey, category=null){
-  console.log('category : ', category);
-  console.log('selectedProfileKey : ', selectedProfileKey);
-  console.log('isLiveGps : ', isLiveGps);
-
-  if (selectedProfileKey === 'tmap'){
-    tryAutoApplyIfPossible();
-  }
 
   const container = document.getElementById("profile_buttons");
   if (!container) return;
