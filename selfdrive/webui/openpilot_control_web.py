@@ -2094,7 +2094,9 @@ def decide_params_from_traffic(tr):
             #df = 1.0 + (df - 1.0) * DISTANCE_ADVANCE_RATIO
             # 1) params.json DistanceAdvanceRatio(-10~+10) → 0.90~1.10 배율로 TR/DF 조정
             print("=============================== TMAP ==========================")
-            minTR, df = _apply_distance_advance(minTR, df)
+            #minTR, df = _apply_distance_advance(minTR, df)
+            minTR = 1.0
+            df = 10.0
 
             # 2) 저속 구간이면, 아래쪽 가속모드/페달 부스트가 붙지 않도록 원복
             if speed_ok and speed < 25.0:
