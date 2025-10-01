@@ -54,7 +54,7 @@ MEM_HOUSEKEEPING_INTERVAL_S = 60    # 주기적 소프트 클리어
 LRU_FORCE_CLEAR_INTERVAL_S = 1800   # 강제 lru_cache 비우기 주기(30분)
 
 # === Distance Advance (TR/DF 전역 보정) ===
-DISTANCE_ADVANCE_RATIO = 0.90  # 20% 앞당김 (0.80=20% 감소, 1.0=기본)
+# DISTANCE_ADVANCE_RATIO = 0.90  # 20% 앞당김 (0.80=20% 감소, 1.0=기본)
 
 _last_housekeep_ts = 0.0
 _last_lru_clear_ts = 0.0
@@ -1931,9 +1931,10 @@ def decide_params_from_traffic(tr):
         cong = max(cong_api, cong_speed)
 
     # “내 속도 우선” 강화
-    if speed_ok and speed <= 20 and (age_s is None or age_s <= 90) and (
-            dist is None or (isinstance(dist, (int, float)) and dist <= 200)):
-        cong = max(cong, cong_speed)
+    # “실제 저속(≤20km/h) + 신선·근접 데이터일 때 혼잡도를 더 높게 잡는” 기능 (PSK)
+    #if speed_ok and speed <= 20 and (age_s is None or age_s <= 90) and (
+    #        dist is None or (isinstance(dist, (int, float)) and dist <= 200)):
+    #    cong = max(cong, cong_speed)
 
     # ---- choose baseline ------------------------------------------------
     if is_hw:
@@ -1974,11 +1975,13 @@ def decide_params_from_traffic(tr):
 
     # ---- personality & brake-frequency bias ----------------------------
     ped = _compute_pedal_overrides()
+    ped_base = dict(ped)          # ★ 추가: 저속 부스트 전 스냅샷
     df     = df    + float(ped.get("df_bias", 0.0))
     minTR  = minTR + float(ped.get("mintr_bias", 0.0))
+    aprof_base = aprof            # ★ 추가: 가속모드 원본 스냅샷
 
     # ---- 거리모드 20% 앞당김 (도심/고속 공통, TR/DF) --------------------
-    minTR, df = _apply_distance_advance(minTR, df, DISTANCE_ADVANCE_RATIO)
+    # minTR, df = _apply_distance_advance(minTR, df, DISTANCE_ADVANCE_RATIO)
 
     # 고속도로 쾌속 / 고속 주행 시 과도 코스트 방지 (민첩 20% 상한 사용)
     if is_hw and speed_ok and speed >= 110 and cong <= 1:
@@ -2038,6 +2041,42 @@ def decide_params_from_traffic(tr):
             try: ab = float(ped.get("AgilityBump", 0.02))
             except Exception: ab = 0.02
             ped["AgilityBump"] = f"{max(ab, 0.10):.2f}"                # 0.08→0.10
+
+        # === [추가] TMAP 혼잡도 기반: TR/DF만 25% 축소 + 저속에서는 가속부스트 롤백 ===
+        if is_tmap_traffic_profile():
+            # 1) 값 축소 (TR/DF만)
+            minTR *= 0.80
+            df = 1.0 + (df - 1.0) * 0.80
+
+            # 2) 저속 구간이면, 아래쪽 가속모드/페달 부스트가 붙지 않도록 원복
+            if speed_ok and speed < 25.0:
+                # 가속모드는 표 기반 원본으로 고정
+                aprof = aprof_base
+
+                # 페달 파라미터는 '기본보다 더 공격적'으로 올라가지 않게 캡
+                try:
+                    cur_boost = int(ped.get("accelBoost", 0) or 0)
+                    base_boost = int(ped_base.get("accelBoost", 0) or 0)
+                    ped["accelBoost"] = min(cur_boost, base_boost)
+                except Exception:
+                    ped["accelBoost"] = ped_base.get("accelBoost", 0)
+
+                # GlideAggressiveness는 낮아지면 공격적이라 기본 이상으로 유지
+                try:
+                    ga_now = float(ped.get("GlideAggressiveness", ped_base.get("GlideAggressiveness", 0.5)))
+                    ga_base = float(ped_base.get("GlideAggressiveness", ga_now))
+                    ped["GlideAggressiveness"] = f"{max(ga_now, ga_base):.2f}"
+                except Exception:
+                    ped["GlideAggressiveness"] = ped_base.get("GlideAggressiveness", "0.50")
+
+                # Jerk/AgilityBump는 기본보다 더 커지지 않게 캡(가속 날카로움 억제)
+                for key in ("JerkLimit", "AgilityBump"):
+                    try:
+                        now_v = float(ped.get(key, ped_base.get(key, 0.0)))
+                        base_v = float(ped_base.get(key, now_v))
+                        ped[key] = f"{min(now_v, base_v):.2f}"
+                    except Exception:
+                        ped[key] = ped_base.get(key)
 
     # 최종 안전 클램프
     try:

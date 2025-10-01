@@ -1144,16 +1144,16 @@ class Controls:
                     actuators.accel *= 0.90  # 10% 감소
                     self.comma_pedal *= 0.90  # 10% 감소"""
 
-            self.apply_engine_brake_level(actuators, is_highway=bool(self.sm['roadLimitSpeed'].isHighway), dt=0.02)
+            #self.apply_engine_brake_level(actuators, is_highway=bool(self.sm['roadLimitSpeed'].isHighway), dt=0.02)
 
             # 엔진브레이크 적용 accel = 0.0 (20250908)
-            """if bool(self.sm['dynamicFollowData'].engineBrake):
+            if bool(self.sm['dynamicFollowData'].engineBrake):
                 if int(Params().get("EngineBrakeLevel", encoding="utf8")) == 0:
                     actuators.accel *= 1.0  # 0% 감소
                     self.comma_pedal *= 1.0  # 0% 감소
                 else:   # 1,2,3 Level
                     actuators.accel *= 0.70  # 30% 감소
-                    self.comma_pedal *= 0.70  # 30% 감소"""
+                    self.comma_pedal *= 0.70  # 30% 감소
 
             # ======================================================================================= #
 
