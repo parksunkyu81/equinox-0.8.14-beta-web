@@ -229,7 +229,7 @@ input[type="range"] {
   </div>
 </div>
 
-<div class="section-box">
+<div class="section-box" id="dar_section" style="display:none;">
   <div class="header-inline">
     <h2 style="margin:0;">거리 선행 조정 (-20% ~ +20%)</h2>
     <span id="dar_value" style="font-weight:700;">0%</span>
@@ -1738,12 +1738,19 @@ function cancelTrafficFetches(){
   try { decisionAbortFns.forEach(fn => { try{ fn && fn(); }catch(_){ } }); } catch(_){}
   decisionAbortFns = [];
 }
+function toggleDARUI(show){
+  const sec = document.getElementById('dar_section');
+  if (sec) sec.style.display = show ? '' : 'none';
+}
 function toggleTmapUI(show){
   const sec = getTmapSection();
   if (sec) sec.style.display = show ? '' : 'none';
   const box = document.getElementById("decision_box");
   if (!show && box) box.style.display = 'none';
   const btn = document.getElementById('btn_apply_decision');
+  // ▼▼▼ 추가: 티맵일 때만 거리 선행 조정 섹션 보이기
+  toggleDARUI(!!show);
+  // ▲▲▲
   if (btn){
     if (!show){
       decisionApplied = false;
