@@ -425,12 +425,47 @@ class Controls:
             eb_level = 2
         eb_level = max(0, min(3, eb_level))
 
+        # === 레벨 0 → EB 완전 OFF 게이트 ===
+        if eb_level == 0:
+            engine_brake_on = False
+            eb_level = 0
+            self._eb_last_state = False
+            self._eb_release_t = -1.0
+
         # 속도(kph)
         try:
             v_mps = self._to_float(getattr(self.car_state, "vEgo", getattr(self, "v_ego", 0.0)), 0.0)
         except Exception:
             v_mps = self._to_float(getattr(self, "v_ego", 0.0), 0.0)
         v_kph = v_mps * 3.6
+
+        # 목표(크루즈) 속도(kph) 추정
+        def _get_target_speed_kph():
+            # 클래스/메시지에 따라 다양한 이름을 시도 (없으면 None)
+            for name in ("v_cruise_kph", "vCruise_kph", "set_speed_kph", "cruise_set_speed_kph"):
+                if hasattr(self, name):
+                    try:
+                        return float(getattr(self, name))
+                    except Exception:
+                        pass
+            try:
+                cs = self.sm.get('controlsState', None)
+                if cs is not None:
+                    # 흔한 필드 후보들
+                    for key in ('vCruiseKph', 'v_cruise_kph', 'vCruise', 'v_cruise'):
+                        if hasattr(cs, key):
+                            return float(getattr(cs, key))
+                        if isinstance(cs, dict) and key in cs:
+                            return float(cs[key])
+            except Exception:
+                pass
+            return None
+
+        v_target_kph = _get_target_speed_kph()
+        speed_err = (v_target_kph - v_kph) if (v_target_kph is not None) else None
+
+        # 현재 요청된 원시 가속(스케일 전)
+        raw_accel_in = self._to_float(getattr(actuators, "accel", 0.0), 0.0)
 
         # --- 레벨/속도 기반 베이스 게인(EB 레벨↑ → 억제↑, 저속일수록 억제↑) ---
         base_gain = 1.0 if eb_level == 0 else self._speed_scaled_pedal_gain(eb_level, v_kph)
@@ -439,32 +474,41 @@ class Controls:
         eb_gain = 1.0
         soft_gain = 1.0
         try:
-            now_s = self.to_float(sec_since_boot(), 0.0)
+            now_s = self._to_float(sec_since_boot(), 0.0)  # 오타 수정: self.to_float → self._to_float
         except Exception:
             import time as _time
             now_s = self._to_float(_time.monotonic(), 0.0)
 
         if engine_brake_on:
-            eb_gain = 0.85
+            # 레벨 0이면 EB 감쇠 없음(=1.0), 그 외(1~3)는 기존처럼 0.85 감쇠
+            eb_gain = 1.0 if eb_level == 0 else 0.85
         else:
-            # ON→OFF 전이 시각 기록
+            # ON→OFF 전이 시각 기록 (레벨0 게이트에서 _eb_last_state=False로 초기화되어 soft_gain 방지)
             if self._eb_last_state and (not engine_brake_on):
                 self._eb_release_t = now_s
             # 해제 후 0.8s 동안 0.95×
             if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= 0.80:
                 soft_gain = 0.95
 
+        # --- 언더슈트 보정: 목표보다 느리고(+accel) 있을 땐 EB 감쇠 금지 ---
+        # 크루즈 목표로 가속 중에는 EB가 양(+)가속을 깎지 않도록 함
+        if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
+            eb_gain = 1.0
+            soft_gain = 1.0
+            # 속도스케일로 인한 다운스케일도 양(+)가속을 깎지 않게 최소 1.0 보장
+            base_gain = max(1.0, base_gain)
+
         # --- 최종 게인 및 가드 ---
         final_gain = base_gain * eb_gain * soft_gain
 
-        # [STRONGER EB] 레벨·속도별 추가 감쇠 + 기존 0.90 → 0.88로 강화
-        if engine_brake_on and 1 <= eb_level <= 3:
+        # [STRONGER EB] 레벨·속도별 추가 감쇠(감속 시에만 적용)
+        if engine_brake_on and (raw_accel_in <= 0.0) and (1 <= eb_level <= 3):
             final_gain *= self._eb_strength_scale(eb_level, v_kph)  # 레벨·속도별 추가 억제
             final_gain *= 0.88  # 기존 0.90보다 2%p 더 강하게
 
-        # === (삭제됨) 출발 런치 부스트 ===
-        # - _stop_hold_t / _launch_boost_until 상태 및 관련 상수/로직 전체 제거
-        # - final_gain 에 launch_gain 곱하지 않음
+        # 언더슈트 + 양(+)가속인 경우, 최종 게인은 절대 1.0보다 작아지지 않도록
+        if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
+            final_gain = max(1.0, final_gain)
 
         final_gain = max(0.70, min(1.25, final_gain))  # 과도한 증폭/감쇠 방지
 
@@ -472,7 +516,7 @@ class Controls:
         a_max, jerk_max = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
 
         # --- 스케일 적용 ---
-        scaled_accel = self._to_float(getattr(actuators, "accel", 0.0), 0.0) * final_gain
+        scaled_accel = raw_accel_in * final_gain
         try:
             self.comma_pedal = self._to_float(getattr(self, "comma_pedal", 0.0), 0.0) * final_gain
         except Exception:
