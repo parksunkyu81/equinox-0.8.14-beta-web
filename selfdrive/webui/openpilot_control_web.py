@@ -79,7 +79,8 @@ RG_AHEAD_M            = 20  # 진행방향 앞쪽 샘플 거리(m)
 RG_MAJ_DIST           = (40, 100, 200)  # 다수결 샘플 지점들(±m)
 
 # === Distance Advance (TR/DF 전역 보정) ===
-DISTANCE_ADVANCE_RATIO = 1.00  # DEF
+# NOTE: 실제 적용은 Params의 DistanceAdvanceRatio(-20~+20, %)로 제어합니다.
+DISTANCE_ADVANCE_RATIO = 1.00  # (구버전 상수; 현재는 사용하지 않음)
 # ===============================================================================#
 
 def _read_meminfo_kb():
@@ -579,7 +580,7 @@ PARAMS_WHITELIST = {
     "AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
     "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
     "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
-    "EngineBrakeLevel",
+    "EngineBrakeLevel","DistanceAdvanceRatio",
 }
 
 def put_param_safe(key: str, value) -> bool:
@@ -619,7 +620,7 @@ DEFAULTS = {
     "DynTR_MaxDeltaUrban": "0.80",
 
     "EngineBrakeLevel": 0,  # 0~3, 기본 0
-    "DistanceAdvanceRatio": 0, # ▼ 추가: –10 ~ +10 (기본 0 = 변화 없음)
+    "DistanceAdvanceRatio": 0, # ▼ -20 ~ +20 (기본 0 = 변화 없음) [단위: %포인트]
 }
 
 # === Driver Personality (0.0 ~ 1.0) ===
@@ -1131,7 +1132,7 @@ def _dong_at(lon, lat):
 def _dong_majority_along(seg, base_idx, forward_step, base_lon, base_lat):
     """
     폴리라인을 따라 ±지점들의 '동'을 수집해 다수결.
-    (변경) 샘플 거리: ±40, ±100, ±200m
+    (변경) 샘플 거리: ±40/100/200m
     """
     # 0m는 현위치
     coords = [(base_lon, base_lat)]
@@ -1831,33 +1832,43 @@ def decide_params_from_traffic(tr):
             "applyEnabled": False
         }
 
-    def _get_distance_advance_factor() -> float:
-        """
-        params.json 의 DistanceAdvanceRatio(-10~+10)를 0.90~1.10 배율로 환산.
-        예) -10 -> 0.90, 0 -> 1.00, +10 -> 1.10
-        """
+    def _get_distance_advance_percent() -> int:
+        """Params DistanceAdvanceRatio를 -20~+20으로 클램프한 '퍼센트 포인트' 값 반환."""
         try:
             v = load_params().get("DistanceAdvanceRatio", 0)
             v = int(float(v))
         except Exception:
             v = 0
-        v = max(-10, min(10, v))
-        return 1.0 + (v / 100.0)
+        return max(-20, min(20, v))
+
+    def _get_distance_advance_factor() -> float:
+        """
+        params.json 의 DistanceAdvanceRatio(-20~+20)를 0.80~1.20 배율로 환산.
+        예) -20 -> 0.80, 0 -> 1.00, +20 -> 1.20
+        """
+        pct = _get_distance_advance_percent()
+        return 1.0 + (pct / 100.0)
 
     def _apply_distance_advance(minTR, df, factor=None):
         """
         TR은 단순 곱, DF는 1.0 기준 상대 스케일로 반영.
-          minTR' = minTR * factor
-          df'    = 1.0 + (df - 1.0) * factor
+          minTR = minTR * factor
+          df    = 1.0 + (df - 1.0) * factor
         """
         if factor is None:
             factor = _get_distance_advance_factor()
         try:
-            minTR = float(minTR) * float(factor)
+            factor = float(factor)
+        except Exception:
+            factor = 1.0
+        # TR: 절대 배율
+        try:
+            minTR = float(minTR) * factor
         except Exception:
             pass
+        # DF: 1.0 기준 상대 배율
         try:
-            df = float(df) * float(factor)
+            df = 1.0 + (float(df) - 1.0) * factor
         except Exception:
             pass
         return minTR, df
@@ -1924,39 +1935,16 @@ def decide_params_from_traffic(tr):
     is_hw = bool(get_is_highway())
 
     # ---- baseline table (튜닝) -----------------------------------------
-    # 도심: 끼어들기 완화 위해 2~3단계 거리 프로파일을 한 단계 짧게
-    """URBAN_TABLE = {
-        1: dict(d="MEDIUM", a="NORMAL",  min=1.35, min_cap=1.55, df=1.25, df_cap=1.35),
-        2: dict(d="MEDIUM", a="TRAFFIC", min=1.55, min_cap=1.75, df=1.45, df_cap=1.55),  # LONG→MEDIUM
-        3: dict(d="MEDIUM", a="TRAFFIC", min=1.85, min_cap=2.05, df=1.70, df_cap=1.85),  # LONG→MEDIUM, ECO→TRAFFIC
-        4: dict(d="LONG",   a="TRAFFIC", min=2.05, min_cap=2.25, df=1.90, df_cap=2.05),  # 혼잡 최상: LONG 유지, 가속 TRAFFIC
-    }
-    HW_TABLE = {
-        1: dict(d="LONG", a="NORMAL",  min=1.60, min_cap=1.80, df=1.40, df_cap=1.45),
-        2: dict(d="LONG", a="TRAFFIC", min=1.80, min_cap=1.95, df=1.60, df_cap=1.65),
-        3: dict(d="LONG", a="ECO",     min=2.00, min_cap=2.15, df=1.80, df_cap=1.95),
-        4: dict(d="LONG", a="ECO",     min=2.20, min_cap=2.35, df=2.00, df_cap=2.15),
-    }"""
-
     URBAN_TABLE = {
-        # 혼잡 1(원활): 가속 SPORT로 더 즉답, 간격/보수성 살짝 완화
-        1: dict(d="MEDIUM", a="SPORT", min=1.25, min_cap=1.45, df=1.15, df_cap=1.25),
-        # 혼잡 2(서행): 가속 NORMAL, 여유는 여전히 MEDIUM 유지
-        2: dict(d="MEDIUM", a="NORMAL", min=1.45, min_cap=1.65, df=1.30, df_cap=1.45),
-        # 혼잡 3(지체): 저속 합류 대응 위해 간격은 기존보다 0.15↓, df도 0.15↓
+        1: dict(d="MEDIUM", a="SPORT",   min=1.25, min_cap=1.45, df=1.15, df_cap=1.25),
+        2: dict(d="MEDIUM", a="NORMAL",  min=1.45, min_cap=1.65, df=1.30, df_cap=1.45),
         3: dict(d="MEDIUM", a="TRAFFIC", min=1.60, min_cap=1.80, df=1.45, df_cap=1.60),
-        # 혼잡 4(정체): 안전 버퍼 유지. 다만 df/캡을 한 스텝 낮춰 과감속 줄임
-        4: dict(d="LONG", a="TRAFFIC", min=1.75, min_cap=1.90, df=1.55, df_cap=1.70),
+        4: dict(d="LONG",   a="TRAFFIC", min=1.75, min_cap=1.90, df=1.55, df_cap=1.70),
     }
-
     HW_TABLE = {
-        # 고속 원활: SPORT로 추월/합류 즉답성↑, 간격/df는 한 단계 완화
-        1: dict(d="LONG", a="SPORT", min=1.50, min_cap=1.70, df=1.30, df_cap=1.40),
-        # 고속 서행: NORMAL로 유지(너무 예민하지 않게), 소폭 완화
-        2: dict(d="LONG", a="NORMAL", min=1.70, min_cap=1.90, df=1.50, df_cap=1.60),
-        # 고속 지체: ECO 대신 TRAFFIC(응답성 확보), df/간격은 기존 대비 0.10~0.15↓
+        1: dict(d="LONG", a="SPORT",   min=1.50, min_cap=1.70, df=1.30, df_cap=1.40),
+        2: dict(d="LONG", a="NORMAL",  min=1.70, min_cap=1.90, df=1.50, df_cap=1.60),
         3: dict(d="LONG", a="TRAFFIC", min=1.90, min_cap=2.05, df=1.70, df_cap=1.85),
-        # 고속 정체: 안전 프레임은 유지하되 과감속 완화
         4: dict(d="LONG", a="TRAFFIC", min=2.10, min_cap=2.25, df=1.90, df_cap=2.05),
     }
 
@@ -1968,13 +1956,6 @@ def decide_params_from_traffic(tr):
         cong = max(1, cong_speed)  # 과보수 방지
     else:
         cong = max(cong_api, cong_speed)
-
-
-    # “내 속도 우선” 강화
-    # “실제 저속(≤20km/h) + 신선·근접 데이터일 때 혼잡도를 더 높게 잡는” 기능 (PSK)
-    #if speed_ok and speed <= 20 and (age_s is None or age_s <= 90) and (
-    #        dist is None or (isinstance(dist, (int, float)) and dist <= 200)):
-    #    cong = max(cong, cong_speed)
 
     # ---- choose baseline ------------------------------------------------
     if is_hw:
@@ -2020,22 +2001,12 @@ def decide_params_from_traffic(tr):
     minTR  = minTR + float(ped.get("mintr_bias", 0.0))
     aprof_base = aprof            # ★ 추가: 가속모드 원본 스냅샷
 
-    # ---- 거리모드 20% 앞당김 (도심/고속 공통, TR/DF) --------------------
-    # minTR, df = _apply_distance_advance(minTR, df, DISTANCE_ADVANCE_RATIO)
-
     # 고속도로 쾌속 / 고속 주행 시 과도 코스트 방지 (민첩 20% 상한 사용)
     if is_hw and speed_ok and speed >= 110 and cong <= 1:
         minTR = max(minTR, 1.80)
         dprof = "LONG"
         aprof = "SPORT"
         df = min(df, _agile20(1.55))  # 1.44로 타이트하게
-
-    # 절대 상/하한
-    try:
-        minTR = max(0.50, min(ABS_MINTR_MAX, float(minTR)))
-        df    = max(1.00,  min(ABS_GDF_MAX,   float(df)))
-    except Exception:
-        minTR, df = 1.30, 1.00
 
     # ---- 저속/정체 추종성 강화 & 페달 킥 부스트 (+20%) -------------------
     if speed_ok and speed < 25.0:
@@ -2093,8 +2064,10 @@ def decide_params_from_traffic(tr):
             except Exception:
                 ab = 0.02
             ped["AgilityBump"] = f"{max(ab, 0.10):.2f}"  # 0.08→0.10
-    else:
-        minTR, df = _apply_distance_advance(minTR, df)  # 가중치 설정 (20251001)
+
+    # === [전역] 거리 선행 보정: 항상 적용(-20%~+20%) ===
+    adv_factor = 1.0 + (_get_distance_advance_percent() / 100.0)
+    minTR, df = _apply_distance_advance(minTR, df, factor=adv_factor)
 
     # 최종 안전 클램프
     try:
@@ -2118,6 +2091,10 @@ def decide_params_from_traffic(tr):
         "confidence":        confidence,
         "startNodeName":     sname,
         "endNodeName":       ename,
+        "distanceAdvance": {
+            "percent": int(round((adv_factor - 1.0) * 100)),
+            "factor": round(adv_factor, 3),
+        },
         "personality": {
             "brake_sens": DRIVER_PROFILE.get("brake_sens"),
             "accel_sens": DRIVER_PROFILE.get("accel_sens"),
@@ -2342,6 +2319,7 @@ def update_json():
         "DynTR_MaxDeltaUrban":"DynTR_MaxDeltaUrban",
 
         "EngineBrakeLevel": "EngineBrakeLevel",
+        "DistanceAdvanceRatio": "DistanceAdvanceRatio",
     }
     for key, value in new_data.items():
         try:
@@ -2390,7 +2368,7 @@ def update_json():
                     norm = str(value)
                 data[mapped] = norm; put_param_safe(mapped, norm)
 
-            # ▼ 여기 추가: 1~3 정수로 저장 + Params.put
+            # ▼ 여기 추가: 0~3 정수로 저장 + Params.put
             elif mapped == "EngineBrakeLevel":
                 try:
                     iv = int(value)
@@ -2399,6 +2377,16 @@ def update_json():
                 iv = max(0, min(3, iv))
                 data[mapped] = str(iv)
                 put_param_safe(mapped, iv)  # ★ 반드시 put
+
+            # ▼ 추가: DistanceAdvanceRatio -20~+20
+            elif mapped == "DistanceAdvanceRatio":
+                try:
+                    iv = int(float(value))
+                except Exception:
+                    iv = 0
+                iv = -20 if iv < -20 else (20 if iv > 20 else iv)
+                data[mapped] = iv
+                put_param_safe(mapped, iv)
 
             else:
                 data[mapped] = str(value)
@@ -2538,7 +2526,7 @@ def update_params():
             "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
             # ★ 신규 키
             "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
-            "EngineBrakeLevel"]
+            "EngineBrakeLevel","DistanceAdvanceRatio"]
     for key in keys:
         if key not in new_data: continue
         val = new_data[key]
@@ -2593,6 +2581,15 @@ def update_params():
                 iv = max(0, min(3, iv))  # 0~3으로 클램프
                 data[key] = str(iv)
                 put_param_safe("EngineBrakeLevel", iv)  # ★ 컨트롤러가 읽는 저장소에 기록
+
+            elif key == "DistanceAdvanceRatio":
+                try:
+                    iv = int(float(val))
+                except Exception:
+                    iv = 0
+                iv = -20 if iv < -20 else (20 if iv > 20 else iv)  # -20~+20
+                data[key] = iv
+                put_param_safe("DistanceAdvanceRatio", iv)
 
         except Exception as e:
             print(f"Error updating {key}: {e}")
