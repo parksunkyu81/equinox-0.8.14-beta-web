@@ -21,8 +21,8 @@ STRONG_BOOST = 0.7              # 초기 강한 부스트 세기
 WEAK_BOOST   = 0.2              # 유지용 약한 부스트 세기
 
 # 부스트 적용 가드(과도/불안정 방지)
-V_SCALE_MIN, V_SCALE_MAX = 0.85, 1.15   # 목표 속도 스케일(–15% ~ +15%)
-GAIN_MIN,   GAIN_MAX    = 0.70, 1.30   # 출력 가속/감속 게인 가드
+V_SCALE_MIN, V_SCALE_MAX = 0.80, 1.20   # 목표 속도 스케일(–20% ~ +20%)
+GAIN_MIN,   GAIN_MAX    = 0.70, 1.30    # 출력 가속/감속 게인 가드 (현 범위 유지)
 
 def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
                              v_target_future, brake_pressed, cruise_standstill, has_lead):
@@ -71,7 +71,7 @@ class LongControl:
     self.glide_aggr   = self._get_param_f("GlideAggressiveness", 0.50) # 0.00 ~ 1.00
     self.jerk_limit   = self._get_param_f("JerkLimit", 3.00)           # m/s^3
 
-    # accelBoost(–15~+15) : decide_params 측에서 계산된 최종값을 읽어 사용
+    # accelBoost(–20~+20) : decide_params 측에서 계산된 최종값을 읽어 사용
     self.boost_pct = self._get_param_f("AccelBoost", 0)
 
     self._accel_cmd_prev = 0.0
@@ -151,8 +151,10 @@ class LongControl:
       a_target = 0.0
 
     # ===== (NEW) accelBoost 기반 '목표 속도/가속' 스케일 =====
-    # v_scale: –15%~+15% (0.85~1.15), 상태기계 경계 보호를 위해 0.3 m/s 하한
-    v_scale = clip(1.0 + (self.boost_pct / 100.0), V_SCALE_MIN, V_SCALE_MAX)
+    # v_scale: –20%~+20% (0.80~1.20), 상태기계 경계 보호를 위해 0.3 m/s 하한
+    # (추가 방어) 혹시 모를 값 이상에 대비해 로컬에서 한 번 더 클램프
+    boost_pct_eff = clip(self.boost_pct, -20.0, 20.0)
+    v_scale = clip(1.0 + (boost_pct_eff / 100.0), V_SCALE_MIN, V_SCALE_MAX)
     if v_scale < 1.0:
       v_target        = max(0.3, v_target * v_scale)
       v_target_future = max(0.3, v_target_future * v_scale)
@@ -263,13 +265,13 @@ class LongControl:
     # 3.2) (NEW) accelBoost 기반 '가속/감속' 게인 적용
     #      - 양(+)가속:   gain_pos = 1 + boost%
     #      - 음(–)감속:   gain_neg = 1 - boost%  (부호 반대)
-    #      - 각 게인은 0.70~1.30 가드
+    #      - 각 게인은 0.70~1.30 가드 (±20%는 충분히 커버됨)
     # =====================================
     if output_accel >= 0.0:
-      gain_pos = clip(1.0 + (self.boost_pct / 100.0), GAIN_MIN, GAIN_MAX)
+      gain_pos = clip(1.0 + (boost_pct_eff / 100.0), GAIN_MIN, GAIN_MAX)
       output_accel *= gain_pos
     else:
-      gain_neg = clip(1.0 - (self.boost_pct / 100.0), GAIN_MIN, GAIN_MAX)
+      gain_neg = clip(1.0 - (boost_pct_eff / 100.0), GAIN_MIN, GAIN_MAX)
       output_accel *= gain_neg
 
     # =====================================
