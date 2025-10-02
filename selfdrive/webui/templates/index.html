@@ -166,6 +166,31 @@ input[type="range"] {
 .value-right {
   margin-left:auto; text-align:right; min-width:64px; font-variant-numeric: tabular-nums;
 }
+/* 슬라이더 행: 버튼 ↔ 슬라이더 ↔ 버튼을 한 줄에 중앙 정렬 */
+.slider-row{
+  display:flex;
+  align-items:center;   /* 세로 중앙 */
+  gap:10px;
+}
+
+/* 전역의 range width:100% 를 이 컨테이너 안에서는 무력화 */
+.slider-row input[type="range"]{
+  flex:1 1 auto;        /* 남는 공간만 차지 */
+  width:auto;           /* 100% 방지 */
+  min-width:0;
+  margin-top:0;         /* 전역 margin-top:5px 덮기 */
+}
+
+/* 스텝 버튼을 정확히 가운데 정렬 */
+.step-btn{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  width:42px;
+  height:32px;
+  line-height:1;        /* +, − 기호가 위아래로 치우치지 않게 */
+}
+
 </style>
 </head>
 <body>
