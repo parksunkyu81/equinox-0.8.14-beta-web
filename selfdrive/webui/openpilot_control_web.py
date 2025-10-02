@@ -576,7 +576,7 @@ PARAMS_WHITELIST = {
     "AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
     "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
     "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
-    "EngineBrakeLevel","DistanceAdvanceRatio",
+    "EngineBrakeLevel","DistanceAdvanceRatio", "AccelBoost",
 }
 
 def put_param_safe(key: str, value) -> bool:
