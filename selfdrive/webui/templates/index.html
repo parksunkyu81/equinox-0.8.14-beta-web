@@ -151,6 +151,21 @@ input[type="range"] {
 
 /* ▼▼▼ 가속 부스트 슬라이더 드래그 가능 ▼▼▼ */
 #accelBoost_slider { pointer-events: auto; }
+
+.slider-row {
+  display:flex; align-items:center; gap:10px; margin-top:6px;
+}
+.step-btn {
+  flex:0 0 auto;
+  width:42px; height:32px;
+  border-radius:8px; border:1px solid #888;
+  background:#555; color:#fff; cursor:pointer;
+  font-size:18px; line-height:30px; text-align:center;
+}
+.step-btn:active { transform: translateY(1px); }
+.value-right {
+  margin-left:auto; text-align:right; min-width:64px; font-variant-numeric: tabular-nums;
+}
 </style>
 </head>
 <body>
@@ -195,21 +210,26 @@ input[type="range"] {
 </div>
 
 
-<!-- ▼▼▼ 가속 부스트: 드롭다운 → 슬라이더 통합 ▼▼▼ -->
 <div class="section-box">
   <div class="header-inline">
-    <h2 style="margin:0;">가속 부스트</h2>
-    <span id="accelBoost_value" class="inline-select" style="font-weight:700;">0%</span>
+    <h2 style="margin:0;">가속 부스트 (-20% ~ +20%)</h2>
+    <span id="accelBoost_value" class="inline-select value-right" style="font-weight:700;">0%</span>
   </div>
-  <input
-    type="range"
-    id="accelBoost_slider"
-    min="-15"
-    max="15"
-    step="1"
-    aria-label="가속 부스트 (-15% ~ +15%)"
-  >
-  <div class="small">* 가속 응답을 <b>-15% ~ +15%</b>로 조정 (음수=차분, 양수=민첩)</div>
+
+  <div class="slider-row">
+    <button id="accelBoost_minus" type="button" class="step-btn" aria-label="가속 부스트 -1%">−</button>
+    <input
+      type="range"
+      id="accelBoost_slider"
+      min="-20"
+      max="20"
+      step="1"
+      aria-label="가속 부스트 (-20% ~ +20%)"
+    >
+    <button id="accelBoost_plus" type="button" class="step-btn" aria-label="가속 부스트 +1%">+</button>
+  </div>
+
+  <div class="small">* 가속 응답 (음수=차분, 양수=민첩)</div>
 </div>
 
 <div class="section-box">
@@ -233,16 +253,21 @@ input[type="range"] {
 <div class="section-box" id="dar_section" style="display:none;">
   <div class="header-inline">
     <h2 style="margin:0;">거리 선행 조정 (-20% ~ +20%)</h2>
-    <span id="dar_value" style="font-weight:700;">0%</span>
+    <span id="dar_value" class="value-right" style="font-weight:700;">0%</span>
   </div>
-  <input
-    type="range"
-    id="distanceAdvanceRatio_slider"
-    min="-20"
-    max="20"
-    step="1"
-    aria-label="거리 선행 조정 (DistanceAdvanceRatio)"
-  >
+
+  <div class="slider-row">
+    <button id="dar_minus" type="button" class="step-btn" aria-label="거리 선행 -1%">−</button>
+    <input
+      type="range"
+      id="distanceAdvanceRatio_slider"
+      min="-20"
+      max="20"
+      step="1"
+      aria-label="거리 선행 조정 (DistanceAdvanceRatio)"
+    >
+    <button id="dar_plus" type="button" class="step-btn" aria-label="거리 선행 +1%">+</button>
+  </div>
 </div>
 
 <div class="section-box" id="tmap_section" style="display:none;">
@@ -329,6 +354,10 @@ const LOCAL_TIMEOUT_MS = 1200;
 const REMOTE_TIMEOUT_MS = 3000;
 const DECISION_POLL_MS_VISIBLE = DECISION_POLL_MS;
 const ROAD_POLL_MS_VISIBLE     = ROAD_POLL_MS;
+
+// 가속부스트 범위(확장)
+const ACCELBOOST_MIN = -20;
+const ACCELBOOST_MAX =  20;
 
 // ===== 옵션/프로파일 정의 =====
 const DIST_OPTIONS = ["LONG","MEDIUM","SHORT","AUTO"];
@@ -726,7 +755,7 @@ function clamp(n, min, max){ return Math.min(max, Math.max(min, n)); }
 function setAccelBoostUI(v){
   const el = document.getElementById('accelBoost_slider');
   const lab = document.getElementById('accelBoost_value');
-  const val = clampInt(v, -15, 15);
+  const val = clampInt(v, ACCELBOOST_MIN, ACCELBOOST_MAX);
   if (el){ el.value = String(val); colorizeSlider(el); }
   if (lab){ lab.textContent = (val > 0 ? `+${val}%` : `${val}%`); }
 }
@@ -736,17 +765,17 @@ function getAccelBoostPercent(){
   const el = document.getElementById("accelBoost_slider");
   if (el) {
     const n = parseInt(el.value, 10);
-    if (Number.isFinite(n)) return clampInt(n, -15, 15);
+    if (Number.isFinite(n)) return clampInt(n, ACCELBOOST_MIN, ACCELBOOST_MAX);
   }
   let ls = NaN;
   try { ls = parseInt(localStorage.getItem('accelBoost') ?? '', 10); } catch(_){}
-  return Number.isFinite(ls) ? clampInt(ls, -15, 15) : 0;
+  return Number.isFinite(ls) ? clampInt(ls, ACCELBOOST_MIN, ACCELBOOST_MAX) : 0;
 }
 
 function pickAccelBoost(d){
   const raw = d?.accelBoost ?? d?.AccelBoost ?? d?.accel_boost ?? 0;
   const n = Number(raw);
-  return Number.isFinite(n) ? clampInt(Math.round(n), -15, 15) : 0;
+  return Number.isFinite(n) ? clampInt(Math.round(n), ACCELBOOST_MIN, ACCELBOOST_MAX) : 0;
 }
 
 function colorizeSlider(el){
@@ -1160,6 +1189,30 @@ function bindDistanceAdvanceRatio(){
     await refreshForDARChange();
   });
 }
+
+function bindDistanceAdvanceRatio(){
+  const el = document.getElementById('distanceAdvanceRatio_slider');
+  if (!el) return;
+
+  el.addEventListener('input', ()=>{
+    const v = clampInt(el.value, DAR_MIN, DAR_MAX);
+    setDistanceAdvanceRatioUI(v);
+    applyDARLive(v);
+  });
+
+  el.addEventListener('change', async ()=>{
+    const v = clampInt(el.value, DAR_MIN, DAR_MAX);
+    await saveDistanceAdvanceRatio(v);
+    await refreshForDARChange();
+  });
+
+  // ▼ – / + 버튼
+  const minus = document.getElementById('dar_minus');
+  const plus  = document.getElementById('dar_plus');
+  if (minus) minus.addEventListener('click', ()=> stepSlider(el, -1, DAR_MIN, DAR_MAX, (v)=>applyDARLive(v)));
+  if (plus)  plus .addEventListener('click', ()=> stepSlider(el, +1, DAR_MIN, DAR_MAX, (v)=>applyDARLive(v)));
+}
+
 
 let lastDecisionAt = 0;
 const DECISION_MIN_GAP_MS = Math.floor(DECISION_POLL_MS * 0.92);
@@ -1650,6 +1703,74 @@ function bindAccelBoost(){
     triggerDriverFeelIfProfileChanged();
   });
 }
+
+
+function stepSlider(el, delta, min, max, onChange){
+  if (!el) return;
+  const cur = parseInt(el.value, 10) || 0;
+  const next = clampInt(cur + delta, min, max);
+  if (next === cur) return;
+  el.value = String(next);
+  el.dispatchEvent(new Event('input', { bubbles:true }));
+  el.dispatchEvent(new Event('change', { bubbles:true }));
+  if (onChange) onChange(next);
+}
+
+function bindAccelBoost(){
+  if (accelBoostBound) return;
+  const el = document.getElementById("accelBoost_slider");
+  if (!el) return;
+  accelBoostBound = true;
+
+  el.addEventListener("input", () => {
+    const v = clampInt(el.value, ACCELBOOST_MIN, ACCELBOOST_MAX);
+    setAccelBoostUI(v);
+    applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: false });
+    updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
+  });
+
+  el.addEventListener("change", async ()=>{
+    const val = clampInt(el.value, ACCELBOOST_MIN, ACCELBOOST_MAX);
+    const state = getCurrentState();
+    const profileKey = getSelectedProfileKey();
+
+    const body = {
+      AccelControl:  state.accelProfile,
+      DynamicTRGap:  state.distanceProfile,
+      minTR:         state.minTR,
+      globalDfMod:   state.globalDfMod,
+      AccelBoost:    val
+    };
+
+    if (shouldPersist()){
+      await postParamsMerge(body);
+      try {
+        await fetch("/update_json", {
+          method: "POST",
+          headers: { "Content-Type":"application/json" },
+          body: JSON.stringify({ accelBoost: val, currentProfile: profileKey })
+        });
+      } catch(_) {}
+    }
+
+    try {
+      localStorage.setItem('accelBoost', String(val));
+      localStorage.setItem('currentProfile', profileKey);
+    } catch(_) {}
+
+    applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: shouldPersist() });
+    updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
+    triggerDriverFeelIfProfileChanged();
+  });
+
+  // ▼ – / + 버튼
+  const minus = document.getElementById('accelBoost_minus');
+  const plus  = document.getElementById('accelBoost_plus');
+  if (minus) minus.addEventListener('click', ()=> stepSlider(el, -1, ACCELBOOST_MIN, ACCELBOOST_MAX));
+  if (plus)  plus .addEventListener('click', ()=> stepSlider(el, +1, ACCELBOOST_MIN, ACCELBOOST_MAX));
+}
+
+
 
 let TRAFFIC_ENDPOINTS = [
   { url: 'http://127.0.0.1:7766/decision', local: true },
@@ -2259,7 +2380,7 @@ function sanitizeParamsPayload(obj){
     const normKey = PARAM_ALIAS[k] || k;
     if (!PARAM_ALLOWED.has(normKey)) return;
     let val = v;
-    if (normKey === 'AccelBoost') val = clampInt(parseInt(v,10)||0, -15, 15); // ▼ 음수 허용
+    if (normKey === 'AccelBoost') val = clampInt(parseInt(v,10)||0, ACCELBOOST_MIN, ACCELBOOST_MAX);
     if (normKey === 'minTR' || normKey === 'globalDfMod'
         || normKey === 'AgilityBump' || normKey === 'GlideAggressiveness'
         || normKey === 'JerkLimit') {
