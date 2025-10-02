@@ -1802,6 +1802,14 @@ def decide_params_from_traffic(tr):
       - pedal: 콤마페달 관련 추천(이제 퍼센트 기반 부스트 필드 포함)
       - dyntr: DynTR/TTC/THW/ΔTR 캡 추천
       - basis / applyEnabled
+
+      eff_boost_pct < 0일 때:
+
+        minTR 최대 +10% 증가 → 바짝 붙는 추종 완화
+        df 민첩 상한을 더 낮춤 → 급가속/과민 응답 억제
+        프로필을 ECO/LONG 성향으로 이동(음수 강도에 비례)
+        GlideAggressiveness↑ / JerkLimit↓ / AgilityBump↓ → 코스팅 확대·가속 변화율 억제·초기 응답 완화
+        basis["boost"]["mode"]로 negative/neutral_or_positive 상태를 확인 가능
     """
 
     # ---- helpers --------------------------------------------------------
@@ -2062,6 +2070,65 @@ def decide_params_from_traffic(tr):
     ped["boostUserPct"]       = int(user_boost_pct)
     ped["boostEffectivePct"]  = int(eff_boost_pct)
 
+    # ============================
+    # [NEW] 음수 부스트 보정 튜닝
+    # ============================
+    if eff_boost_pct < 0:
+        neg = abs(eff_boost_pct) / 15.0   # 0.0 ~ 1.0
+
+        # 1) 추종 간격/민첩 완화
+        #    - minTR: 최대 +10%까지 증가(–15%일 때 +10% 정도)
+        minTR *= (1.0 + 0.10 * neg)
+
+        #    - df 상단 캡을 더 보수적으로 적용(민첩 상한 낮추기)
+        df_soft_cap = _agile20(1.35)  # 음수 부스트 시 민첩 상한(1.35 → agile20)
+        df = min(df, df_soft_cap + (0.05 * (1.0 - neg)))  # –15%일수록 더 낮은 상한
+
+        # 2) 프로필 보정 (ECO/LONG 성향으로)
+        if aprof in ("SPORT", "NORMAL"):
+            aprof = "ECO" if neg >= 0.5 else "NORMAL"
+        if dprof == "SHORT":
+            dprof = "MEDIUM"
+        elif dprof == "MEDIUM" and neg >= 0.7:
+            dprof = "LONG"
+
+        # 3) 페달 힌트(코스팅 확대 + jerk 억제 + 초기 응답 완화)
+        try:
+            g = float(ped.get("GlideAggressiveness", 0.50))
+            j = float(ped.get("JerkLimit",           3.00))
+            a = float(ped.get("AgilityBump",         0.02))
+        except Exception:
+            g, j, a = 0.50, 3.00, 0.02
+
+        # GlideAggressiveness: 최대 0.85까지 올려 가속 억제 강화
+        target_g = 0.50 + 0.35 * neg
+        ped["GlideAggressiveness"] = f"{min(0.85, max(g, target_g)):.2f}"
+
+        # JerkLimit: 최소 1.60까지 낮춤(–15%일 때)
+        target_j = 3.00 - 1.40 * neg
+        ped["JerkLimit"] = f"{max(1.60, min(j, target_j)):.2f}"
+
+        # AgilityBump: –15%일수록 0.00~0.03 범위로 낮춤(초기 가속 응답 완화)
+        target_a = max(0.00, 0.03 * (1.0 - neg))
+        ped["AgilityBump"] = f"{min(a, target_a):.2f}"
+
+        # basis에도 음수 부스트 모드 힌트
+        basis_boost = {
+            "suggestedPct": int(base_suggest),
+            "userPct": int(user_boost_pct),
+            "effectivePct": int(eff_boost_pct),
+            "legacyStep": ped.get("accelBoostLegacyStep"),
+            "mode": "negative"
+        }
+    else:
+        basis_boost = {
+            "suggestedPct": int(base_suggest),
+            "userPct": int(user_boost_pct),
+            "effectivePct": int(eff_boost_pct),
+            "legacyStep": ped.get("accelBoostLegacyStep"),
+            "mode": "neutral_or_positive"
+        }
+
     # === [전역] 거리 선행 보정: 항상 적용(-20%~+20%) ===
     adv_factor = 1.0 + (_get_distance_advance_percent() / 100.0)
     minTR, df = _apply_distance_advance(minTR, df, factor=adv_factor)
@@ -2101,12 +2168,7 @@ def decide_params_from_traffic(tr):
             "score":        BRAKE_METRICS["score"],
         },
         # 참고: 부스트 정보도 basis에 요약(디버깅/차트용)
-        "boost": {
-            "suggestedPct": int(base_suggest),
-            "userPct": int(user_boost_pct),
-            "effectivePct": int(eff_boost_pct),
-            "legacyStep": ped.get("accelBoostLegacyStep"),
-        }
+        "boost": basis_boost
     }
 
     good_cong  = basis["congestion"] in ("원활","서행","지체","정체")
@@ -2128,6 +2190,7 @@ def decide_params_from_traffic(tr):
         "pedal":           ped,
         "dyntr":           dyn,
     }
+
 
 
 def _rate_limit_seconds():
@@ -2238,6 +2301,50 @@ def _compute_pedal_overrides():
         "boostSuggestedPct": boost_suggest_pct,
     }
 
+def _accel_scale_from_pct(pct: int) -> float:
+    """
+    –15..+15 -> 0.75..1.25 (±25%) 선형 매핑.
+    이 값을 컨트롤러에서 가속 명령에 곱해 사용.
+    """
+    try:
+        p = int(pct)
+    except Exception:
+        p = 0
+    p = max(-15, min(15, p))
+    return 1.0 + (p / 15.0) * 0.25
+
+
+def _apply_user_boost_to_pedal(ped: dict, user_boost_pct: int) -> dict:
+    """
+    사용자 부스트(–15..+15)를 Glide/Jerk/Agility 및 AccelScale에 반영.
+    - 음수: Glide ↑, Jerk ↓, Agility ↓, AccelScale < 1.0
+    - 양수: Glide ↓, Jerk ↑, Agility ↑, AccelScale > 1.0
+    """
+    out = dict(ped or {})
+    t = max(-15, min(15, int(user_boost_pct))) / 15.0  # –1..+1
+
+    # 현재 값
+    try: base_glide = float(out.get("GlideAggressiveness", 0.50))
+    except Exception: base_glide = 0.50
+    try: base_jerk = float(out.get("JerkLimit", 2.50))
+    except Exception: base_jerk = 2.50
+    try: base_ag = float(out.get("AgilityBump", 0.02))
+    except Exception: base_ag = 0.02
+
+    # 튜닝 델타
+    glide_new = max(0.00, min(1.00, base_glide - 0.25 * t))  # t<0 => +, t>0 => -
+    jerk_new  = max(1.20, min(4.00,  base_jerk  + 0.80 * t))
+    ag_new    = max(0.00, min(0.10,  base_ag    + 0.06 * t))
+
+    out["GlideAggressiveness"] = f"{glide_new:.2f}"
+    out["JerkLimit"]           = f"{jerk_new:.2f}"
+    out["AgilityBump"]         = f"{ag_new:.2f}"
+
+    # 가속 스케일 (컨트롤러가 곱해 쓰는 값)
+    acc_scale = _accel_scale_from_pct(int(user_boost_pct))
+    out["AccelScale"]    = f"{acc_scale:.3f}"
+    out["AccelScalePct"] = int(round((acc_scale - 1.0) * 100))  # 보기용
+    return out
 
 # --------- 운전자 성향 + 브레이크 빈도 → DynTR/TTC/THW/ΔTR 캡 ---------
 def _compute_dyntr_overrides(is_hw: bool):
@@ -2572,7 +2679,7 @@ def update_params():
                    iv = 0
                    iv = -15 if iv < -15 else (15 if iv > 15 else iv)
                    data["accelBoost"] = iv
-                   put_param_safe("accelBoost", iv)
+                   put_param_safe("AccelBoost", iv)
 
             elif key == "AgilityBump":
                 norm = _clamp_float(val, 0.00, 0.10, digits=2)
