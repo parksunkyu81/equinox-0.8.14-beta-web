@@ -2349,9 +2349,9 @@ def update_json():
                   iv = int(round(float(value)))
                 except Exception:
                   iv = 0
-                  iv = -15 if iv < -15 else (15 if iv > 15 else iv)
-                  data["accelBoost"] = iv
-                  put_param_safe("accelBoost", iv)
+                iv = -15 if iv < -15 else (15 if iv > 15 else iv)
+                data["accelBoost"] = iv
+                put_param_safe("accelBoost", iv)
 
             elif mapped == "AgilityBump":
                 norm = _clamp_float(value, 0.00, 0.10, digits=2)
@@ -2455,7 +2455,7 @@ def get_accel_boost_pct():
         v = params.get("accelBoost", encoding="utf8")
         if v is None:
             v = load_params().get("accelBoost", 0)
-            return jsonify({"value": str(int(round(float(v))))})
+        return jsonify({"value": str(int(round(float(v))))})
     except Exception:
         return jsonify({"value": "0"})
 
