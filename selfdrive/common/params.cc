@@ -226,6 +226,7 @@ std::unordered_map<std::string, uint32_t> keys = {
     {"GlideAggressiveness", PERSISTENT},   // 0 ~ 1 (코스팅 성향 강도)
     {"JerkLimit",           PERSISTENT},   // m/s^3 가감속 변화 제한
     {"EngineBrakeLevel",    PERSISTENT},   // EB 레벨 (1,2,3단계)
+    {"AccelBoost",    PERSISTENT},         // 가속 부스터 (-15% ~ +15%)
 
     // Temp
     {"CruiseGap1", PERSISTENT},
