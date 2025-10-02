@@ -2458,7 +2458,7 @@ def update_json():
                   iv = 0
                 iv = -15 if iv < -15 else (15 if iv > 15 else iv)
                 data["accelBoost"] = iv
-                put_param_safe("accelBoost", iv)
+                put_param_safe("AccelBoost", iv)
 
             elif mapped == "AgilityBump":
                 norm = _clamp_float(value, 0.00, 0.10, digits=2)
