@@ -678,13 +678,13 @@ def _clamp01(x):
 def _lerp(a, b, t): return a + (b - a) * _clamp01(t)
 
 def _get_user_boost_pct():
-    """항상 퍼센트(–15~+15)로 반환. 이제 accelBoost를 부호 허용으로 직독."""
+    """항상 퍼센트(–20~+20)로 반환. 이제 accelBoost를 부호 허용으로 직독."""
     p = load_params()
     try:
         v = int(float(p.get("accelBoost", 0)))
     except Exception:
         v = 0
-    return max(-15, min(15, v))
+    return max(-20, min(20, v))
 
 
 def set_last_gps(lat, lon, speed, heading=None):  # ★ heading 인자 추가
@@ -1913,7 +1913,7 @@ def decide_params_from_traffic(tr):
 
     def _percent_to_legacy_step(pct: int) -> int:
         """
-        퍼센트(–15~+15) → 과거 0/5/10/15 단계로 '보수적' 매핑 (하위호환 저장용).
+        퍼센트(–20~+20) → 과거 0/5/10/15 단계로 '보수적' 매핑 (하위호환 저장용).
         - 0 이하 → 0
         - 1~7   → 5
         - 8~12  → 10
@@ -2029,7 +2029,7 @@ def decide_params_from_traffic(tr):
         df = min(df, _agile20(1.55))
 
     # ---- 저속/정체 추종성 강화(퍼센트 기반) ------------------------------
-    # 전역의 AccelBoostPct 리더를 사용(–15 ~ +15)
+    # 전역의 AccelBoostPct 리더를 사용(–20 ~ +20)
     user_boost_pct = _get_user_boost_pct()  # –15 ~ +15
     ped = dict(ped or {})
     base_suggest = int(ped.get("boostSuggestedPct", 0))
@@ -2044,7 +2044,7 @@ def decide_params_from_traffic(tr):
                 aprof = "NORMAL"
 
             # 강한 킥: 최대치 추천
-            base_suggest = max(base_suggest, 15)   # 0~8 km/h
+            base_suggest = max(base_suggest, 20)   # 0~8 km/h
             ped["GlideAggressiveness"] = f"{min(float(ped['GlideAggressiveness']), 0.35):.2f}"
             ped["JerkLimit"]           = f"{max(float(ped['JerkLimit']),           2.80):.2f}"
             ped["AgilityBump"]         = f"{max(float(ped['AgilityBump']),         0.12):.2f}"
@@ -2057,13 +2057,13 @@ def decide_params_from_traffic(tr):
             if aprof == "ECO":
                 aprof = "TRAFFIC"
 
-            base_suggest = max(base_suggest, 12)
+            base_suggest = max(base_suggest, 16)
             ped["GlideAggressiveness"] = f"{min(float(ped['GlideAggressiveness']), 0.45):.2f}"
             ped["JerkLimit"]           = f"{max(float(ped['JerkLimit']),           2.60):.2f}"
             ped["AgilityBump"]         = f"{max(float(ped['AgilityBump']),         0.10):.2f}"
 
     # 최종 적용 퍼센트 = 추천 + 사용자 설정(클램프)
-    eff_boost_pct = max(-15, min(15, int(base_suggest) + int(user_boost_pct)))
+    eff_boost_pct = max(-20, min(20, int(base_suggest) + int(user_boost_pct)))
 
     # 반환용 필드(프론트에서 보기 쉬움)
     ped["boostSuggestedPct"]  = int(base_suggest)
@@ -2074,7 +2074,7 @@ def decide_params_from_traffic(tr):
     # [NEW] 음수 부스트 보정 튜닝
     # ============================
     if eff_boost_pct < 0:
-        neg = abs(eff_boost_pct) / 15.0   # 0.0 ~ 1.0
+        neg = abs(eff_boost_pct) / 20.0   # 0.0 ~ 1.0 (±20 기준)
 
         # 1) 추종 간격/민첩 완화
         #    - minTR: 최대 +10%까지 증가(–15%일 때 +10% 정도)
@@ -2276,9 +2276,9 @@ def _compute_pedal_overrides():
     # 가속 모드
     accel_mode = "SPORT" if aS >= 0.75 else ("ECO" if aS <= 0.25 else "NORMAL")
 
-    # 퍼센트 추천(–15~+15): aS=0→–15, aS=0.5→0, aS=1→+15
-    boost_suggest_pct = int(round((aS - 0.5) * 30.0))
-    boost_suggest_pct = max(-15, min(15, boost_suggest_pct))
+    # 퍼센트 추천(–20~+20): aS=0→–20, aS=0.5→0, aS=1→+20
+    boost_suggest_pct = int(round((aS - 0.5) * 40.0))
+    boost_suggest_pct = max(-20, min(20, boost_suggest_pct))
 
     # 기타 파라미터는 동일
     glide   = round(_lerp(0.30, 0.80, 1.0 - aS), 2)
@@ -2303,15 +2303,15 @@ def _compute_pedal_overrides():
 
 def _accel_scale_from_pct(pct: int) -> float:
     """
-    –15..+15 -> 0.75..1.25 (±25%) 선형 매핑.
+    –20..+20 -> 0.75..1.25 (±25%) 선형 매핑.
     이 값을 컨트롤러에서 가속 명령에 곱해 사용.
     """
     try:
         p = int(pct)
     except Exception:
         p = 0
-    p = max(-15, min(15, p))
-    return 1.0 + (p / 15.0) * 0.25
+    p = max(-20, min(20, p))
+    return 1.0 + (p / 20.0) * 0.25
 
 
 def _apply_user_boost_to_pedal(ped: dict, user_boost_pct: int) -> dict:
@@ -2321,7 +2321,7 @@ def _apply_user_boost_to_pedal(ped: dict, user_boost_pct: int) -> dict:
     - 양수: Glide ↓, Jerk ↑, Agility ↑, AccelScale > 1.0
     """
     out = dict(ped or {})
-    t = max(-15, min(15, int(user_boost_pct))) / 15.0  # –1..+1
+    t = max(-20, min(20, int(user_boost_pct))) / 20.0  # –1..+1
 
     # 현재 값
     try: base_glide = float(out.get("GlideAggressiveness", 0.50))
@@ -2456,7 +2456,7 @@ def update_json():
                   iv = int(round(float(value)))
                 except Exception:
                   iv = 0
-                iv = -15 if iv < -15 else (15 if iv > 15 else iv)
+                iv = -20 if iv < -20 else (20 if iv > 20 else iv)
                 data["accelBoost"] = iv
                 put_param_safe("AccelBoost", iv)
 
@@ -2557,12 +2557,14 @@ def set_engine_brake_level():
 
 @app.get('/api/params/AccelBoostPct')
 def get_accel_boost_pct():
-    # 호환용: 이제 accelBoost(–15~+15)를 그대로 반환
+    # 호환용: 이제 accelBoost(–20~+20)를 그대로 반환
     try:
         v = params.get("accelBoost", encoding="utf8")
         if v is None:
             v = load_params().get("accelBoost", 0)
-        return jsonify({"value": str(int(round(float(v))))})
+        vv = int(round(float(v)))
+        vv = -20 if vv < -20 else (20 if vv > 20 else vv)
+        return jsonify({"value": str(vv)})
     except Exception:
         return jsonify({"value": "0"})
 
@@ -2677,7 +2679,7 @@ def update_params():
                    iv = int(round(float(val)))
                 except Exception:
                    iv = 0
-                   iv = -15 if iv < -15 else (15 if iv > 15 else iv)
+                   iv = -20 if iv < -20 else (20 if iv > 20 else iv)
                    data["accelBoost"] = iv
                    put_param_safe("AccelBoost", iv)
 
