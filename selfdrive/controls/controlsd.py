@@ -512,10 +512,11 @@ class Controls:
             else:
                 final_gain = min(final_gain, 1.0)  # 미세 가속은 증폭만 금지
 
-        # --- EB ON + 감속(<=0): 레벨·속도별 억제 강화 + 추가 감쇠 ---
+        # --- EB ON + 감속(<=0): 레벨·속도별 억제 강화 + 추가 감쇠 (+15% 강화) ---
         if engine_brake_on and (raw_accel_in <= 0.0) and (1 <= eb_level <= 3):
             final_gain *= self._eb_strength_scale(eb_level, v_kph)  # 레벨/속도별 추가 억제
             final_gain *= 0.88  # 기존 0.90보다 2%p 더 강하게
+            final_gain *= 1.15  # ★ 레벨 1~3에서 15% 더 강하게
 
         # 언더슈트 + 양(+)가속인 경우, 최종 게인은 절대 1.0보다 작아지지 않게 보장
         if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
@@ -537,12 +538,14 @@ class Controls:
         # --- jerk 제한(slew) ---
         accel_slewed = self._slew_limit(scaled_accel, self._to_float(self._accel_prev, 0.0), jerk_max, dt)
 
-        # --- ★ 비대칭 a_max 캡: EB 레벨↑일수록 +가속 상한↓ / -감속 상한↑ ---
+        # --- ★ 비대칭 a_max 캡: EB 레벨↑일수록 +가속 상한↓ / -감속 상한↑ (+15% 강화) ---
         if engine_brake_on:
             pos_scale = [1.00, 0.90, 0.80, 0.70]  # level 0~3: +가속 상한 단계적으로 낮춤
-            neg_scale = [1.00, 1.00, 1.05, 1.10]  # level 0~3: -감속 상한 약간 높임
+            neg_scale = [1.00, 1.00, 1.05, 1.10]  # base
+            # EB 1~3 레벨에서 -감속 상한 15% 추가 상향
+            eb_neg_factor = 1.15 if (1 <= eb_level <= 3) else 1.0
             a_pos_max = a_max * pos_scale[eb_level]
-            a_neg_max = a_max * neg_scale[eb_level]
+            a_neg_max = a_max * neg_scale[eb_level] * eb_neg_factor
         else:
             a_pos_max = a_max
             a_neg_max = a_max
