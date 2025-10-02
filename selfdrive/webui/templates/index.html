@@ -148,6 +148,9 @@ input[type="range"] {
 /* ▼▼▼ 요청: 필터/보정 모듈 섹션 전체 숨김(기능은 그대로) ▼▼▼ */
 #adv_filters_section { display: none !important; }
 #distanceAdvanceRatio_slider { pointer-events: auto; }
+
+/* ▼▼▼ 가속 부스트 슬라이더 드래그 가능 ▼▼▼ */
+#accelBoost_slider { pointer-events: auto; }
 </style>
 </head>
 <body>
@@ -192,17 +195,21 @@ input[type="range"] {
 </div>
 
 
+<!-- ▼▼▼ 가속 부스트: 드롭다운 → 슬라이더 통합 ▼▼▼ -->
 <div class="section-box">
   <div class="header-inline">
     <h2 style="margin:0;">가속 부스트</h2>
-    <select id="accelBoost_select" class="inline-select" aria-label="가속 부스트">
-      <option value="0">0%</option>
-      <option value="5">5%</option>
-      <option value="10">10%</option>
-      <option value="15">15%</option>
-    </select>
+    <span id="accelBoost_value" class="inline-select" style="font-weight:700;">0%</span>
   </div>
-  <div class="small">* 가속 응답을 +0/5/10/15%로 상향</div>
+  <input
+    type="range"
+    id="accelBoost_slider"
+    min="-15"
+    max="15"
+    step="1"
+    aria-label="가속 부스트 (-15% ~ +15%)"
+  >
+  <div class="small">* 가속 응답을 <b>-15% ~ +15%</b>로 조정 (음수=차분, 양수=민첩)</div>
 </div>
 
 <div class="section-box">
@@ -213,9 +220,6 @@ input[type="range"] {
       <div style="font-weight:bold; color:orange;">Min TR (0.6 ~ 2.4)</div>
       <select id="minTR_select" class="inline-select" aria-label="Min TR"></select>
     </div>
-    <!-- <div class="small" style="margin-top:0;">
-      * 최소 차간시간(Time Ratio) 하한값 (낮을수록 촘촘, 높을수록 여유)
-    </div> -->
   </div>
 
   <div class="box">
@@ -223,9 +227,6 @@ input[type="range"] {
       <div style="font-weight:bold; color:orange;">TR Safety Scale (1.0 ~ 2.5)</div>
       <select id="globalDF_select" class="inline-select" aria-label="TR Safety Scale"></select>
     </div>
-    <!--<div class="small" style="margin-top:0;">
-      * 전체적인 안전 스케일(보수성) 계수 (값이 클수록 더 보수적으로 유지).
-    </div>-->
   </div>
 </div>
 
@@ -258,7 +259,6 @@ input[type="range"] {
   <h2>Distance Profile</h2>
   <div id="dist_buttons"></div>
 </div>
-
 
 <div class="section-box">
   <h2>Accel Profile</h2>
@@ -493,8 +493,6 @@ function startGpsSSE(){
           return;
         }
         applyGpsToUI(undefined, "GPS 신호 없음!");
-        //createProfileButtons("city_heavy", getRoadCategoryFromGpsData(latestGpsData));
-        //toggleTmapUI(false);  // 티맵 권고 숨김
         return;
       }
       latestGpsData = parsed;
@@ -724,28 +722,31 @@ function canonicalAccel(v){ const k = normalize(v); return ACCEL_ALIASES[k] || (
 function toNum(v){ const n = Number(v); return Number.isFinite(n) ? n : null; }
 function clamp(n, min, max){ return Math.min(max, Math.max(min, n)); }
 
-// 기존 getAccelBoostPercent() 함수 전체 교체
+// ▼▼▼ (통합) 가속 부스트 UI/값 헬퍼
+function setAccelBoostUI(v){
+  const el = document.getElementById('accelBoost_slider');
+  const lab = document.getElementById('accelBoost_value');
+  const val = clampInt(v, -15, 15);
+  if (el){ el.value = String(val); colorizeSlider(el); }
+  if (lab){ lab.textContent = (val > 0 ? `+${val}%` : `${val}%`); }
+}
+
+// ▼▼▼ (통합) 부스트 읽기: 슬라이더 기준 / 로컬스토리지 폴백
 function getAccelBoostPercent(){
-  const el = document.getElementById("accelBoost_select");
-  // 1) 셀렉트가 있으면 그 값을 신뢰 (0 포함)
+  const el = document.getElementById("accelBoost_slider");
   if (el) {
-    const v = parseInt(el.value, 10);
-    if (Number.isFinite(v)) {
-      return clamp(v, 0, 15);
-    }
+    const n = parseInt(el.value, 10);
+    if (Number.isFinite(n)) return clampInt(n, -15, 15);
   }
-  // 2) 셀렉트가 없거나 NaN일 때만 로컬스토리지 폴백
   let ls = NaN;
-  try {
-    ls = parseInt(localStorage.getItem('accelBoost') ?? '', 10);
-  } catch(_) {}
-  return Number.isFinite(ls) ? clamp(ls, 0, 15) : 0;
+  try { ls = parseInt(localStorage.getItem('accelBoost') ?? '', 10); } catch(_){}
+  return Number.isFinite(ls) ? clampInt(ls, -15, 15) : 0;
 }
 
 function pickAccelBoost(d){
   const raw = d?.accelBoost ?? d?.AccelBoost ?? d?.accel_boost ?? 0;
   const n = Number(raw);
-  return Number.isFinite(n) ? clamp(Math.round(n), 0, 15) : 0;
+  return Number.isFinite(n) ? clampInt(Math.round(n), -15, 15) : 0;
 }
 
 function colorizeSlider(el){
@@ -795,14 +796,12 @@ function getCongCode(){
 }
 
 function effectiveBoost(accelProfile){
-  const raw = getAccelBoostPercent();
+  const raw = clampInt(getAccelBoostPercent(), -15, 15);
   const prof = normalize(accelProfile);
   const speedKph = (latestGpsData && typeof latestGpsData.speed === 'number') ? latestGpsData.speed : null;
   const cong = getCongCode();
 
-  const byProfile = (prof === 'SPORT') ? 15
-                   : (prof === 'NORMAL') ? 10
-                   : 10;
+  const byProfile = (prof === 'SPORT') ? 15 : (prof === 'NORMAL') ? 10 : 10;
 
   let bySpeed = 10;
   if (speedKph != null){
@@ -814,7 +813,10 @@ function effectiveBoost(accelProfile){
     byCong = (cong >= 3) ? 5 : (cong === 2 ? 10 : (cong === 1 ? 15 : 10));
   }
 
-  return Math.min(raw, byProfile, bySpeed, byCong);
+  const capPos = Math.min(byProfile, bySpeed, byCong);
+  const capNeg = -capPos; // 대칭 게이팅
+
+  return raw >= 0 ? Math.min(raw, capPos) : Math.max(raw, capNeg);
 }
 
 function refreshDriverSlidersColor(){
@@ -857,29 +859,26 @@ async function maybeAutoHealthCheck(){
   }catch(_){}
 }
 
-// === [FIX] Boost 10%/15%가 UI에 정상 반영되지 않던 문제 ===
-// UI(선택값 미리보기/적용)는 raw 부스트를 사용하고,
-// 주행 중 동적 보정은 컨트롤러/백엔드에서 처리하도록 분리.
+// === (통합) 부스트 오버레이: –15%~+15% 대칭 반영 ===
 function withBoostOverlay(t, accelProfile, useEffective = false) {
   if (!t) return t;
 
-  // 선택값(raw) vs 안전보정(effective) 중 무엇을 쓸지 선택
-  const boost = useEffective ? effectiveBoost(accelProfile) : getAccelBoostPercent();
+  const rawBoost = useEffective ? effectiveBoost(accelProfile) : getAccelBoostPercent();
 
-  // 0~15% → 5% 스텝(0~3 스텝)
-  const steps = Math.round(Math.max(0, Math.min(15, Number(boost) || 0)) / 5);
+  // -15%~+15% → -3~+3 스텝 (5% 단위)
+  const steps = Math.round(clampInt(rawBoost, -15, 15) / 5);
 
   const out = { ...t };
   const aBase = parseFloat(out.AgilityBump) || 0;
   const gBase = parseFloat(out.GlideAggressiveness) || 0;
   const jBase = parseFloat(out.JerkLimit) || 0;
 
-  // 스텝당 증감 규칙
+  // 스텝당 증감(대칭): +면 민첩↑, -면 차분↑
   const a = clamp(aBase + 0.01 * steps, 0.00, 0.10);
   const g = clamp(gBase - 0.10 * steps, 0.00, 1.00);
   const j = clamp(jBase + 0.30 * steps, 1.00, 5.00);
 
-  // 프로필별 하한/상한
+  // 프로필별 하한/상한 캡
   const nonSport = normalize(accelProfile) !== 'SPORT';
   const glideMin = nonSport ? 0.10 : 0.00;
   const jerkMax  = nonSport ? 4.30 : 5.00;
@@ -889,7 +888,6 @@ function withBoostOverlay(t, accelProfile, useEffective = false) {
   out.JerkLimit           = Math.min(jerkMax, j).toFixed(2);
   return out;
 }
-
 
 function applyAccelTuningForProfile(accelProfile, { persist = true } = {}){
   let t = computeTuningForProfile(accelProfile);
@@ -943,7 +941,6 @@ const CITY_KEYS = ["city_heavy","city_free","auto_city"];
 const HIGHWAY_KEYS = ["highway_heavy","highway_free","auto_highway"];
 
 function getRoadCategoryFromGpsData(gps){
-  // 도로 정보가 없으면 기본 "city" 처리
   if (!gps || typeof gps.isHighway !== 'boolean') return "city";
   return gps.isHighway ? "highway" : "city";
 }
@@ -1036,7 +1033,6 @@ function applyProfile(name, categoryHint=null){
 
   createProfileButtons(name, categoryHint ?? lastRoadCategory);
 
-  // 티맵 진입 시, 이전 자동적용 키를 초기화(재진입에도 재적용되도록)
   if (name === 'tmap') {
     lastAppliedDecisionKey = null;
   }
@@ -1064,14 +1060,11 @@ function applyProfile(name, categoryHint=null){
   toggleTmapUI(name === "tmap");
 
   if (name === "tmap") {
-    // ★ 추가: 캐시/직전 결과가 있으면 즉시 UI에 반영
     tryAutoApplyIfPossible('select');
-    // 이후 네트워크 갱신 도착 시에도 즉시 반영
     fetchDecision({ force:true }).finally(()=>tryAutoApplyIfPossible('decision'));
   } else {
     decisionApplied = false;
     setApplyButtonActive(false);
-    // 티맵에서 벗어날 때도 초기화(다음 진입 때 확실히 재적용)
     lastAppliedDecisionKey = null;
   }
 
@@ -1092,7 +1085,6 @@ function setDistanceAdvanceRatioUI(n){
   const lab = document.getElementById('dar_value');
   if (el){ el.value = String(v); colorizeSlider(el); }
   if (lab){ lab.textContent = signedPercent(v); }
-  // 프로필 상세 배지 갱신
   const pd = document.getElementById('profile_dar');
   if (pd) pd.textContent = signedPercent(v);
 }
@@ -1101,7 +1093,6 @@ async function saveDistanceAdvanceRatio(n){
   const v = clampInt(n, DAR_MIN, DAR_MAX);
   const payload = { DistanceAdvanceRatio: v };
 
-  // 1) params.json에 영속 저장
   try {
     await fetch('/update_json', {
       method: 'POST',
@@ -1110,11 +1101,9 @@ async function saveDistanceAdvanceRatio(n){
     });
   } catch (_) {}
 
-  // 2) 런타임 파라미터에도 반영(merge)
   let ok = false;
   try { ok = await postParamsMerge(payload); } catch (_) {}
 
-  // 3) merge 실패 시 폴백
   if (!ok) {
     try {
       const r = await fetch('/update_params', {
@@ -1127,13 +1116,10 @@ async function saveDistanceAdvanceRatio(n){
   }
 }
 
-// 거리 선행 조정 변경 후, 현재 프로파일/차간거리/UI 배지 갱신 + T맵 권고/도로상태 재조회
 async function refreshForDARChange(){
-  // 1) 현재 프로파일 영역 즉시 갱신(차간거리, 배지 포함)
   updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
   refreshFilterBadges();
 
-  // 2) T맵 권고/도로 상태 강제 재요청 (티맵 프로파일일 때)
   if (isTmapSelected()) {
     if (!trafficEnabled) enableTrafficPolling();
     try{
@@ -1141,7 +1127,7 @@ async function refreshForDARChange(){
         fetchDecision({ force: true }),
         (typeof refreshRoadOnce === 'function' ? refreshRoadOnce() : Promise.resolve())
       ]);
-      tryAutoApplyIfPossible('decision'); // 조건 맞으면 권고 자동 적용
+      tryAutoApplyIfPossible('decision');
       setDecisionStatus('✓ 거리 선행 조정 변경에 맞춰 최신 권고로 갱신했습니다.');
     } catch(e){
       setDecisionStatus('권고 갱신 실패(네트워크/서버)');
@@ -1153,31 +1139,27 @@ function debounce(fn, delay){
   let t; return (...args)=>{ clearTimeout(t); t = setTimeout(()=>fn(...args), delay); };
 }
 
-// DAR 값을 저장 + 즉시 화면/권고 갱신 (연속 드래그 시 과도 호출 방지)
 const applyDARLive = debounce(async (v) => {
-  await saveDistanceAdvanceRatio(v);   // params 저장
-  await refreshForDARChange();         // 현재 프로파일/배지 갱신 + T맵 권고/도로 갱신
-}, 600); // 드래그 멈추고 0.6초 후 실행(원하면 300~800ms로 조절)
+  await saveDistanceAdvanceRatio(v);
+  await refreshForDARChange();
+}, 600);
 
 function bindDistanceAdvanceRatio(){
   const el = document.getElementById('distanceAdvanceRatio_slider');
   if (!el) return;
 
-  // 드래그 중 미리보기 + 라이브 적용(디바운스)
   el.addEventListener('input', ()=>{
     const v = clampInt(el.value, DAR_MIN, DAR_MAX);
-    setDistanceAdvanceRatioUI(v);   // 숫자/색상 즉시 반영
-    applyDARLive(v);                // 저장 + 현재 프로파일/차간거리 + T맵 권고 갱신(프로필이 tmap일 때)
+    setDistanceAdvanceRatioUI(v);
+    applyDARLive(v);
   });
 
-  // 손을 떼는 순간 최종 확정(한 번 더 안전 저장)
   el.addEventListener('change', async ()=>{
     const v = clampInt(el.value, DAR_MIN, DAR_MAX);
     await saveDistanceAdvanceRatio(v);
     await refreshForDARChange();
   });
 }
-
 
 let lastDecisionAt = 0;
 const DECISION_MIN_GAP_MS = Math.floor(DECISION_POLL_MS * 0.92);
@@ -1413,7 +1395,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance" style="color:#fff;">${state.distanceProfile}</span> &nbsp;
     <strong style="color:orange;">Advance:</strong> <span id="profile_dar" style="color:#fff;">0%</span><br>
     <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel" style="color:#fff;">${state.accelProfile}</span> &nbsp;
-    <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost" style="color:#fff;">${accelBoostVal}%</span><br>
+    <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost" style="color:#fff;">${signedPercent(accelBoostVal)}</span><br>
     <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span> &nbsp;
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
     <strong style="color:orange;">Filters:</strong>
@@ -1617,15 +1599,25 @@ function updateApplyButtonEnabled(){
   btn.title = ok ? "" : "티맵 프로파일에서만, 근거 데이터가 있을 때 사용 가능합니다.";
 }
 
+// ▼▼▼ (통합) 슬라이더 바인딩
 let accelBoostBound = false;
 function bindAccelBoost(){
   if (accelBoostBound) return;
-  const sel = document.getElementById("accelBoost_select");
-  if (!sel) return;
+  const el = document.getElementById("accelBoost_slider");
+  if (!el) return;
   accelBoostBound = true;
 
-  sel.addEventListener("change", async ()=>{
-    const val = parseInt(sel.value||"0",10);
+  // 드래그 중 실시간 미리보기(UI/튜닝 프리뷰)
+  el.addEventListener("input", () => {
+    const v = clampInt(el.value, -15, 15);
+    setAccelBoostUI(v);
+    applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: false });
+    updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
+  });
+
+  // 손 뗐을 때 저장 & 파라미터 반영
+  el.addEventListener("change", async ()=>{
+    const val = clampInt(el.value, -15, 15);
     const state = getCurrentState();
     const profileKey = getSelectedProfileKey();
 
@@ -1636,6 +1628,7 @@ function bindAccelBoost(){
       globalDfMod:   state.globalDfMod,
       AccelBoost:    val
     };
+
     if (shouldPersist()){
       await postParamsMerge(body);
       try {
@@ -1646,6 +1639,7 @@ function bindAccelBoost(){
         });
       } catch(_) {}
     }
+
     try {
       localStorage.setItem('accelBoost', String(val));
       localStorage.setItem('currentProfile', profileKey);
@@ -1784,9 +1778,7 @@ function toggleTmapUI(show){
   const box = document.getElementById("decision_box");
   if (!show && box) box.style.display = 'none';
   const btn = document.getElementById('btn_apply_decision');
-  // ▼▼▼ 추가: 티맵일 때만 거리 선행 조정 섹션 보이기
   toggleDARUI(!!show);
-  // ▲▲▲
   if (btn){
     if (!show){
       decisionApplied = false;
@@ -1802,10 +1794,8 @@ function toggleTmapUI(show){
   }
   if (show) {
     if (!lastDecision) restoreCachedDecision();
-    // 티맵 섹션을 보일 때마다 재적용 키 초기화
     lastAppliedDecisionKey = null;
     enableTrafficPolling();
-    // ★ 추가: 캐시된 권고가 있으면 즉시 셀렉트/버튼에 반영
     tryAutoApplyIfPossible('toggle');
   } else {
     cancelTrafficFetches();
@@ -2081,14 +2071,13 @@ function tryAutoApplyIfPossible(source){
   if (!isTmapSelected()) return;
   if (!lastDecision) return;
   const bypassFreeze =
-    source === 'select'   ||  // 프로파일 전환 직후
-    source === 'toggle'   ||  // 티맵 UI 토글 직후
-    source === 'decision' ||  // 권고 수신 직후
-    source === 'road';        // 도로상태 수신 직후
+    source === 'select'   ||
+    source === 'toggle'   ||
+    source === 'decision' ||
+    source === 'road';
   if (!bypassFreeze && Date.now() < selectionFreezeUntil) return;
    const key = `${lastDecision.accelProfile}|${lastDecision.distanceProfile}|${lastDecision.minTR}|${lastDecision.globalDfMod}`;
 
-  // 현재 UI가 이미 권고와 동일하면 스킵, 아니면 키가 같아도 재적용
   const cs = getCurrentState();
   const alreadyApplied =
     normalize(cs.accelProfile)    === normalize(lastDecision.accelProfile) &&
@@ -2270,13 +2259,13 @@ function sanitizeParamsPayload(obj){
     const normKey = PARAM_ALIAS[k] || k;
     if (!PARAM_ALLOWED.has(normKey)) return;
     let val = v;
-    if (normKey === 'AccelBoost') val = Math.max(0, Math.min(15, parseInt(v,10)||0));
+    if (normKey === 'AccelBoost') val = clampInt(parseInt(v,10)||0, -15, 15); // ▼ 음수 허용
     if (normKey === 'minTR' || normKey === 'globalDfMod'
         || normKey === 'AgilityBump' || normKey === 'GlideAggressiveness'
         || normKey === 'JerkLimit') {
       val = String(v);
     }
-    if (normKey === 'DistanceAdvanceRatio') {     // ✅ 추가: -10 ~ +10 정규화
+    if (normKey === 'DistanceAdvanceRatio') {
       val = clampInt(v, DAR_MIN, DAR_MAX);
     }
     out[normKey] = val;
@@ -2350,10 +2339,6 @@ async function onLoad(){
   HYDRATING = true;
 
   try {
-    //createProfileButtons("custom", null);
-    // 기본 카테고리 전달
-    //createProfileButtons("city_heavy", getRoadCategoryFromGpsData(latestGpsData));
-
     createButtons("dist_buttons", DIST_OPTIONS,  "AUTO");
     createButtons("accel_buttons", ACCEL_OPTIONS, "AUTO");
     createSelect("minTR_select",   MIN_TR_OPTIONS,    "1.0");
@@ -2380,12 +2365,12 @@ async function onLoad(){
       if (r.ok) params = await r.json();
     }catch(_){}
 
+    // DAR 초기화
     if (params && Object.prototype.hasOwnProperty.call(params, 'distanceAdvanceRatio')) {
       setDistanceAdvanceRatioUI(parseInt(params.distanceAdvanceRatio, 10));
     } else {
       setDistanceAdvanceRatioUI(0);
     }
-
     const darRaw = params?.DistanceAdvanceRatio ?? params?.distanceAdvanceRatio;
     if (darRaw != null) {
       setDistanceAdvanceRatioUI(parseInt(darRaw, 10));
@@ -2393,16 +2378,14 @@ async function onLoad(){
       setDistanceAdvanceRatioUI(0);
     }
 
+    // 부스트 초기화(서버 → 로컬 폴백), 슬라이더/라벨 컬러 반영
     if (params){
       const boost = pickAccelBoost(params);
-      const sel = document.getElementById("accelBoost_select");
-      if (sel) sel.value = String(boost);
+      setAccelBoostUI(boost);
       try { localStorage.setItem('accelBoost', String(boost)); } catch(_){}
-
       if ('AgilityBump' in params)         snapToExistingOption('agility_select_adv', params.AgilityBump, 2);
       if ('GlideAggressiveness' in params) snapToExistingOption('glide_select_adv',   params.GlideAggressiveness, 2);
       if ('JerkLimit' in params)           snapToExistingOption('jerk_select_adv',    params.JerkLimit, 2);
-
 
       const state = {
         distanceProfile: canonicalDistance(params.DynamicTRGap || "AUTO"),
@@ -2430,9 +2413,8 @@ async function onLoad(){
         restoreCachedDecision();
       }
     } else {
-      const sel = document.getElementById("accelBoost_select");
-      const lb  = parseInt(localStorage.getItem('accelBoost')||'0',10);
-      if (sel && Number.isFinite(lb)) sel.value = String(lb);
+      const lb = parseInt(localStorage.getItem('accelBoost')||'0',10);
+      setAccelBoostUI(Number.isFinite(lb) ? lb : 0);
     }
 
     bindAccelBoost();
