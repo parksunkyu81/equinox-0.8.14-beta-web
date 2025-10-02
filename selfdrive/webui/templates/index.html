@@ -1127,6 +1127,27 @@ async function saveDistanceAdvanceRatio(n){
   }
 }
 
+// 거리 선행 조정 변경 후, 현재 프로파일/차간거리/UI 배지 갱신 + T맵 권고/도로상태 재조회
+async function refreshForDARChange(){
+  // 1) 현재 프로파일 영역 즉시 갱신(차간거리, 배지 포함)
+  updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
+  refreshFilterBadges();
+
+  // 2) T맵 권고/도로 상태 강제 재요청 (티맵 프로파일일 때)
+  if (isTmapSelected()) {
+    if (!trafficEnabled) enableTrafficPolling();
+    try{
+      await Promise.all([
+        fetchDecision({ force: true }),
+        (typeof refreshRoadOnce === 'function' ? refreshRoadOnce() : Promise.resolve())
+      ]);
+      tryAutoApplyIfPossible('decision'); // 조건 맞으면 권고 자동 적용
+      setDecisionStatus('✓ 거리 선행 조정 변경에 맞춰 최신 권고로 갱신했습니다.');
+    } catch(e){
+      setDecisionStatus('권고 갱신 실패(네트워크/서버)');
+    }
+  }
+}
 
 function bindDistanceAdvanceRatio(){
   const el = document.getElementById('distanceAdvanceRatio_slider');
@@ -1140,7 +1161,8 @@ function bindDistanceAdvanceRatio(){
   el.addEventListener('change', async ()=>{
     const v = clampInt(el.value, DAR_MIN, DAR_MAX);
     await saveDistanceAdvanceRatio(v);
-    window.location.reload();   // ✅ 슬라이더 변경 후 즉시 페이지 리로드
+    // ▼ 거리 선행 조정 변경에 따른 즉시 갱신
+    try { await refreshForDARChange(); } catch(_) {}
   });
 }
 
