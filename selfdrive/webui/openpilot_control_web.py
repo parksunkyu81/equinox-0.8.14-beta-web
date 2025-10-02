@@ -2410,6 +2410,7 @@ def update_json():
                     pct = _boost_step_to_pct(step)  # 0/5/10/15 → 0/5/10/15%
                     data["AccelBoostPct"] = pct
                     data["accelBoost"] = _boost_pct_to_step(pct)
+                    print("accelBoost : ", data["accelBoost"])
                     put_param_safe("AccelBoostPct", pct)
 
             elif mapped == "AgilityBump":
