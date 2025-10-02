@@ -1927,25 +1927,6 @@ def decide_params_from_traffic(tr):
             x = 1.0
         return 1.0 + 0.8*(x - 1.0)
 
-    # ==== NEW: 사용자 슬라이더 퍼센트 로딩 & 레거시 단계 변환 ====
-    def _get_user_boost_pct() -> int:
-        """
-        BoostUserPct(–15~+15)를 params/파일에서 읽어 정수로 반환(기본 0).
-        - 프론트가 update_json/update_params로 저장해둔 값을 읽음
-        - 값이 없거나 파싱 실패 시 0
-        """
-        try:
-            v = params.get("BoostUserPct", encoding="utf8")
-            if v is None:
-                v = load_params().get("BoostUserPct", 0)
-        except Exception:
-            v = 0
-        try:
-            iv = int(float(v))
-        except Exception:
-            iv = 0
-        return -15 if iv < -15 else (15 if iv > 15 else iv)
-
     def _percent_to_legacy_step(pct: int) -> int:
         """
         퍼센트(–15~+15) → 과거 0/5/10/15 단계로 '보수적' 매핑 (하위호환 저장용).
@@ -2064,8 +2045,8 @@ def decide_params_from_traffic(tr):
         df = min(df, _agile20(1.55))
 
     # ---- 저속/정체 추종성 강화(퍼센트 기반) ------------------------------
-    # 사용자 지정(슬라이더)
-    user_boost_pct = _get_user_boost_pct()   # –15 ~ +15
+    # 전역의 AccelBoostPct 리더를 사용(–15 ~ +15)
+    user_boost_pct = _get_user_boost_pct()  # –15 ~ +15
     ped = dict(ped or {})
     base_suggest = int(ped.get("boostSuggestedPct", 0))
 
@@ -2378,6 +2359,7 @@ def update_json():
 
         "AccelBoostPct":"AccelBoostPct",
         "accelBoostPct":"AccelBoostPct",  # alias
+        "BoostUserPct":"AccelBoostPct",   # ★ 과거/오타 키 호환
     }
     for key, value in new_data.items():
         try:
@@ -2618,7 +2600,7 @@ def update_params():
             "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
             # ★ 신규 키
             "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
-            "EngineBrakeLevel","DistanceAdvanceRatio", "AccelBoostPct"]
+            "EngineBrakeLevel","DistanceAdvanceRatio", "AccelBoostPct", "BoostUserPct"]
     for key in keys:
         if key not in new_data: continue
         val = new_data[key]
@@ -2635,7 +2617,8 @@ def update_params():
                 data[key] = norm; put_param_safe(key, norm)
 
 
-            elif key == "AccelBoostPct":
+
+            elif key in ("AccelBoostPct", "BoostUserPct"):
                 try:
                     iv = int(float(val))
                 except:
