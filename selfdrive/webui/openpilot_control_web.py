@@ -2388,15 +2388,28 @@ def update_json():
                 put_param_safe("AccelBoostPct", iv)
 
 
-            elif mapped == "accelBoost":  # 레거시 입력 → 퍼센트로 변환 저장
+            elif mapped == "accelBoost":  # 레거시 입력 → 퍼센트/단계 자동 판별
                 try:
-                    step = int(value)
+                    valf = float(value)
                 except:
-                    step = 0
-                pct = _boost_step_to_pct(step)
-                data["AccelBoostPct"] = pct
-                data["accelBoost"] = _boost_pct_to_step(pct)
-                put_param_safe("AccelBoostPct", pct)
+                    valf = 0.0
+
+                # [-15, +15] 이내면 '퍼센트'로 간주하여 그대로 저장
+                if -15.0 <= valf <= 15.0:
+                    pct = int(round(valf))
+                    data["AccelBoostPct"] = pct
+                    data["accelBoost"] = _boost_pct_to_step(pct)  # 레거시 미러(음수는 0으로만 미러)
+                    put_param_safe("AccelBoostPct", pct)
+                else:
+                    # 그 외 값은 '단계'로 간주(0/5/10/15만 유효)
+                    try:
+                        step = int(valf)
+                    except:
+                        step = 0
+                    pct = _boost_step_to_pct(step)  # 0/5/10/15 → 0/5/10/15%
+                    data["AccelBoostPct"] = pct
+                    data["accelBoost"] = _boost_pct_to_step(pct)
+                    put_param_safe("AccelBoostPct", pct)
 
             elif mapped == "AgilityBump":
                 norm = _clamp_float(value, 0.00, 0.10, digits=2)
@@ -2628,15 +2641,26 @@ def update_params():
                 data["accelBoost"] = _boost_pct_to_step(iv)  # 레거시 미러
                 put_param_safe("AccelBoostPct", iv)
 
-            elif key == "accelBoost":  # 레거시 입력 → 퍼센트로 변환
+            elif key == "accelBoost":  # 레거시 입력 → 퍼센트/단계 자동 판별
                 try:
-                    step = int(val)
+                    valf = float(val)
                 except:
-                    step = 0
-                pct = _boost_step_to_pct(step)
-                data["AccelBoostPct"] = pct
-                data["accelBoost"] = _boost_pct_to_step(pct)
-                put_param_safe("AccelBoostPct", pct)
+                    valf = 0.0
+                if -15.0 <= valf <= 15.0:
+                    pct = int(round(valf))
+                    data["AccelBoostPct"] = pct
+                    data["accelBoost"] = _boost_pct_to_step(pct)
+                    put_param_safe("AccelBoostPct", pct)
+                else:
+                    try:
+                        step = int(valf)
+                    except:
+                        step = 0
+                    pct = _boost_step_to_pct(step)
+                    data["AccelBoostPct"] = pct
+                    data["accelBoost"] = _boost_pct_to_step(pct)
+                    put_param_safe("AccelBoostPct", pct)
+
 
             elif key == "AgilityBump":
                 norm = _clamp_float(val, 0.00, 0.10, digits=2)
