@@ -577,7 +577,6 @@ PARAMS_WHITELIST = {
     "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
     "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
     "EngineBrakeLevel","DistanceAdvanceRatio",
-    "AccelBoostPct",  # ★ 추가
 }
 
 def put_param_safe(key: str, value) -> bool:
@@ -618,7 +617,6 @@ DEFAULTS = {
 
     "EngineBrakeLevel": 0,  # 0~3, 기본 0
     "DistanceAdvanceRatio": 0, # ▼ -20 ~ +20 (기본 0 = 변화 없음) [단위: %포인트]
-    "AccelBoostPct": 0,              # ★ –15 ~ +15
 }
 
 # === Driver Personality (0.0 ~ 1.0) ===
@@ -679,37 +677,15 @@ def _clamp01(x):
 
 def _lerp(a, b, t): return a + (b - a) * _clamp01(t)
 
-# ==== 레거시 단계 <-> 퍼센트 매핑 유틸 (하위호환용) ====
-def _boost_step_to_pct(step):
-    try: s = int(step)
-    except: s = 0
-    s = max(0, min(15, s))
-    # 0/5/10/15 → 0/5/10/15% 로 단조 매핑(음수 개념 없던 레거시를 안전 변환)
-    if s <= 2: return 0
-    if s <= 7: return 5
-    if s <= 12: return 10
-    return 15
-
-def _boost_pct_to_step(pct):
-    try: p = int(float(pct))
-    except: p = 0
-    p = max(-15, min(15, p))
-    # 음수는 레거시에서는 표현 불가 → 0 단계로 폴백
-    if p <= 2: return 0
-    if p <= 7: return 5
-    if p <= 12: return 10
-    return 15
-
 def _get_user_boost_pct():
-    """항상 퍼센트(–15~+15)로 반환. 값 없으면 레거시 단계에서 폴백 변환."""
+    """항상 퍼센트(–15~+15)로 반환. 이제 accelBoost를 부호 허용으로 직독."""
     p = load_params()
-    v = p.get("AccelBoostPct", None)
-    if v is not None:
-        try: return max(-15, min(15, int(float(v))))
-        except: return 0
-    # 레거시 폴백
-    try: return _boost_step_to_pct(p.get("accelBoost", 0))
-    except: return 0
+    try:
+        v = int(float(p.get("accelBoost", 0)))
+    except Exception:
+        v = 0
+    return max(-15, min(15, v))
+
 
 def set_last_gps(lat, lon, speed, heading=None):  # ★ heading 인자 추가
     """딕셔너리 '재할당' 대신 '키 갱신'만 수행(스레드 안전)."""
@@ -2086,14 +2062,6 @@ def decide_params_from_traffic(tr):
     ped["boostUserPct"]       = int(user_boost_pct)
     ped["boostEffectivePct"]  = int(eff_boost_pct)
 
-    # 하위호환: 저장소(accelBoost)에는 레거시 단계로 미러 (0/5/10/15)
-    try:
-        legacy_step = _percent_to_legacy_step(eff_boost_pct)
-        ped["accelBoostLegacyStep"] = legacy_step  # 참고용 노출
-        put_param_safe("accelBoost", legacy_step)  # 저장만, 로직은 퍼센트 사용
-    except Exception:
-        pass
-
     # === [전역] 거리 선행 보정: 항상 적용(-20%~+20%) ===
     adv_factor = 1.0 + (_get_distance_advance_percent() / 100.0)
     minTR, df = _apply_distance_advance(minTR, df, factor=adv_factor)
@@ -2357,9 +2325,9 @@ def update_json():
         "EngineBrakeLevel": "EngineBrakeLevel",
         "DistanceAdvanceRatio": "DistanceAdvanceRatio",
 
-        "AccelBoostPct":"AccelBoostPct",
-        "accelBoostPct":"AccelBoostPct",  # alias
-        "BoostUserPct":"AccelBoostPct",   # ★ 과거/오타 키 호환
+        "accelBoostPct": "accelBoost",  # 과거 호환 → 부호 허용값으로 저장
+        "BoostUserPct": "accelBoost",  # 과거 호환 → 부호 허용값으로 저장
+
     }
     for key, value in new_data.items():
         try:
@@ -2376,42 +2344,14 @@ def update_json():
                 norm = _clamp_float(value, 1.00, ABS_GDF_MAX, digits=2)
                 data[mapped] = norm; put_param_safe(mapped, norm)
 
-
-            elif mapped == "AccelBoostPct":
+            elif mapped == "accelBoost":
                 try:
-                    iv = int(float(value))
-                except:
-                    iv = 0
-                iv = max(-15, min(15, iv))
-                data[0000] = iv
-                data["accelBoost"] = _boost_pct_to_step(iv)  # 레거시 미러
-                put_param_safe("AccelBoostPct", iv)
-
-
-            elif mapped == "accelBoost":  # 레거시 입력 → 퍼센트/단계 자동 판별
-                try:
-                    valf = float(value)
-                    print('accel boost : ', valf)
-                except:
-                    valf = 0.0
-
-                # [-15, +15] 이내면 '퍼센트'로 간주하여 그대로 저장
-                if -15.0 <= valf <= 15.0:
-                    pct = int(round(valf))
-                    data["AccelBoostPct"] = pct
-                    data["accelBoost"] = _boost_pct_to_step(pct)  # 레거시 미러(음수는 0으로만 미러)
-                    put_param_safe("AccelBoostPct", pct)
-                else:
-                    # 그 외 값은 '단계'로 간주(0/5/10/15만 유효)
-                    try:
-                        step = int(valf)
-                    except:
-                        step = 0
-                    pct = _boost_step_to_pct(step)  # 0/5/10/15 → 0/5/10/15%
-                    data["AccelBoostPct"] = pct
-                    data["accelBoost"] = _boost_pct_to_step(pct)
-                    print("accelBoost : ", data["accelBoost"])
-                    put_param_safe("AccelBoostPct", pct)
+                  iv = int(round(float(value)))
+                except Exception:
+                  iv = 0
+                  iv = -15 if iv < -15 else (15 if iv > 15 else iv)
+                  data["accelBoost"] = iv
+                  put_param_safe("accelBoost", iv)
 
             elif mapped == "AgilityBump":
                 norm = _clamp_float(value, 0.00, 0.10, digits=2)
@@ -2510,18 +2450,12 @@ def set_engine_brake_level():
 
 @app.get('/api/params/AccelBoostPct')
 def get_accel_boost_pct():
+    # 호환용: 이제 accelBoost(–15~+15)를 그대로 반환
     try:
-        v = params.get("AccelBoostPct", encoding="utf8")
-        if v is not None:
-            return jsonify({"value": str(int(float(v)))})
-    except Exception:
-        pass
-    try:
-        # 레거시 폴백
-        v = load_params().get("AccelBoostPct", None)
+        v = params.get("accelBoost", encoding="utf8")
         if v is None:
-            v = _boost_step_to_pct(load_params().get("accelBoost", 0))
-        return jsonify({"value": str(int(float(v)))})
+            v = load_params().get("accelBoost", 0)
+            return jsonify({"value": str(int(round(float(v))))})
     except Exception:
         return jsonify({"value": "0"})
 
@@ -2615,7 +2549,7 @@ def update_params():
             "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
             # ★ 신규 키
             "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
-            "EngineBrakeLevel","DistanceAdvanceRatio", "AccelBoostPct", "BoostUserPct"]
+            "EngineBrakeLevel","DistanceAdvanceRatio"]
     for key in keys:
         if key not in new_data: continue
         val = new_data[key]
@@ -2631,38 +2565,14 @@ def update_params():
                 norm = _clamp_float(val, 1.00, ABS_GDF_MAX, digits=2)
                 data[key] = norm; put_param_safe(key, norm)
 
-
-
-            elif key in ("AccelBoostPct", "BoostUserPct"):
+            elif key == "accelBoost":
                 try:
-                    iv = int(float(val))
-                except:
-                    iv = 0
-                iv = max(-15, min(15, iv))
-                data[key] = iv
-                data["accelBoost"] = _boost_pct_to_step(iv)  # 레거시 미러
-                put_param_safe("AccelBoostPct", iv)
-
-            elif key == "accelBoost":  # 레거시 입력 → 퍼센트/단계 자동 판별
-                try:
-                    valf = float(val)
-                except:
-                    valf = 0.0
-                if -15.0 <= valf <= 15.0:
-                    pct = int(round(valf))
-                    data["AccelBoostPct"] = pct
-                    data["accelBoost"] = _boost_pct_to_step(pct)
-                    put_param_safe("AccelBoostPct", pct)
-                else:
-                    try:
-                        step = int(valf)
-                    except:
-                        step = 0
-                    pct = _boost_step_to_pct(step)
-                    data["AccelBoostPct"] = pct
-                    data["accelBoost"] = _boost_pct_to_step(pct)
-                    put_param_safe("AccelBoostPct", pct)
-
+                   iv = int(round(float(val)))
+                except Exception:
+                   iv = 0
+                   iv = -15 if iv < -15 else (15 if iv > 15 else iv)
+                   data["accelBoost"] = iv
+                   put_param_safe("accelBoost", iv)
 
             elif key == "AgilityBump":
                 norm = _clamp_float(val, 0.00, 0.10, digits=2)
