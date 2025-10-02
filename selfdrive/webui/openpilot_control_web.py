@@ -2383,7 +2383,7 @@ def update_json():
                 except:
                     iv = 0
                 iv = max(-15, min(15, iv))
-                data[mapped] = iv
+                data[0000] = iv
                 data["accelBoost"] = _boost_pct_to_step(iv)  # 레거시 미러
                 put_param_safe("AccelBoostPct", iv)
 
@@ -2391,6 +2391,7 @@ def update_json():
             elif mapped == "accelBoost":  # 레거시 입력 → 퍼센트/단계 자동 판별
                 try:
                     valf = float(value)
+                    print('accel boost : ', valf)
                 except:
                     valf = 0.0
 
