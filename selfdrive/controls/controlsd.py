@@ -401,6 +401,12 @@ class Controls:
           - 레벨: Params('EngineBrakeLevel') ∈ {0,1,2,3}
           - 속도: self.car_state.vEgo (m/s) 또는 self.v_ego
           - 출력: actuators.accel / self.comma_pedal 스케일 + jerk/a_max 캡
+
+        통합 규칙:
+          1) 언더슈트(목표>현재) + 양(+)가속이면 EB 감쇠/소프트게인을 끄고 '중립 1.0'로 고정(가속 꿀렁임 방지)
+          2) EB ON + 양(+)가속일 때 '증폭 금지'; 필요 가속이면 감쇠도 제거(=1.0), 미세 가속은 min(..., 1.0)
+          3) EB ON + 감속(<=0)일 때는 레벨·속도별 억제 강화 + 0.88 추가 감쇠
+          4) 레벨별 비대칭 a_max: +가속 상한 단계적 하향, -감속 상한은 소폭 상향
         """
         # --- 내부 상태 초기화 ---
         if not hasattr(self, "_eb_last_state"):
@@ -441,7 +447,6 @@ class Controls:
 
         # 목표(크루즈) 속도(kph) 추정
         def _get_target_speed_kph():
-            # 클래스/메시지에 따라 다양한 이름을 시도 (없으면 None)
             for name in ("v_cruise_kph", "vCruise_kph", "set_speed_kph", "cruise_set_speed_kph"):
                 if hasattr(self, name):
                     try:
@@ -451,7 +456,6 @@ class Controls:
             try:
                 cs = self.sm.get('controlsState', None)
                 if cs is not None:
-                    # 흔한 필드 후보들
                     for key in ('vCruiseKph', 'v_cruise_kph', 'vCruise', 'v_cruise'):
                         if hasattr(cs, key):
                             return float(getattr(cs, key))
@@ -474,43 +478,51 @@ class Controls:
         eb_gain = 1.0
         soft_gain = 1.0
         try:
-            now_s = self._to_float(sec_since_boot(), 0.0)  # 오타 수정: self.to_float → self._to_float
+            now_s = self._to_float(sec_since_boot(), 0.0)
         except Exception:
             import time as _time
             now_s = self._to_float(_time.monotonic(), 0.0)
 
         if engine_brake_on:
-            # 레벨 0이면 EB 감쇠 없음(=1.0), 그 외(1~3)는 기존처럼 0.85 감쇠
+            # 레벨 0이면 EB 감쇠 없음(=1.0), 1~3은 0.85 감쇠
             eb_gain = 1.0 if eb_level == 0 else 0.85
         else:
-            # ON→OFF 전이 시각 기록 (레벨0 게이트에서 _eb_last_state=False로 초기화되어 soft_gain 방지)
+            # ON→OFF 전이 기록 후 0.8s 동안 소프트 게인(0.95)
             if self._eb_last_state and (not engine_brake_on):
                 self._eb_release_t = now_s
-            # 해제 후 0.8s 동안 0.95×
             if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= 0.80:
                 soft_gain = 0.95
 
-        # --- 언더슈트 보정: 목표보다 느리고(+accel) 있을 땐 EB 감쇠 금지 ---
-        # 크루즈 목표로 가속 중에는 EB가 양(+)가속을 깎지 않도록 함
+        # --- ★ 언더슈트 보정: 목표보다 느리고(+accel) 있을 땐 EB 감쇠 금지 + '중립 1.0' 보장 ---
         if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
             eb_gain = 1.0
             soft_gain = 1.0
-            # 속도스케일로 인한 다운스케일도 양(+)가속을 깎지 않게 최소 1.0 보장
-            base_gain = max(1.0, base_gain)
+            base_gain = max(1.0, base_gain)  # 속도스케일로 인한 다운스케일을 제거
 
-        # --- 최종 게인 및 가드 ---
+        # --- 최종 게인 ---
         final_gain = base_gain * eb_gain * soft_gain
 
-        # [STRONGER EB] 레벨·속도별 추가 감쇠(감속 시에만 적용)
+        # --- ★ EB ON + 양(+)가속 로직: '증폭 금지' + '필요 가속 시 감쇠 제거(=1.0)' ---
+        ACCEL_POS_NEUTRAL_THRESH = 0.03  # actuator 단위(빌드에 맞게 0.02~0.05 사이 추천)
+        if engine_brake_on and (raw_accel_in > 0.0):
+            needs_accel = ((speed_err is not None and speed_err > 0.5) or
+                           (raw_accel_in >= ACCEL_POS_NEUTRAL_THRESH))
+            if needs_accel:
+                final_gain = 1.0  # 증폭/감쇠 모두 제거 → 가속이 축 처지는 현상 방지
+            else:
+                final_gain = min(final_gain, 1.0)  # 미세 가속은 증폭만 금지
+
+        # --- EB ON + 감속(<=0): 레벨·속도별 억제 강화 + 추가 감쇠 ---
         if engine_brake_on and (raw_accel_in <= 0.0) and (1 <= eb_level <= 3):
-            final_gain *= self._eb_strength_scale(eb_level, v_kph)  # 레벨·속도별 추가 억제
+            final_gain *= self._eb_strength_scale(eb_level, v_kph)  # 레벨/속도별 추가 억제
             final_gain *= 0.88  # 기존 0.90보다 2%p 더 강하게
 
-        # 언더슈트 + 양(+)가속인 경우, 최종 게인은 절대 1.0보다 작아지지 않도록
+        # 언더슈트 + 양(+)가속인 경우, 최종 게인은 절대 1.0보다 작아지지 않게 보장
         if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
             final_gain = max(1.0, final_gain)
 
-        final_gain = max(0.70, min(1.25, final_gain))  # 과도한 증폭/감쇠 방지
+        # 과도한 증폭/감쇠 방지
+        final_gain = max(0.70, min(1.25, final_gain))
 
         # --- a_max / jerk_max 상한 계산 ---
         a_max, jerk_max = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
@@ -522,9 +534,21 @@ class Controls:
         except Exception:
             pass
 
-        # --- jerk 제한(slew) → a_max 캡 순서로 적용 ---
+        # --- jerk 제한(slew) ---
         accel_slewed = self._slew_limit(scaled_accel, self._to_float(self._accel_prev, 0.0), jerk_max, dt)
-        accel_capped = max(-a_max, min(a_max, accel_slewed))
+
+        # --- ★ 비대칭 a_max 캡: EB 레벨↑일수록 +가속 상한↓ / -감속 상한↑ ---
+        if engine_brake_on:
+            pos_scale = [1.00, 0.90, 0.80, 0.70]  # level 0~3: +가속 상한 단계적으로 낮춤
+            neg_scale = [1.00, 1.00, 1.05, 1.10]  # level 0~3: -감속 상한 약간 높임
+            a_pos_max = a_max * pos_scale[eb_level]
+            a_neg_max = a_max * neg_scale[eb_level]
+        else:
+            a_pos_max = a_max
+            a_neg_max = a_max
+
+        # --- a_max 캡 적용 ---
+        accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
 
         # --- 반영 및 상태 업데이트 ---
         actuators.accel = accel_capped
