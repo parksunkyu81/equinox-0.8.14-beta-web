@@ -1857,21 +1857,21 @@ def decide_params_from_traffic(tr):
     # ★ 런타임 바이어스(없으면 기본값으로 더 민첩/짧은 간격 지향)
     def _get_mintr_shift() -> float:
         try:
-            v = float(load_params().get("TmapMinTRShift", -0.20))
+            v = float(load_params().get("TmapMinTRShift", -0.30))
         except Exception:
             v = -0.20
         return max(-0.40, min(0.40, v))
 
     def _get_gdf_gain() -> float:
         try:
-            v = float(load_params().get("TmapGdfGain", 1.10))
+            v = float(load_params().get("TmapGdfGain", 1.20))
         except Exception:
             v = 1.10
         return max(0.80, min(1.30, v))
 
     def _get_aggr_bias() -> int:
         try:
-            v = int(load_params().get("TmapAggrBias", 1))
+            v = int(load_params().get("TmapAggrBias", 2))
         except Exception:
             v = 1
         return max(-2, min(2, v))

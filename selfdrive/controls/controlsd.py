@@ -396,20 +396,12 @@ class Controls:
 
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
-        컨트롤 루프 내 호출:
-          - EB 플래그: self.sm['dynamicFollowData'].engineBrake (bool)
-          - 레벨: Params('EngineBrakeLevel') ∈ {0,1,2,3}
-          - 속도: self.car_state.vEgo (m/s) 또는 self.v_ego
-          - 출력: actuators.accel / self.comma_pedal 스케일 + jerk/a_max 캡
-
-        통합 규칙:
-          1) 언더슈트(목표>현재) + 양(+)가속이면 EB 감쇠/소프트게인을 끄고 '중립 1.0'로 고정(가속 꿀렁임 방지)
-          2) EB ON + 양(+)가속일 때 '증폭 금지'; 필요 가속이면 감쇠도 제거(=1.0), 미세 가속은 min(..., 1.0)
-          3) EB ON + 감속(<=0)일 때는 레벨·속도별 억제 강화 + 0.88 추가 감쇠 (+15% 강화)
-          4) 레벨별 비대칭 a_max: +가속 상한 단계적 하향, -감속 상한은 소폭 상향
-          5) ### TR-GUARD: 리드(lead) 존재 & TR이 짧을수록 양(+)가속의 '저크/크기'를 동적으로 억제
+        - 리드 로스/깊은 언더슈트 멍때림 방지
+        - 시내(비고속) TR 20% 완화
+        - 정지→출발 런치 어시스트(연속 가속/저크 완화)
         """
-        # --- 내부 상태 초기화 ---
+
+        # -------- [STATE INIT] --------
         if not hasattr(self, "_eb_last_state"):
             self._eb_last_state = False
         if not hasattr(self, "_eb_release_t"):
@@ -417,20 +409,30 @@ class Controls:
         if not hasattr(self, "_accel_prev"):
             self._accel_prev = self._to_float(getattr(actuators, "accel", 0.0), 0.0)
 
-        # ### TR-GUARD 상태 변수(히스테리시스/릴리즈 연화)
+        # ★ NEW: TR-Guard/Lead-loss/Launch 상태
         if not hasattr(self, "_tr_guard_active"):
             self._tr_guard_active = False
         if not hasattr(self, "_tr_guard_release_t"):
             self._tr_guard_release_t = -1.0
+        if not hasattr(self, "_had_lead_prev"):
+            self._had_lead_prev = False
+        if not hasattr(self, "_lead_loss_active"):
+            self._lead_loss_active = False
+        if not hasattr(self, "_lead_loss_t0"):
+            self._lead_loss_t0 = -1.0
+        if not hasattr(self, "_launch_active"):
+            self._launch_active = False
+        if not hasattr(self, "_launch_t0"):
+            self._launch_t0 = -1.0
 
-        # --- 입력 취득 ---
-        # EB on/off
+        # -------- [INPUTS] --------
+        # EB flag
         try:
             engine_brake_on = bool(self.sm['dynamicFollowData'].engineBrake)
         except Exception:
             engine_brake_on = False
 
-        # 레벨(0~3)
+        # EB level
         try:
             from common.params import Params
             eb_level = int(Params().get("EngineBrakeLevel", encoding="utf8"))
@@ -438,21 +440,21 @@ class Controls:
             eb_level = 2
         eb_level = max(0, min(3, eb_level))
 
-        # === 레벨 0 → EB 완전 OFF 게이트 ===
+        # Level 0 => EB hard-OFF
         if eb_level == 0:
             engine_brake_on = False
             eb_level = 0
             self._eb_last_state = False
             self._eb_release_t = -1.0
 
-        # 속도(kph)
+        # speed
         try:
             v_mps = self._to_float(getattr(self.car_state, "vEgo", getattr(self, "v_ego", 0.0)), 0.0)
         except Exception:
             v_mps = self._to_float(getattr(self, "v_ego", 0.0), 0.0)
         v_kph = v_mps * 3.6
 
-        # 목표(크루즈) 속도(kph) 추정
+        # set speed
         def _get_target_speed_kph():
             for name in ("v_cruise_kph", "vCruise_kph", "set_speed_kph", "cruise_set_speed_kph"):
                 if hasattr(self, name):
@@ -475,13 +477,12 @@ class Controls:
         v_target_kph = _get_target_speed_kph()
         speed_err = (v_target_kph - v_kph) if (v_target_kph is not None) else None
 
-        # 현재 요청된 원시 가속(스케일 전)
+        # raw accel (pre-scale)
         raw_accel_in = self._to_float(getattr(actuators, "accel", 0.0), 0.0)
 
-        # --- 레벨/속도 기반 베이스 게인(EB 레벨↑ → 억제↑, 저속일수록 억제↑) ---
+        # -------- [BASE GAINS] --------
         base_gain = 1.0 if eb_level == 0 else self._speed_scaled_pedal_gain(eb_level, v_kph)
 
-        # --- EB coupling: ON 감쇠/ OFF 소프트 리커버리 ---
         eb_gain = 1.0
         soft_gain = 1.0
         try:
@@ -498,16 +499,15 @@ class Controls:
             if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= 0.80:
                 soft_gain = 0.95
 
-        # --- ★ 언더슈트 보정: 목표보다 느리고(+accel) 있을 땐 EB 감쇠 금지 + '중립 1.0' ---
+        # ★ CHG: 언더슈트(+가속) 시 EB 억제 해제 + 중립 1.0
         if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
-            eb_gain = 1.0
-            soft_gain = 1.0
+            eb_gain = 1.0;
+            soft_gain = 1.0;
             base_gain = max(1.0, base_gain)
 
-        # --- 최종 게인 ---
         final_gain = base_gain * eb_gain * soft_gain
 
-        # --- ★ EB ON + 양(+)가속 로직 ---
+        # ★ CHG: EB ON & +accel — 필요 가속 시 감쇠 제거, 미세가속은 <=1.0
         ACCEL_POS_NEUTRAL_THRESH = 0.03
         if engine_brake_on and (raw_accel_in > 0.0):
             needs_accel = ((speed_err is not None and speed_err > 0.5) or
@@ -517,22 +517,22 @@ class Controls:
             else:
                 final_gain = min(final_gain, 1.0)
 
-        # --- EB ON + 감속(<=0): 강화 ---
+        # EB ON & decel — 강화
         if engine_brake_on and (raw_accel_in <= 0.0) and (1 <= eb_level <= 3):
             final_gain *= self._eb_strength_scale(eb_level, v_kph)
             final_gain *= 0.88
             final_gain *= 1.15
 
-        # 언더슈트 + 양(+)가속일 때 1.0 이하 금지
+        # 언더슈트 + +accel → 1.0 미만 금지
         if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
             final_gain = max(1.0, final_gain)
 
         final_gain = max(0.70, min(1.25, final_gain))
 
-        # --- a_max / jerk_max 상한 ---
+        # caps
         a_max, jerk_max = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
 
-        # --- 스케일 적용 ---
+        # --- pre TR-GUARD scale ---
         scaled_accel = raw_accel_in * final_gain
         try:
             self.comma_pedal = self._to_float(getattr(self, "comma_pedal", 0.0), 0.0) * final_gain
@@ -540,37 +540,29 @@ class Controls:
             pass
 
         # ============================
-        # ### TR-GUARD (NEW)
-        #  - TR이 짧을수록: 양(+)가속 저크 상한 ↓, 양(+)가속 크기 ↓
-        #  - 히스테리시스(TR_ON <-> TR_OFF) + 릴리즈 연화(0.5s)
+        # TR-GUARD + CITY TR 20% (★ NEW)
         # ============================
         def _read_tr_info():
-            """가능한 모든 경로로 TR/리드 정보를 얻음."""
             lead_present = False
             tr = None
-
-            # 1) dynamicFollowData에 현재 TR이 노출되는 경우
+            # 1) dynamicFollowData
             try:
                 dfd = self.sm.get('dynamicFollowData', None)
                 if dfd is not None:
-                    # 필드 이름 다양성을 고려하여 우선순위 탐색
                     for k in ('currentTR', 'desiredTR', 'tr', 'thw', 'thwRef'):
                         if isinstance(dfd, dict) and k in dfd and dfd[k] is not None:
-                            tr = float(dfd[k])
+                            tr = float(dfd[k]);
                             break
                         if hasattr(dfd, k):
-                            tr = float(getattr(dfd, k))
+                            tr = float(getattr(dfd, k));
                             break
             except Exception:
                 pass
-
-            # 2) 레이더/모델 리드로부터 근사 TR 계산
-            #    TR ≈ dRel / v_ego  (v_ego가 너무 작으면 None)
+            # 2) radarState로 근사
             if tr is None:
                 try:
-                    rs = self.sm.get('radarState', None)  # 레거시
+                    rs = self.sm.get('radarState', None)
                     if rs is not None:
-                        # leadOne 우선 사용
                         lead = None
                         if hasattr(rs, 'leadOne'):
                             lead = rs.leadOne
@@ -583,21 +575,18 @@ class Controls:
                                 lead_present = True
                 except Exception:
                     pass
-
-            # 3) long/lat 플랜의 hasLead만으로도 존재성 추정
+            # 3) 플랜 힌트
             try:
                 lp = self.sm.get('longitudinalPlan', None)
                 if lp is not None:
-                    # 필드 다양성 고려
                     for k in ('hasLead', 'hasLead1', 'hasLead2'):
                         if (hasattr(lp, k) and bool(getattr(lp, k))) or (
                                 isinstance(lp, dict) and bool(lp.get(k, False))):
-                            lead_present = True
+                            lead_present = True;
                             break
             except Exception:
                 pass
-
-            # dynamicFollowData에서 lead 존재 힌트가 있으면 반영
+            # 4) dfd에 리드 힌트
             try:
                 if not lead_present:
                     dfd = self.sm.get('dynamicFollowData', None)
@@ -605,64 +594,119 @@ class Controls:
                         for k in ('hasLead', 'leadDetected', 'leadValid'):
                             if (hasattr(dfd, k) and bool(getattr(dfd, k))) or (
                                     isinstance(dfd, dict) and bool(dfd.get(k, False))):
-                                lead_present = True
+                                lead_present = True;
                                 break
             except Exception:
                 pass
-
             return lead_present, tr
 
         lead_present, tr_s = _read_tr_info()
 
-        # 파라미터(히스테리시스)
-        TR_ON = 1.20  # 이 이하로 내려오면 가드 ON
-        TR_OFF = 1.60  # 이 이상이면 가드 OFF
-        TR_MIN = 0.50  # 0.5s 이하는 최강 억제
+        # ★ NEW: 리드-로스 가드 & 런치 어시스트 트리거 판단용
+        had_lead_prev = bool(self._had_lead_prev)
+        just_lost_lead = (had_lead_prev and not lead_present)
+        just_got_lead = ((not had_lead_prev) and lead_present)
+
+        # ★ NEW: 시내에서는 TR 임계 20% 낮춤
+        CITY_TR_FACTOR = 0.80 if not is_highway else 1.00
+        TR_ON = 1.20 * CITY_TR_FACTOR
+        TR_OFF = 1.60 * CITY_TR_FACTOR
+        TR_MIN = 0.50 * CITY_TR_FACTOR  # 최소 0.4s 근처까지 완화
 
         # ON/OFF 판정
         if lead_present and (tr_s is not None) and (tr_s <= TR_ON):
             self._tr_guard_active = True
             self._tr_guard_release_t = -1.0
         else:
-            # 가드 해제 조건 만족 시 릴리즈 타임스탬프 기록
             if self._tr_guard_active and ((not lead_present) or (tr_s is None) or (tr_s >= TR_OFF)):
                 self._tr_guard_active = False
                 self._tr_guard_release_t = now_s
 
-        # 가드 계수 계산
-        tr_gain = 1.0  # 양(+)가속 크기 스케일
-        jerk_pos_scale = 1.0  # 양(+)저크 스케일(<=1.0)
+        # 기본 TR 계수
+        tr_gain = 1.0
+        jerk_pos_scale = 1.0
 
         if self._tr_guard_active and (tr_s is not None):
-            # 0.5s(강력 억제) ~ 1.2s(완화) 사이 선형 보간
             tr_norm = clip((tr_s - TR_MIN) / max(1e-3, (TR_ON - TR_MIN)), 0.0, 1.0)
             tr_gain = 0.40 + 0.60 * tr_norm  # 0.40 ~ 1.00
             jerk_pos_scale = 0.50 + 0.50 * tr_norm  # 0.50 ~ 1.00
         else:
-            # 릴리즈 연화: 해제 후 0.5초 동안  tr_gain→1.0, jerk_pos_scale→1.0로 천천히 회복
             if self._tr_guard_release_t >= 0.0:
                 t_rel = now_s - self._tr_guard_release_t
                 w = clip(t_rel / 0.50, 0.0, 1.0)
-                tr_gain = 1.0 * w + (0.85) * (1.0 - w)  # 해제 직후 0.85에서 시작해 1.0로
+                tr_gain = 1.0 * w + (0.85) * (1.0 - w)
                 jerk_pos_scale = 1.0 * w + (0.85) * (1.0 - w)
             else:
                 tr_gain = 1.0
                 jerk_pos_scale = 1.0
 
-        # --- jerk 제한(slew) (TR-GUARD 반영) ---
-        # 1) TR 기반으로 양(+)저크만 축소
+        # ============================
+        # ★ NEW: 리드-로스 가드 (lead lost → 멍때림 방지)
+        #  - 리드가 방금 사라졌고, setSpeed가 남아있거나 언더슈트면 1.2s 동안
+        #    EB/TR 억제를 풀고 +가속 바닥값 유지
+        # ============================
+        LEAD_LOSS_HOLD_S = 1.20
+        ACCEL_FLOOR_LOSS = 0.06  # 소프트한 +가속 바닥값
+        lead_loss_floor_on = False
+
+        if just_lost_lead and ((speed_err is None) or (speed_err > 0.5) or (v_kph < 40.0)):
+            self._lead_loss_active = True
+            self._lead_loss_t0 = now_s
+
+        if self._lead_loss_active:
+            if (now_s - self._lead_loss_t0) <= LEAD_LOSS_HOLD_S:
+                # 가속 억제 해제
+                tr_gain = 1.0
+                jerk_pos_scale = max(1.0, jerk_pos_scale)
+                final_gain = max(1.0, final_gain)
+                lead_loss_floor_on = True
+            else:
+                self._lead_loss_active = False
+
+        # ============================
+        # ★ NEW: 런치 어시스트 (정지→출발)
+        #  - v<1 km/h & 앞차가 가거나 setSpeed 남아있으면 1.5s 가속 유지/저크 완화
+        # ============================
+        LAUNCH_MAX_S = 1.50
+        LAUNCH_ACCEL_FLOOR = 0.08  # 연속 가속 바닥값
+        LAUNCH_V_EXIT_KPH = 12.0  # 이 속도를 넘으면 해제
+
+        launch_trigger = (v_kph < 1.0) and (
+                (lead_present and (speed_err is None or speed_err > 0.3)) or
+                (speed_err is not None and speed_err > 1.0)
+        )
+
+        if launch_trigger and (not self._launch_active):
+            self._launch_active = True
+            self._launch_t0 = now_s
+
+        if self._launch_active:
+            dur = now_s - self._launch_t0
+            if (dur <= LAUNCH_MAX_S) and (v_kph <= LAUNCH_V_EXIT_KPH):
+                # 초기에 약간 더 강, 서서히 1.0으로
+                w = clip(dur / 1.0, 0.0, 1.0)
+                final_gain = max(final_gain, 1.08 + 0.06 * (1.0 - w))
+                jerk_pos_scale = max(jerk_pos_scale, 1.10)  # +저크 상한 약간 완화
+                lead_loss_floor_on = True  # 바닥값 유지
+            else:
+                self._launch_active = False
+
+        # --- TR 반영 ---
         jerk_pos_eff = max(0.5, float(jerk_max) * float(jerk_pos_scale))
-        # 2) TR 기반으로 양(+)가속 크기도 축소 (음(-)가속/감속은 그대로)
         scaled_accel_tr = scaled_accel * (tr_gain if scaled_accel > 0.0 else 1.0)
 
-        # 기존 _slew_limit 로직을 양/음 분기하여 적용
+        # ★ NEW: 바닥값 적용(리드-로스/런치 중엔 멈칫 금지)
+        if lead_loss_floor_on and (scaled_accel_tr > 0.0):
+            scaled_accel_tr = max(scaled_accel_tr, LAUNCH_ACCEL_FLOOR if self._launch_active else ACCEL_FLOOR_LOSS)
+
+        # --- slew (양/음 비대칭) ---
         prev = self._to_float(self._accel_prev, 0.0)
         if scaled_accel_tr >= prev:
             accel_slewed = self._slew_limit(scaled_accel_tr, prev, jerk_pos_eff, dt)
         else:
             accel_slewed = self._slew_limit(scaled_accel_tr, prev, jerk_max, dt)
 
-        # --- ★ 비대칭 a_max 캡 ---
+        # -------- [ASYMMETRIC a_max] --------
         if engine_brake_on:
             pos_scale = [1.00, 0.90, 0.80, 0.70]
             neg_scale = [1.00, 1.00, 1.05, 1.10]
@@ -673,20 +717,23 @@ class Controls:
             a_pos_max = a_max
             a_neg_max = a_max
 
-        # --- a_max 캡 적용 ---
+        # clamp
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
 
-        # ### TR-GUARD: 콤마 페달 시각화(양(+)가속일 때만 스케일 반영)
+        # TR 가시화용 페달 스케일
         try:
             if scaled_accel > 0.0:
                 self.comma_pedal *= tr_gain
         except Exception:
             pass
 
-        # --- 반영 및 상태 업데이트 ---
+        # --- apply & update ---
         actuators.accel = accel_capped
         self._accel_prev = self._to_float(actuators.accel, accel_capped)
         self._eb_last_state = bool(engine_brake_on)
+
+        # ★ 상태 업데이트: 다음 루프용
+        self._had_lead_prev = bool(lead_present)
 
     # ================== EB 함수 종료 ======================== #
 
