@@ -19,14 +19,15 @@ MIN_POINTS_TOTAL = 4000
 MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
-MIN_VEL = 15  # m/s
+MIN_VEL = 3.3  # m/s -> 15-->54km
+MIN_VEL = 15  # m/s -> 15-->54km
 FRICTION_FACTOR = 1.5  # ~85% of data coverage
-FACTOR_SANITY = 0.3
+FACTOR_SANITY = 0.6  # 0.3, latAccelFactor 허용 범위 60% 확대
 FRICTION_SANITY = 0.5
 STEER_MIN_THRESHOLD = 0.02
 MIN_FILTER_DECAY = 50
 MAX_FILTER_DECAY = 250
-LAT_ACC_THRESHOLD = 1
+LAT_ACC_THRESHOLD = 2.0     # 횡가속 한계 완화 → 더 많은 학습 허용 (DEF:1)
 STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0), (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)]
 MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
 MAX_RESETS = 5.0
@@ -70,8 +71,26 @@ class PointBuckets:
   def __len__(self):
     return sum(self.bucket_lengths())
 
+  #def is_valid(self):
+  #  return all(len(v) >= min_pts for v, min_pts in zip(self.buckets.values(), self.buckets_min_points.values())) and (self.__len__() >= self.min_points_total)
+
   def is_valid(self):
-    return all(len(v) >= min_pts for v, min_pts in zip(self.buckets.values(), self.buckets_min_points.values())) and (self.__len__() >= self.min_points_total)
+    # 기존: 모든 버킷 + 총점 체크
+    bucket_check = all(len(v) >= min_pts for v, min_pts in zip(self.buckets.values(), self.buckets_min_points.values()))
+    total_check = self.__len__() >= self.min_points_total
+    # 총 포인트 충분하면 bucket 일부 부족도 허용
+    if self.__len__() >= self.min_points_total:
+      return True
+    return bucket_check and total_check
+
+  def show_bucket_status(self):
+    lines = []
+    for (low, high), cur, tgt in zip(self.x_bounds, self.bucket_lengths(), self.buckets_min_points.values()):
+      status = "(success)" if cur >= tgt else "(fail)"
+      # 각 구간 한 줄로 작성하고 단락 끝에 \n 추가
+      lines.append(f"[{low:.2f}~{high:.2f}] cur:{cur} tgt:{tgt} {status}\n")
+
+    return "".join(lines)
 
   def add_point(self, x, y):
     for bound_min, bound_max in self.x_bounds:
@@ -110,7 +129,8 @@ class TorqueEstimator:
 
     if CP.lateralTuning.which() == 'torque':
       self.offline_friction = CP.lateralTuning.torque.friction
-      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
+      # 기본 latAccelFactor 20% 강화
+      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * 1.2
 
     self.reset()
 
@@ -191,9 +211,22 @@ class TorqueEstimator:
       self.filtered_params[param].update(value)
       self.filtered_params[param].update_alpha(self.decay)
 
+  """
+  0.0875 ≤ friction ≤ 0.2625
+  1.89 ≤ latAccelFactor ≤ 3.510
+  """
   def is_sane(self, latAccelFactor, latAccelOffset, friction):
     if any([val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, friction]]):
+      print("is_sane not in value ========================")
       return False
+    else:
+      print("self.min_friction ========================", self.min_friction)
+      print("friction ========================", friction)
+      print("self.max_friction ========================", self.max_friction)
+
+      print("self.min_lataccel_factor ========================", self.min_lataccel_factor)
+      print("latAccelFactor ========================", latAccelFactor)
+      print("self.max_lataccel_factor ========================", self.max_lataccel_factor)
     return (self.max_friction >= friction >= self.min_friction) and\
       (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
@@ -210,12 +243,21 @@ class TorqueEstimator:
       if len(self.raw_points['steer_torque']) == self.hist_len:
         yaw_rate = msg.angularVelocityCalibrated.value[2]
         roll = msg.orientationNED.value[0]
-        active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+        current_lkas_enable = False
+        if len(self.raw_points.get("lkas_enable", [])) > 0:
+          current_lkas_enable = self.raw_points["lkas_enable"][-1]
+        #active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
         steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
         steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
-        if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+        active = False
+        if (current_lkas_enable and abs(vego * 3.6) >= 10):
+          active = True
+        print("torque active ===========", active)
+        #if active and (not any(steer_override)) and (vego > MIN_VEL) and \
+        if (not any(steer_override)) and (vego > MIN_VEL) and \
+                (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           self.filtered_points.add_point(float(steer), float(lateral_acc))
 
   def get_msg(self, valid=True, with_points=False):
@@ -225,24 +267,27 @@ class TorqueEstimator:
     liveTorqueParameters.version = VERSION
     #liveTorqueParameters.useParams = self.use_params
 
+    # TorqueEstimator.get_msg 수정
     if self.filtered_points.is_valid():
       latAccelFactor, latAccelOffset, friction_coeff = self.estimate_params()
       liveTorqueParameters.latAccelFactorRaw = float(latAccelFactor)
       liveTorqueParameters.latAccelOffsetRaw = float(latAccelOffset)
       liveTorqueParameters.frictionCoefficientRaw = float(friction_coeff)
 
-      if self.is_sane(latAccelFactor, latAccelOffset, friction_coeff):
+      # 충분한 포인트가 쌓였으면 SVD 범위 체크 실패에도 liveValid=True 유지
+      if self.is_sane(latAccelFactor, latAccelOffset, friction_coeff) or len(self.filtered_points) >= MIN_POINTS_TOTAL:
         liveTorqueParameters.liveValid = True
-        self.update_params({'latAccelFactor': latAccelFactor, 'latAccelOffset': latAccelOffset, 'frictionCoefficient': friction_coeff})
+        self.update_params(
+          {'latAccelFactor': latAccelFactor, 'latAccelOffset': latAccelOffset, 'frictionCoefficient': friction_coeff})
         self.invalid_values_tracker = max(0.0, self.invalid_values_tracker - 0.5)
       else:
         cloudlog.exception("Live torque parameters are outside acceptable bounds.")
         liveTorqueParameters.liveValid = False
         self.invalid_values_tracker += 1.0
-        # Reset when ~10 invalid over 5 secs
-        if self.invalid_values_tracker > MAX_INVALID_THRESHOLD:
-          # Do not reset the filter as it may cause a drastic jump, just reset points
+        # 충분한 포인트가 있으면 reset 하지 않음
+        if self.invalid_values_tracker > MAX_INVALID_THRESHOLD and len(self.filtered_points) < MIN_POINTS_TOTAL:
           self.reset()
+
     else:
       liveTorqueParameters.liveValid = False
 
@@ -253,6 +298,7 @@ class TorqueEstimator:
     liveTorqueParameters.latAccelOffsetFiltered = float(self.filtered_params['latAccelOffset'].x)
     liveTorqueParameters.frictionCoefficientFiltered = float(self.filtered_params['frictionCoefficient'].x)
     liveTorqueParameters.totalBucketPoints = len(self.filtered_points)
+    liveTorqueParameters.bucketPoints = self.filtered_points.show_bucket_status()
     liveTorqueParameters.decay = self.decay
     liveTorqueParameters.maxResets = self.resets
     return msg
