@@ -21,8 +21,7 @@ STRONG_BOOST = 0.7              # 초기 강한 부스트 세기
 WEAK_BOOST   = 0.2              # 유지용 약한 부스트 세기
 
 # 부스트 적용 가드(과도/불안정 방지)
-V_SCALE_MIN, V_SCALE_MAX = 0.80, 1.20   # 목표 속도 스케일(–20% ~ +20%)
-GAIN_MIN,   GAIN_MAX    = 0.70, 1.30    # 출력 가속/감속 게인 가드 (현 범위 유지)
+GAIN_MIN, GAIN_MAX = 0.70, 1.30  # 출력 가속/감속 게인 가드
 
 def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
                              v_target_future, brake_pressed, cruise_standstill, has_lead):
@@ -89,7 +88,6 @@ class LongControl:
     except Exception:
       return default
 
-
   def reset(self, v_pid):
     """Reset PID controller and change setpoint"""
     self.pid.reset()
@@ -114,7 +112,7 @@ class LongControl:
         v = self._params.get("JerkLimit", encoding="utf8")
         if v not in (None, ""):
           self.jerk_limit = float(v)
-        # accelBoost 최종 퍼센트(–15~+15)
+        # accelBoost 최종 퍼센트(–20~+20)
         v = self._params.get("AccelBoost", encoding="utf8")
         if v not in (None, ""):
           try:
@@ -150,18 +148,10 @@ class LongControl:
       v_target_future = 0.0
       a_target = 0.0
 
-    # ===== (NEW) accelBoost 기반 '목표 속도/가속' 스케일 =====
-    # v_scale: –20%~+20% (0.80~1.20), 상태기계 경계 보호를 위해 0.3 m/s 하한
-    # (추가 방어) 혹시 모를 값 이상에 대비해 로컬에서 한 번 더 클램프
+    # ===== (NEW) accelBoost는 '목표 속도'를 절대 건드리지 않는다 =====  ### FIX
     boost_pct_eff = clip(self.boost_pct, -20.0, 20.0)
-    v_scale = clip(1.0 + (boost_pct_eff / 100.0), V_SCALE_MIN, V_SCALE_MAX)
-    if v_scale < 1.0:
-      v_target        = max(0.3, v_target * v_scale)
-      v_target_future = max(0.3, v_target_future * v_scale)
-    else:
-      v_target        = v_target * v_scale
-      v_target_future = v_target_future * v_scale
-    a_target *= v_scale  # 궤적 일관성 유지 (feedforward 스케일)
+    gain_ff = clip(1.0 + (boost_pct_eff / 100.0), GAIN_MIN, GAIN_MAX)
+    a_target *= gain_ff
 
     # MPC 한계 보정
     a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
@@ -226,7 +216,6 @@ class LongControl:
         error_deadzone, speed=CS.vEgo, feedforward=a_target,
         freeze_integrator=freeze_integrator
       )
-
       if prevent_overshoot:
         output_accel = min(output_accel, 0.0)
 
@@ -245,7 +234,7 @@ class LongControl:
     # =====================================
     # 3) SNG 가속 곡선 부스트 (출발 30 km/h 미만)
     # =====================================
-    if not CS.standstill and CS.vEgo < BOOST_SPEED_LIMIT:
+    if (not CS.standstill) and (CS.vEgo < BOOST_SPEED_LIMIT) and (v_target > CS.vEgo + 0.2):
       if not self.sng_boost_active:
         self.sng_boost_active = True
         self.sng_boost_start = now
@@ -265,8 +254,8 @@ class LongControl:
     # 3.2) (NEW) accelBoost 기반 '가속/감속' 게인 적용
     #      - 양(+)가속:   gain_pos = 1 + boost%
     #      - 음(–)감속:   gain_neg = 1 - boost%  (부호 반대)
-    #      - 각 게인은 0.70~1.30 가드 (±20%는 충분히 커버됨)
     # =====================================
+    raw_accel = output_accel
     if output_accel >= 0.0:
       gain_pos = clip(1.0 + (boost_pct_eff / 100.0), GAIN_MIN, GAIN_MAX)
       output_accel *= gain_pos
@@ -277,9 +266,8 @@ class LongControl:
     # =====================================
     # 3.5) Agility/Glide/Jerk 보정 (역할 분리 버전)
     # =====================================
-    # JerkLimit 기반 한 주기 최대 Δa (이후 단계에서 공통 사용)
+    # JerkLimit 기반 한 주기 최대 Δa
     max_da = max(0.5, self.jerk_limit) * DT_CTRL  # m/s^2 per tick
-    raw_accel = output_accel
 
     # (B) AgilityBump: '스무딩'은 JerkLimit이 느슨할 때만 약하게
     if self.jerk_limit >= 2.5:
@@ -287,15 +275,15 @@ class LongControl:
       # 스무딩이 JerkLimit(step 한계)을 넘지 않도록 상한
       alpha_cap = max_da / (abs(raw_accel - self._accel_cmd_prev) + 1e-5)
       alpha = float(np.clip(min(alpha_base, alpha_cap), 0.0, 1.0))
-      output_accel = self._accel_cmd_prev + alpha * (raw_accel - self._accel_cmd_prev)
+      output_accel = self._accel_cmd_prev + alpha * (output_accel - self._accel_cmd_prev)
     else:
-      output_accel = raw_accel  # 이미 JerkLimit이 타이트 → 별도 스무딩 패스
+      output_accel = output_accel  # 이미 JerkLimit이 타이트 → 별도 스무딩 패스 없음
 
     # (C) Glide: 목표 근처 '코스팅'에서만, SNG/강가속 이벤트 제외
     v_err = self.v_pid - CS.vEgo
     if (output_accel > 0.0 and not CS.brakePressed and not CS.gasPressed
         and not CS.standstill and not self.sng_boost_active):
-      near_setpoint = abs(v_err) < 0.8  # ≈ 3 km/h
+      near_setpoint = abs(v_err) < 0.4  # ### FIX: 0.8 → 0.4 (≈ 1.4 km/h)
       small_ff      = a_target <= 0.3
       if near_setpoint and small_ff:
         glide_scale = 1.0 - 0.35 * np.clip(self.glide_aggr, 0.0, 1.0)  # 최대 35% 억제
@@ -305,6 +293,18 @@ class LongControl:
 
     # (D) 최종 안전 레이어: Jerk limiter (항상 마지막에 1회)
     output_accel = self._accel_cmd_prev + np.clip(output_accel - self._accel_cmd_prev, -max_da, max_da)
+
+    # === (NEW) 앞차 없음일 때 크루즈 속도 거버너 =====================  ### FIX
+    has_lead = getattr(long_plan, "hasLead", False)
+    if not has_lead:
+      # 오버슈트 억제: 목표보다 빠르면 (+0.7 m/s ≈ +2.5km/h) 가속 금지
+      if CS.vEgo > v_target + 0.7:
+        output_accel = min(output_accel, 0.0)
+
+      # 언더슈트 완화: 목표보다 느리면 (–0.7 m/s) 코스팅 억제, 최소 가속 유지
+      if CS.vEgo < v_target - 0.7 and output_accel > 0.0:
+        want = max(output_accel, 0.30)  # 최소 가속 바닥 (m/s^2)
+        output_accel = self._accel_cmd_prev + np.clip(want - self._accel_cmd_prev, -max_da, max_da)
 
     # 내부 상태 갱신
     self._accel_cmd_prev = output_accel
