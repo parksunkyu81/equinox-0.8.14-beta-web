@@ -2314,8 +2314,8 @@ def decide_params_from_traffic(tr):
         w_seg = 1.0
     w_eff = max(0.35, min(1.20, w_time * w_seg))
 
-    minTR = base_min  (minTR - base_min) * w_eff
-    df    = 1.00     (df    - 1.00)     * w_eff
+    minTR = base_min + (minTR - base_min) * w_eff
+    df = 1.00 + (df - 1.00) * w_eff
 
     # 구간 길이 기반 distanceProfile 보정(과한 LONG/SHORT 방지/유도)
     if isinstance(seg_m, (int, float)):
