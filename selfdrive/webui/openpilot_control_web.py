@@ -1793,7 +1793,6 @@ URBAN_MINTR_BASE = 1.40
 HW_MINTR_BASE    = 1.65
 
 # =================================== decide_params_from_traffic [PSK시작] =============================== #
-
 def decide_params_from_traffic(tr):
     """
     반환(dict):
@@ -1811,7 +1810,9 @@ def decide_params_from_traffic(tr):
           priority,          # "EB_first_TR_adjust" / "TR_first_EB_limit" / "LaunchBoost_TR_only"
           applyOrder,        # 컨트롤러 적용 순서 힌트
           trGuard: {TR_ON, TR_OFF, TR_MIN},
-          leadGate: {noLeadPositiveAccel, leadLossHoldS, gateAccelFloor}
+          leadGate: {noLeadPositiveAccel, leadLossHoldS, gateAccelFloor},
+          cruiseAssist: {enable, requireLead, errOnKph, errOffKph, posJerkBoost,
+                         accelFloor, floorHoldS, trRelax, congMax, maxSpeedKph}
         }
       - basis / applyEnabled
     """
@@ -1907,9 +1908,16 @@ def decide_params_from_traffic(tr):
             "dyntr": {
                 "DynTRCap":"city_bias",
                 "priority":"EB_first_TR_adjust",
-                "applyOrder":["lead_gate","engine_brake","tr_guard","slew_caps"],
+                "applyOrder":["lead_gate","cruise_catchup","engine_brake","tr_guard","slew_caps"],
                 "trGuard":{"TR_ON":1.20,"TR_OFF":1.60,"TR_MIN":0.50},
-                "leadGate":{"noLeadPositiveAccel":True,"leadLossHoldS":1.2,"gateAccelFloor":True}
+                "leadGate":{"noLeadPositiveAccel":True,"leadLossHoldS":1.2,"gateAccelFloor":True},
+                "cruiseAssist":{
+                    "enable":True,"requireLead":True,
+                    "errOnKph":3.0,"errOffKph":1.2,
+                    "posJerkBoost":1.15,"accelFloor":0.06,"floorHoldS":1.0,
+                    "trRelax":{"gainMin":0.80,"blendS":0.6},
+                    "congMax":2,"maxSpeedKph":130.0
+                }
             },
             "basis": basis, "applyEnabled": False
         }
@@ -1920,7 +1928,7 @@ def decide_params_from_traffic(tr):
     f = tr["features"][0]
     cong_raw = f.get("congestion", 0)
     spd      = f.get("nearestSpeed") if f.get("nearestSpeed") is not None else f.get("speed")
-    # dist     = f.get("distance")   # ← 요구사항 3: 구간거리 미참조 (완전 무시)
+    # dist     = f.get("distance")   # 요구사항 3: 구간거리 미참조
     rtyp     = f.get("roadType")
     ts       = f.get("updateTime")
     sname    = f.get("startNodeName"); ename = f.get("endNodeName")
@@ -1930,7 +1938,7 @@ def decide_params_from_traffic(tr):
     is_hw    = _is_highway(rtyp)
 
     age_s    = _secs_since_update(ts)
-    close_ok = True                 # ← 요구사항 3: distance 기반 신뢰도 제거
+    close_ok = True  # distance 기반 신뢰도 제거
     fresh_ok = (age_s is None) or (age_s<=300)
     conf_score = int(bool(close_ok)) + int(bool(fresh_ok)) + int(bool(speed_ok))
     confidence = "high" if conf_score==3 else ("mid" if conf_score==2 else "low")
@@ -1978,7 +1986,7 @@ def decide_params_from_traffic(tr):
     df_cap_base = _agile_scale(df_cap_base, P("TmapAgileGain",1.10))
     df = min(df_base, df_cap_base)
 
-    # 거리/시간 가중 (요구사항 3: distance 미참조 → w_dist=1.0 고정)
+    # 거리/시간 가중 (distance 미참조 → w_dist=1.0 고정)
     w_dist = 1.0
     w_time = 1.0 if (age_s is None or age_s<=60) else max(0.0, min(1.0, (120 - age_s)/120.0))
     w = w_dist * w_time
@@ -1997,14 +2005,11 @@ def decide_params_from_traffic(tr):
         df = 1.0 + (df-1.0)*(1.0 + 0.15*ag)
 
     # --------------------- 시내 혼잡 cut-in 완화 ---------------------
-    # 일반도로 & 지체/정체(3,4) → minTR 보수성 줄여 끼어들기 억제, 프로필 단축
+    # 일반도로 & 지체/정체(3,4) → 간격 덜 보수적
     if (not is_hw) and (cong >= 3):
-        # 절대 감소치: 혼잡도에 따라 더 타이트
-        minTR -= 0.12 if cong == 3 else 0.20
-        # distanceProfile 단축
+        minTR -= 0.12 if cong == 3 else 0.20   # 더 타이트
         if dprof == "LONG":   dprof = "MEDIUM"
         elif dprof == "MEDIUM": dprof = "SHORT"
-        # 과도 민첩 상승은 지양 → df는 소폭만 (6:4 재가중에서 정리)
         df *= 1.03
 
     # --------------------- 저속 영역(런치/정체) ---------------------
@@ -2012,7 +2017,7 @@ def decide_params_from_traffic(tr):
     base_suggest = 0
     if speed is not None and speed < 25.0:
         if speed < 8.0:
-            # 정지/크리핑: EB 무시 동일 런치 부스트 (단 lead gate로 리드 없으면 최종 차단)
+            # 정지/크리핑: EB 무시 동일 런치 부스트 (lead_gate가 최종 판단)
             minTR = min(minTR, 1.40 if not is_hw else 1.55)
             df    = min(df, _agile_scale(1.15, P("TmapAgileGain",1.10)))
             dprof = "SHORT"
@@ -2031,7 +2036,7 @@ def decide_params_from_traffic(tr):
             ped["JerkLimit"]=f"{max(float(ped['JerkLimit']),2.60):.2f}"
             ped["AgilityBump"]=f"{max(float(ped['AgilityBump']),0.10):.2f}"
 
-    # 앞차 급이탈 멍때림 방지 바닥가속(한산/전환 구간 추정)
+    # 앞차 급이탈 구간 한산/전환일 때 바닥가속(lead_gate가 있으면 차단)
     accel_floor = None; accel_floor_hold = None
     if (confidence in ("high","mid")) and (cong <= 2):
         if speed is None or speed < 15.0:
@@ -2084,31 +2089,47 @@ def decide_params_from_traffic(tr):
     minTR = clip(minTR, ABS_MINTR_MIN, ABS_MINTR_MAX)
     df    = clip(df,    ABS_GDF_MIN,   ABS_GDF_MAX)
 
-    # --------------------- TR가드/우선순위 & 리드 게이트 ---------------------
+    # --------------------- TR가드/우선순위 & 리드/크루즈 게이트 ---------------------
     CITY_TR_FACTOR = 0.80 if not is_hw else 1.00
     TR_ON, TR_OFF, TR_MIN = 1.20*CITY_TR_FACTOR, 1.60*CITY_TR_FACTOR, 0.50*CITY_TR_FACTOR
 
-    # 기본 정책: 항상 lead_gate가 최우선 (요구사항 1)
+    # 기본 정책: lead_gate 최우선
     if speed is not None and speed < 8.0:
         priority  = "LaunchBoost_TR_only"
-        apply_ord = ["lead_gate","accel_floor_strong","tr_guard_soft","slew_caps"]
+        apply_ord = ["lead_gate","cruise_catchup","accel_floor_strong","tr_guard_soft","slew_caps"]
     elif (speed is not None and speed < 30.0 and cong >= 3):
         priority  = "EB_first_TR_adjust"
-        apply_ord = ["lead_gate","engine_brake","tr_guard","accel_floor_optional","slew_caps"]
+        apply_ord = ["lead_gate","cruise_catchup","engine_brake","tr_guard","accel_floor_optional","slew_caps"]
     else:
         priority  = "EB_first_TR_adjust"
-        apply_ord = ["lead_gate","engine_brake","tr_guard","accel_floor_optional","slew_caps"]
+        apply_ord = ["lead_gate","cruise_catchup","engine_brake","tr_guard","accel_floor_optional","slew_caps"]
 
     dyn = {
         "DynTRCap": "auto" if is_hw else "city_bias",
         "priority": priority,
         "applyOrder": apply_ord,
         "trGuard": {"TR_ON": round(TR_ON,2), "TR_OFF": round(TR_OFF,2), "TR_MIN": round(TR_MIN,2)},
-        # 컨트롤러가 레이더/비전 리드 신호를 보고 적용:
+        # 앞차 미검출/급이탈 시 +가속 차단(요구사항 1)
         "leadGate": {
-            "noLeadPositiveAccel": True,  # 앞차 미검출/사라짐: +가속 0으로 게이트
-            "leadLossHoldS": 1.2,         # 급이탈 후 홀드
-            "gateAccelFloor": True        # 바닥가속/런치부스트도 리드 없으면 차단
+            "noLeadPositiveAccel": True,
+            "leadLossHoldS": 1.2,
+            "gateAccelFloor": True
+        },
+        # 크루즈 캐치업: hasLead=True 이고 (v_set - v) >= errOnKph 이면
+        #  - 양(+) jerk 완화/플로어 적용
+        #  - TR 가드 완화(min gain)
+        #  - 혼잡도 cong<=congMax에서만
+        "cruiseAssist": {
+            "enable": True,
+            "requireLead": True,
+            "errOnKph": 3.0,
+            "errOffKph": 1.2,
+            "posJerkBoost": 1.15,
+            "accelFloor": 0.06,
+            "floorHoldS": 1.0,
+            "trRelax": {"gainMin": 0.80, "blendS": 0.6},  # TR 가드 게인 하한/복귀 시간
+            "congMax": 2,
+            "maxSpeedKph": 130.0
         }
     }
 
@@ -2120,8 +2141,7 @@ def decide_params_from_traffic(tr):
         "speed":             float(speed) if speed_ok else None,
         "speedSource":       "tmap" if speed_ok else None,
         "roadType":          _road_text(rtyp),
-        # distance는 참조하지 않음(요구사항 3)
-        "distanceRaw":       None,            # f.get("distance")를 쓰지 않음
+        "distanceRaw":       None,         # distance 미사용
         "distanceUsed":      False,
         "distanceWeight":    1.0,
         "ageSeconds":        age_s,
@@ -2130,13 +2150,12 @@ def decide_params_from_traffic(tr):
         "startNodeName":     sname, "endNodeName": ename,
         "mixWeights":        {"wTR": float(P("TmapMixWtr",0.60)),
                               "wDF": float(P("TmapMixWdf",0.40))},
-        "distanceAdvance":   {"percent": adv_pct, "factor": round(adv_factor,3)},
+        "cruiseAssist":      dyn["cruiseAssist"]
     }
 
     good_cong  = basis["congestion"] in ("원활","서행","지체","정체")
     good_speed = isinstance(basis["speed"], (int,float))
     good_road  = basis["roadType"] and basis["roadType"] != "-"
-    # distance는 활성판정에서 제외
     apply_enabled = (good_cong or good_speed or good_road) and (confidence in ("mid","high"))
 
     return {
@@ -2150,7 +2169,6 @@ def decide_params_from_traffic(tr):
         "applyEnabled":    apply_enabled,
         "profile":         "tmap"
     }
-
 # =================================== decide_params_from_traffic [PSK종료] =============================== #
 
 def _rate_limit_seconds():
