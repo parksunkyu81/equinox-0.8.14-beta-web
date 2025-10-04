@@ -27,9 +27,9 @@ except Exception:
   def clip(x, lo, hi): return max(lo, min(hi, x))
 
 try:
-  from common.realtime import sec_since_boot
+  from common.realtime import sec_since_boot as _SEC_SINCE_BOOT
 except Exception:
-  sec_since_boot = None
+  _SEC_SINCE_BOOT = None
 
 # ====== KST를 최상단에서 정의(부팅 직후 엔드포인트 호출 대비) ======
 KST = timezone(timedelta(hours=9))
@@ -1802,27 +1802,29 @@ def start_traffic_pipeline():
 
 
 # ------------------ 교통 기반 권고 (get_is_highway() 고정 사용) ------------------
-def decide_params_from_traffic(self, tr: dict,
+
+def decide_params_from_traffic(self, tr: dict = None,
                                actuators=None,
                                is_highway: Optional[bool] = None,
                                dt: float = 0.02):
   """
-  T맵 기반 minTR/globalDf(6:4) 산출 + (선택) EB/런치/리드-서지 가속 제어까지 적용.
+  T맵 기반 minTR/globalDf(6:4) 산출 + (선택) EB/런치/리드-서지 가속 제어.
 
-  사용법:
-    # 파라미터만 필요할 때(기존 호환):
-    result = decide_params_from_traffic(self, tr)
-
-    # 가속 제어까지 적용할 때:
-    result = decide_params_from_traffic(self, tr, actuators=actuators, is_highway=is_hw, dt=0.02)
-
-  반환(dict):
-    - minTR, globalDfMod, accelProfile, distanceProfile
-    - pedal, dyntr, basis, applyEnabled
-    - eb (상태 디버깅)
+  - 메서드 호출: obj.decide_params_from_traffic(tr, ...)
+  - 함수 호출:   decide_params_from_traffic(tr, ...)  # Flask 등에서 사용 가능
   """
 
-  # ---------------------------- 안전 래퍼 ----------------------------
+  # ------------ 호출 호환 래퍼 (method or function) ------------
+  # 함수처럼 decide_params_from_traffic(tr, ...) 로 호출된 경우
+  if tr is None and isinstance(self, dict):
+    tr, self = self, None
+
+  # ---------------------------- 유틸 ----------------------------
+  def clip(x, lo, hi):
+    try: x = float(x)
+    except Exception: return float(lo)
+    return min(hi, max(lo, x))
+
   def _to_float(x, default=0.0):
     try: return float(x)
     except Exception: return float(default)
@@ -1832,31 +1834,30 @@ def decide_params_from_traffic(self, tr: dict,
     except Exception: return fallback
 
   # 클래스 보조 메서드 안전 호출
-  speed_gain  = lambda lvl, vkph: _maybe(self._speed_scaled_pedal_gain, 1.0, lvl, vkph)
-  eb_strength = lambda lvl, vkph: _maybe(self._eb_strength_scale, 1.0, lvl, vkph)
-  level_caps  = lambda lvl, hw, vkph: _maybe(self._level_caps, (1.5, 3.0), lvl, hw, vkph)  # (a_max, jerk_max)
-  slew_limit  = lambda cur, prev, jerk, dt_: _maybe(self._slew_limit, cur, cur, prev, jerk, dt_)
+  speed_gain  = lambda lvl, vkph: _maybe(getattr(self, "_speed_scaled_pedal_gain", None), 1.0, lvl, vkph)
+  eb_strength = lambda lvl, vkph: _maybe(getattr(self, "_eb_strength_scale", None), 1.0, lvl, vkph)
+  level_caps  = lambda lvl, hw, vkph: _maybe(getattr(self, "_level_caps", None), (1.5, 3.0), lvl, hw, vkph)  # (a_max, jerk_max)
+  slew_limit  = lambda cur, prev, jerk, dt_: _maybe(getattr(self, "_slew_limit", None), cur, cur, prev, jerk, dt_)
 
   # ---------------------------- 상수 ----------------------------
   ABS_MINTR_MIN, ABS_MINTR_MAX = 0.50, 3.00
   ABS_GDF_MIN,   ABS_GDF_MAX   = 1.00, 2.50
   URBAN_MINTR_BASE, HW_MINTR_BASE = 1.20, 1.45
 
-  # ---------------------------- 상태변수 (제어 시에만 필요) ----------------------------
+  # ---------------------------- 상태변수 ----------------------------
   def _init_attr(name, val):
-    if not hasattr(self, name): setattr(self, name, val)
+    if (self is not None) and (not hasattr(self, name)):
+      setattr(self, name, val)
 
   # ---------------------------- 시간 ----------------------------
-  now_s = None
-  if callable(sec_since_boot):
-    now_s = _to_float(sec_since_boot(), None)
-  if now_s is None:
+  if callable(_SEC_SINCE_BOOT):
+    now_s = _to_float(_SEC_SINCE_BOOT(), None)
+  else:
     import time as _t
     now_s = _to_float(_t.monotonic(), 0.0)
 
   # ---------------------------- 파라미터 로더 ----------------------------
   def load_params():
-    # 실환경에 맞게 바꾸세요(Params 등)
     return {
       "TmapMixWtr": 0.60, "TmapMixWdf": 0.40,         # ★ 6:4
       "TmapGdfGain": 1.20, "TmapMinTRShift": -0.30,
@@ -1893,18 +1894,12 @@ def decide_params_from_traffic(self, tr: dict,
     else:
       return 1 if v>=40 else 2 if v>=25 else 3 if v>=15 else 4
 
-  def _distance_weight(m):
-    if m is None: return 1.00
-    try: d = float(m)
-    except Exception: return 1.00
-    return 0.60 if d<150 else 0.80 if d<400 else 1.00 if d<1000 else 1.10
-
   # ---------------------------- 공격성 매핑 ----------------------------
   def _aggr_from_mintr(mintr: float) -> float:
-    return clip((2.2 - float(mintr)) / 1.2, 0.0, 1.0)  # 낮을수록 공격↑
+    return clip((2.2 - float(mintr)) / 1.2, 0.0, 1.0)
 
   def _aggr_from_df(df: float) -> float:
-    return clip((float(df) - 1.0) / 0.8, 0.0, 1.0)      # 높을수록 공격↑
+    return clip((float(df) - 1.0) / 0.8, 0.0, 1.0)
 
   def _mintr_from_aggr(a: float) -> float:
     return clip(2.2 - 1.2 * clip(a, 0.0, 1.0), ABS_MINTR_MIN, ABS_MINTR_MAX)
@@ -1921,7 +1916,7 @@ def decide_params_from_traffic(self, tr: dict,
     s = float(w_tr) + float(w_df)
     w_tr, w_df = (0.6, 0.4) if s<=0 else (w_tr/s, w_df/s)
     A_tr, A_df = _aggr_from_mintr(minTR), _aggr_from_df(df)
-    A = 0.5*(A_tr + A_df)  # 총 공격성 보존
+    A = 0.5*(A_tr + A_df)
     denom = max(1e-6, (w_tr**2 + w_df**2)**0.5)
     T = clip(A * w_tr / denom, 0.0, 1.0)
     D = clip(A * w_df / denom, 0.0, 1.0)
@@ -1930,7 +1925,6 @@ def decide_params_from_traffic(self, tr: dict,
   # ---------------------------- T맵 파라미터 계산 ----------------------------
   def _compute_tmap(tr: dict):
     if not tr or not tr.get("features"):
-      # 기본값
       ped = {"GlideAggressiveness":"0.50","JerkLimit":"3.00","AgilityBump":"0.02",
              "boostSuggestedPct":0,"boostUserPct":0,"boostEffectivePct":0}
       dyn = {"DynTRCap":"off"}
@@ -1945,6 +1939,7 @@ def decide_params_from_traffic(self, tr: dict,
     ts       = f.get("updateTime", None)
     sname    = f.get("startNodeName"); ename = f.get("endNodeName")
 
+    # GPS 대체 속도(자유 호출에서도 동작)
     try:
       gps_speed = float((getattr(self, "last_gps_status", lambda:{"speed":0.0})() or {"speed":0.0}).get("speed", 0.0))
     except Exception:
@@ -1956,7 +1951,10 @@ def decide_params_from_traffic(self, tr: dict,
     speed_ok = isinstance(speed, (int,float))
 
     age_s    = _secs_since_update(ts)
-    close_ok = (dist is None) or (isinstance(dist,(int,float)) and dist<=250)
+    # ==== 요구: 구간 거리 미참조 ====
+    close_ok = True
+    w_dist   = 1.0
+    # =================================
     fresh_ok = (age_s is None) or (age_s<=300)
     confidence = "high" if (close_ok and fresh_ok and speed_ok) else ("mid" if (int(close_ok)+int(fresh_ok)+int(speed_ok) >= 2) else "low")
 
@@ -1996,7 +1994,7 @@ def decide_params_from_traffic(self, tr: dict,
     df_cap_base = _agile_scale(df_cap_base)
     df = min(df_base, df_cap_base)
 
-    w_dist = _distance_weight(dist)
+    # 거리/시간 가중 (거리 미참조 → w_dist=1.0)
     w_time = 1.0 if (age_s is None or age_s<=60) else max(0.0, min(1.0, (120 - age_s)/120.0))
     w = w_dist * w_time
 
@@ -2055,7 +2053,7 @@ def decide_params_from_traffic(self, tr: dict,
       dprof="LONG"; aprof="SPORT"
       df = min(df, _agile_scale(1.65))
 
-    # 거리 선행(%) -20~+20
+    # 거리 선행(%) -20~+20 (사용자 옵션; T맵 distance와 무관)
     adv_pct = int(clip(load_params().get("DistanceAdvanceRatio",0), -20, 20))
     adv_factor = 1.0 + (adv_pct/100.0)
     try:
@@ -2091,12 +2089,12 @@ def decide_params_from_traffic(self, tr: dict,
       "congestion": max(_to_congestion_code(cong_raw), _speed_congestion(speed if speed_ok else None, is_hw)),
       "speed": float(speed) if speed_ok else None,
       "isHighway": bool(is_hw),
-      "distance": dist,
+      "distance": dist,                     # 그대로 노출(참조는 안함)
       "ageSeconds": _secs_since_update(ts),
       "mixWeights": {"wTR": round(wtr,3), "wDF": round(wdf,3)},
       "debug": {"minTR_final": round(float(minTR),3), "df_final": round(float(df),3)}
     }
-    apply_enabled = basis["speed"] is not None or basis["distance"] is not None
+    apply_enabled = basis["speed"] is not None  # distance 미참조
 
     dyn = {"DynTRCap": "auto" if is_hw else "city_bias"}
 
@@ -2187,26 +2185,13 @@ def decide_params_from_traffic(self, tr: dict,
   if engine_brake_on:
     eb_gain = 1.0 if eb_level==0 else 0.85
   else:
-    if self._eb_last_state and (not engine_brake_on): self._eb_release_t = now_s
-    if self._eb_release_t>=0.0 and (now_s - self._eb_release_t) <= 0.80: soft_gain = 0.95
+    if getattr(self, "_eb_last_state", False) and (not engine_brake_on): self._eb_release_t = now_s
+    if getattr(self, "_eb_release_t", -1.0)>=0.0 and (now_s - self._eb_release_t) <= 0.80: soft_gain = 0.95
 
   if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
     eb_gain, soft_gain, base_gain = 1.0, 1.0, max(1.0, base_gain)
 
-  final_gain = base_gain * eb_gain * soft_gain
-
-  ACCEL_POS_NEUTRAL_THRESH = 0.03
-  if engine_brake_on and (raw_accel_in > 0.0):
-    needs_accel = ((speed_err is not None and speed_err > 0.5) or (raw_accel_in >= ACCEL_POS_NEUTRAL_THRESH))
-    final_gain = 1.0 if needs_accel else min(final_gain, 1.0)
-
-  if engine_brake_on and (raw_accel_in <= 0.0) and (1 <= eb_level <= 3):
-    final_gain *= eb_strength(eb_level, v_kph) * 0.88 * 1.15
-
-  if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
-    final_gain = max(1.0, final_gain)
-
-  final_gain = clip(final_gain, 0.70, 1.25)
+  final_gain = clip(base_gain * eb_gain * soft_gain, 0.70, 1.25)
 
   # caps
   a_max, jerk_max = level_caps(max(1, eb_level), bool(is_highway), v_kph)
@@ -2367,25 +2352,21 @@ def decide_params_from_traffic(self, tr: dict,
   prev = _to_float(getattr(self, "_accel_prev", 0.0), 0.0)
   accel_slewed = slew_limit(scaled_accel_tr, prev, jerk_pos_eff if scaled_accel_tr>=prev else jerk_max, dt)
 
-  # ---------------------------- a_max 비대칭 (+런치 EB무시 & 블렌딩) ----------------------------
+  # ---------------------------- a_max 비대칭 ----------------------------
   launch_phase = bool(getattr(self, "_launch_active", False) or lead_floor_on)
-  LAUNCH_BLEND_S = 0.6  # 런치 종료 후 EB 스케일로 복귀 보간 시간
+  LAUNCH_BLEND_S = 0.6
 
   if engine_brake_on:
-    # EB 스케일
     pos_scale = [1.00, 0.90, 0.80, 0.70]
     eb_pos_scaled = a_max * pos_scale[eb_level]
 
-    # 감속 상한(EB 강화)
     neg_scale = [1.00, 1.00, 1.05, 1.10]
     eb_neg_factor = 1.15 if (1<=eb_level<=3) else 1.0
     a_neg_max = a_max * neg_scale[eb_level] * eb_neg_factor
 
     if launch_phase:
-      # ★ 정지→출발/리드-로스/서지: EB 영향 없음 (요구사항 2)
-      a_pos_max = a_max  # a_pos_max = a_max × 1.00
+      a_pos_max = a_max
     else:
-      # 런치 종료 후 부드럽게 EB 상한으로 복귀
       if getattr(self, "_launch_end_t", -1.0) > 0.0:
         dt_end = now_s - self._launch_end_t
         if dt_end < LAUNCH_BLEND_S:
@@ -2396,25 +2377,29 @@ def decide_params_from_traffic(self, tr: dict,
       else:
         a_pos_max = eb_pos_scaled
   else:
-    # EB OFF: 대칭
     a_pos_max = a_max
     a_neg_max = a_max
 
   # ---------------------------- 최종 적용/업데이트 ----------------------------
   accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
-  actuators.accel = accel_capped
+  try:
+    actuators.accel = accel_capped
+  except Exception:
+    try:
+      actuators["accel"] = accel_capped
+    except Exception:
+      pass
 
-  self._accel_prev    = _to_float(actuators.accel, accel_capped)
-  self._eb_last_state = bool(engine_brake_on)
-  self._had_lead_prev = bool(lead_present)
+  _init_attr("_accel_prev", _to_float(getattr(actuators, "accel", accel_capped), accel_capped))
+  _init_attr("_eb_last_state", bool(engine_brake_on))
+  _init_attr("_had_lead_prev", bool(lead_present))
 
   try:
-    if scaled_accel > 0.0:
+    if scaled_accel > 0.0 and self is not None:
       self.comma_pedal *= tr_gain
   except Exception:
     pass
 
-  # ---------------------------- 결과 반환 ----------------------------
   return {
     "minTR": f"{minTR:.1f}",
     "globalDfMod": f"{globalDf:.1f}",
