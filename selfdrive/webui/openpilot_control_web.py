@@ -252,6 +252,8 @@ def _prefilter_features_for_queue(features, lat, lon,
                 "roadType": props.get("roadType"),
                 "startNodeName": props.get("startNodeName") or props.get("fromNodeName"),
                 "endNodeName":   props.get("endNodeName")   or props.get("toNodeName"),
+                # ▼ 추가: TMAP가 주는 세그먼트 길이(있을 때만 보존)
+                "distance": props.get("distance") or props.get("length") or props.get("dist"),
             },
             "geometry": {
                 "type": geom.get("type"),
@@ -1733,7 +1735,9 @@ def traffic_processor(stop_evt):
                     "congestion": 0,
                     "roadType": None,
                     "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                    "distance": None,
+                    "distance": None,          # (기존) 차량→도로 오프셋 m
+                    "segmentDistance": None,   # (신규) 구간 길이 m
+                    "offsetM": None,           # (신규) 오프셋 m (distance와 동일 의미, 명확표기)
                     "startNodeName": "-",
                     "endNodeName": "-",
                     "localDong": "-",
@@ -1816,6 +1820,14 @@ def traffic_processor(stop_evt):
             if road_type_counts:
                 most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
 
+        # ▼ 추가: TMAP가 준 세그먼트 길이(있을 때만 사용)
+        seg_len_m = None
+        if best_props is not None:
+            try:
+                seg_len_m = float(best_props.get("distance"))
+            except Exception:
+                seg_len_m = None
+
         # 지명화(★ 변경: 스냅 + 진행방향 앞쪽 점을 역지오 기준으로 사용)
         start_name = None; end_name = None; local_dong = None
         name_t0 = time.perf_counter()
@@ -1865,6 +1877,32 @@ def traffic_processor(stop_evt):
         min_dist_log = "-" if global_min_dist == float('inf') else str(round(global_min_dist))
         best_spd_log = best_props.get("speed") if best_props else None
 
+        # ▼ 추가: 세그먼트(구간) 길이 로그 값 준비
+        seg_len_log = "-"
+        try:
+            if best_props is not None:
+                _seg = (best_props.get("distance")
+                        or best_props.get("length")
+                        or best_props.get("dist"))
+                if _seg is not None:
+                    _seg = float(_seg)
+                    if math.isfinite(_seg):
+                        seg_len_log = str(round(_seg))
+        except Exception:
+            pass
+        # distance 속성이 없으면, 선택된 best_seg 전체 길이를 근사 계산(폴백)
+        if seg_len_log == "-" and best_seg:
+            try:
+                _total = 0.0
+                for i in range(1, len(best_seg)):
+                    lo1, la1 = best_seg[i - 1][0], best_seg[i - 1][1]
+                    lo2, la2 = best_seg[i][0], best_seg[i][1]
+                    _total = _approx_dist_m(la1, lo1, la2, lo2)
+                if _total > 0:
+                    seg_len_log = str(round(_total))
+            except Exception:
+                pass
+
         payload = {
             "features": [{
                 "speed": avg_speed,
@@ -1873,6 +1911,9 @@ def traffic_processor(stop_evt):
                 "roadType": most_common_road_type,
                 "updateTime": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
                 "distance": None if global_min_dist == float('inf') else round(global_min_dist),
+                "segmentDistance": seg_len_m,  # (신규) 구간 길이 m
+                "offsetM": None if global_min_dist == float('inf') else round(global_min_dist),
+                # (신규) 오프셋 m
                 "startNodeName": start_name or "-",
                 "endNodeName": end_name or (local_dong or "-"),
                 "localDong": local_dong or "-",
@@ -1906,6 +1947,7 @@ def traffic_processor(stop_evt):
               f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) "
               f"feats={len(features)} cand={len(cand)} "
               f"avgSpeed={avg_speed} nearestSpeed={best_spd_log} minDist={min_dist_log}m "
+              f"segmentDist={seg_len_log}m "
               f"pktAgeMs={pkt_age_ms} reason={fetch_reason}")
 
         # 정리
@@ -2573,7 +2615,9 @@ def current_road_status():
             "congestion": get_congestion_text(f.get("congestion")),
             "roadType": get_road_type_text(f.get("roadType")),
             "trafficIndex": f.get("trafficIndex"),
-            "distance": f.get("distance"),
+            "distance": f.get("distance"),      # (기존) 차량→도로 오프셋 m
+            "segmentDistance": f.get("segmentDistance"),  # (신규) 세그먼트/구간 길이 m
+            "offsetM": f.get("offsetM"),                    # (신규) 오프셋 m
             "updateTime": f.get("updateTime"),
             "startNodeName": f.get("startNodeName"),
             "endNodeName": f.get("endNodeName"),
