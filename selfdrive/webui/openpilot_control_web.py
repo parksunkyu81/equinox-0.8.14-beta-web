@@ -252,8 +252,13 @@ def _prefilter_features_for_queue(features, lat, lon,
                 "roadType": props.get("roadType"),
                 "startNodeName": props.get("startNodeName") or props.get("fromNodeName"),
                 "endNodeName":   props.get("endNodeName")   or props.get("toNodeName"),
-                # ▼ 추가: TMAP가 주는 세그먼트 길이(있을 때만 보존)
-                "distance": props.get("distance") or props.get("length") or props.get("dist"),
+                # ▼ 변경: 구간거리 키를 distance → segmentDistance 로 정규화
+                "segmentDistance": (
+                        props.get("segmentDistance")
+                        or props.get("distance")
+                        or props.get("length")
+                        or props.get("dist")
+                ),
             },
             "geometry": {
                 "type": geom.get("type"),
@@ -1820,11 +1825,16 @@ def traffic_processor(stop_evt):
             if road_type_counts:
                 most_common_road_type = max(road_type_counts.items(), key=lambda x: x[1])[0]
 
-        # ▼ 추가: TMAP가 준 세그먼트 길이(있을 때만 사용)
+        # ▼ TMAP가 준 세그먼트 길이(있을 때만 사용) - distance → segmentDistance 로 변경
         seg_len_m = None
         if best_props is not None:
             try:
-                seg_len_m = float(best_props.get("distance"))
+                seg_len_m = float(
+                    best_props.get("segmentDistance")
+                    or best_props.get("distance")
+                    or best_props.get("length")
+                    or best_props.get("dist")
+                )
             except Exception:
                 seg_len_m = None
 
@@ -1877,13 +1887,16 @@ def traffic_processor(stop_evt):
         min_dist_log = "-" if global_min_dist == float('inf') else str(round(global_min_dist))
         best_spd_log = best_props.get("speed") if best_props else None
 
-        # ▼ 추가: 세그먼트(구간) 길이 로그 값 준비
+        # ▼ 세그먼트(구간) 길이 로그 값 준비
         seg_len_log = "-"
         try:
             if best_props is not None:
-                _seg = (best_props.get("distance")
+                _seg = (
+                        best_props.get("segmentDistance")
+                        or best_props.get("distance")
                         or best_props.get("length")
-                        or best_props.get("dist"))
+                        or best_props.get("dist")
+                )
                 if _seg is not None:
                     _seg = float(_seg)
                     if math.isfinite(_seg):
@@ -1947,7 +1960,7 @@ def traffic_processor(stop_evt):
               f"cpu(procCore%={p_core} procTot%={p_tot} sys%={s_pct}) "
               f"feats={len(features)} cand={len(cand)} "
               f"avgSpeed={avg_speed} nearestSpeed={best_spd_log} minDist={min_dist_log}m "
-              f"segmentDist={seg_len_log}m "
+              f"segmentDistance={seg_len_log}m "
               f"pktAgeMs={pkt_age_ms} reason={fetch_reason}")
 
         # 정리
