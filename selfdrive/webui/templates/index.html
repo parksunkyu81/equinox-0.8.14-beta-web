@@ -2,7 +2,9 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="viewport"
+      content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
 <title>OpenPilot Control Web</title>
 <style>
 body {
@@ -191,6 +193,16 @@ input[type="range"] {
   line-height:1;        /* +, − 기호가 위아래로 치우치지 않게 */
 }
 
+/* 더블탭-줌 억제(지원 브라우저) */
+html, body {
+  /* 스크롤/탭은 허용, 줌 제스쳐는 억제 (iOS/크롬 일부에서 동작) */
+  touch-action: manipulation;
+}
+
+/* 입력 포커스 시 iOS 자동 확대 방지: 기본 폰트 16px 이상 유지 */
+input, select, textarea, button {
+  font-size: 16px;
+}
 </style>
 </head>
 <body>
@@ -368,6 +380,39 @@ input[type="range"] {
 </div>
 
 <script>
+
+// === [전역] 확대(줌) 완전 차단 ===
+(function preventZoomEverywhere(){
+  // iOS Safari 핀치-줌(비표준 제스처 이벤트)
+  const stop = (e) => { e.preventDefault(); };
+  document.addEventListener('gesturestart',  stop, { passive: false });
+  document.addEventListener('gesturechange', stop, { passive: false });
+  document.addEventListener('gestureend',    stop, { passive: false });
+
+  // 데스크톱/안드로이드: Ctrl/Meta + 휠 줌
+  document.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) e.preventDefault();
+  }, { passive: false });
+
+  // 데스크톱: Ctrl/Meta + (+/-) 키줌
+  document.addEventListener('keydown', (e) => {
+    const k = e.key;
+    if ((e.ctrlKey || e.metaKey) && (k === '+' || k === '-' || k === '=')) {
+      e.preventDefault();
+    }
+  }, { passive: false });
+
+  // iOS: 더블탭-줌 방지(두 번째 탭만 cancel)
+  let lastTouchEnd = 0;
+  document.addEventListener('touchend', (e) => {
+    const now = Date.now();
+    if (now - lastTouchEnd <= 300) {
+      e.preventDefault();
+    }
+    lastTouchEnd = now;
+  }, { passive: false });
+})();
+
 // ===== 공통 상수 =====
 const REQ_TIMEOUT_MS     = 5000;
 const GPS_POLL_MS        = 1000;
