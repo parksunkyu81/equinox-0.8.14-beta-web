@@ -2319,7 +2319,6 @@ def decide_params_from_traffic(tr):
 
     # 구간 길이 기반 distanceProfile 보정(과한 LONG/SHORT 방지/유도)
     if isinstance(seg_m, (int, float)):
-        print("seg_m : ", seg_m)
         if seg_m < 80:
             dprof = "SHORT" if (speed_ok and speed < 25.0 or cong >= 3) else "MEDIUM"
         elif seg_m < 200 and dprof == "LONG":
