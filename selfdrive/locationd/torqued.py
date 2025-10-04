@@ -4,6 +4,7 @@
 import os
 import sys
 import signal
+import json                              # ★ 추가: L/R 파라미터 브릿지 저장용
 import numpy as np
 from collections import deque, defaultdict
 
@@ -34,8 +35,8 @@ MAX_VEL = 36.0     # ≈ 129.6 km/h
 
 # ---- 데이터 품질 게이트 ----
 FRICTION_FACTOR = 1.5
-FACTOR_SANITY   = 0.45
-FRICTION_SANITY = 0.40
+FACTOR_SANITY   = 0.55            # ★ 완화(기존 0.45)
+FRICTION_SANITY = 0.55            # ★ 완화(기존 0.40)
 STEER_MIN_THRESHOLD = 0.03
 LAT_ACC_THRESHOLD   = 1.6
 MIN_FILTER_DECAY = 50.0
@@ -43,8 +44,8 @@ MAX_FILTER_DECAY = 250.0
 
 # ---- 좌/우 스티어 버킷 경계 ----
 STEER_BUCKET_BOUNDS = [
-  (-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0.0),
-  ( 0.0,  0.1), ( 0.1,  0.2), ( 0.2,  0.3), ( 0.3,  0.5)
+  (-0.55, -0.30), (-0.30, -0.20), (-0.20, -0.10), (-0.10,  0.00),   # ★ 가장자리 살짝 확대
+  ( 0.00,  0.10), ( 0.10,  0.20), ( 0.20,  0.30), ( 0.30,  0.55)
 ]
 MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
 
@@ -61,6 +62,10 @@ CENTER_LATACC_ABS_MAX = 0.20 # m/s^2
 CENTER_STEER_ABS_MAX = 0.05  # command 단위
 CENTER_TAU_SEC = 45.0        # 오프셋 저주파 필터 시간상수(느리게 추정)
 
+# ---- 워밍업(적응 완화) ----
+ADAPT_WARMUP_S = 60.0         # ★ 시동 후 60초 완화 가동
+ADAPT_BUCKET_RELAX = 0.60     # ★ 버킷 요구량 60%까지 완화
+
 # ============================
 #    UTILS
 # ============================
@@ -69,6 +74,16 @@ def slope2rot(slope: float) -> np.ndarray:
   sin = np.sqrt((slope ** 2) / (slope ** 2 + 1.0))
   cos = np.sqrt(1.0 / (slope ** 2 + 1.0))
   return np.array([[cos, -sin], [sin, cos]])
+
+def speed_adaptive_thresholds(v_mps: float):
+  """
+  ★ 속도 적응 임계치:
+     - 저/중속에서 lat_acc 허용치 약간 상향 (1.6→최대 2.0)
+     - 저속에서 steer_min 약간 완화
+  """
+  latacc = LAT_ACC_THRESHOLD + np.clip((v_mps - 6.0) / 19.0, 0.0, 1.0) * 0.4
+  steer_min = max(0.02, STEER_MIN_THRESHOLD - np.clip((25.0 - v_mps), 0.0, 19.0) * 0.0005)
+  return latacc, steer_min
 
 class NPQueue:
   def __init__(self, maxlen: int, rowsize: int):
@@ -105,12 +120,22 @@ class PointBuckets:
   def __len__(self):
     return sum(self.bucket_lengths())
 
-  def is_valid(self) -> bool:
-    total_ok = (self.__len__() >= self.min_points_total)
-    if total_ok: return True
-    bucket_ok = all(len(v) >= self.buckets_min_points[b] for b, v in self.buckets.items())
-    left_ok  = len(self.buckets[self.x_bounds[0]])  >= int(self.buckets_min_points[self.x_bounds[0]]  * 0.5)
-    right_ok = len(self.buckets[self.x_bounds[-1]]) >= int(self.buckets_min_points[self.x_bounds[-1]] * 0.5)
+  def is_valid(self, relax=False) -> bool:
+    """
+    ★ 완화 모드(relax=True)일 때 요구치를 60%까지 낮춰 초기 학습을 빠르게 시작.
+    또한 좌/우 가장자리 버킷이 최소 제한을 만족하면 임시 유효로 간주.
+    """
+    total_need = int(self.min_points_total * (ADAPT_BUCKET_RELAX if relax else 1.0))
+    if self.__len__() >= total_need:
+      return True
+
+    factor = ADAPT_BUCKET_RELAX if relax else 1.0
+    bucket_ok = all(len(v) >= max(10, int(self.buckets_min_points[b] * factor)) for b, v in self.buckets.items())
+
+    left_need  = max(30, int(self.buckets_min_points[self.x_bounds[0]]  * (0.5 if not relax else 0.4)))
+    right_need = max(30, int(self.buckets_min_points[self.x_bounds[-1]] * (0.5 if not relax else 0.4)))
+    left_ok  = len(self.buckets[self.x_bounds[0]])  >= left_need
+    right_ok = len(self.buckets[self.x_bounds[-1]]) >= right_need
     return bucket_ok and left_ok and right_ok
 
   def show_bucket_status(self) -> str:
@@ -225,6 +250,10 @@ class TorqueEstimator:
     self.center_offset = 0.0
     self.center_alpha = DT_MDL / max(1e-3, CENTER_TAU_SEC)  # 1st-order LPF 계수
 
+    # ★ 워밍업 타이머
+    self._started_t = None
+    self._warmup_relax = False
+
   def get_restore_key(self, CP, version):
     a, b = None, None
     if CP.lateralTuning.which() == 'torque':
@@ -322,6 +351,10 @@ class TorqueEstimator:
       if len(self.raw_points.get("carControl_t", [])) < 2 or len(self.raw_points.get("carState_t", [])) < 2:
         return
 
+      if self._started_t is None:
+        self._started_t = t
+      self._warmup_relax = (t - self._started_t) <= ADAPT_WARMUP_S  # ★ 워밍업 상태 갱신
+
       yaw_rate = float(msg.angularVelocityCalibrated.value[2])
       roll     = float(msg.orientationNED.value[0])
 
@@ -334,12 +367,15 @@ class TorqueEstimator:
       except Exception:
         return
 
+      # 속도 적응 임계치
+      latacc_thr, steer_thr = speed_adaptive_thresholds(v_mps)
+
       lat_acc = (v_mps * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
       is_active   = bool(active_seq.any())
       no_override = (not bool(override_seq.any()))
       speed_ok    = (v_mps > MIN_VEL) and (v_mps < MAX_VEL)
-      steer_ok    = (abs(steer_cmd) > STEER_MIN_THRESHOLD)
-      latacc_ok   = (abs(lat_acc) <= LAT_ACC_THRESHOLD)
+      steer_ok    = (abs(steer_cmd) > steer_thr)
+      latacc_ok   = (abs(lat_acc) <= latacc_thr)
 
       # ---- 직진 오프셋 업데이트 ----
       self._center_offset_update(steer_cmd, yaw_rate, lat_acc, v_mps, no_override, is_active)
@@ -355,15 +391,18 @@ class TorqueEstimator:
     ltp = msg.liveTorqueParameters
     ltp.version = VERSION
 
-    if self.filtered_points.is_valid():
+    # ★ 워밍업 동안엔 버킷 유효성 기준 완화
+    relax = bool(self._warmup_relax)
+
+    if self.filtered_points.is_valid(relax=relax):
       L, R = self.estimate_params_lr()
       # sanity: 한쪽만 sane여도 업데이트 허용(각각 개별 필터)
       L_ok = self.is_sane_triplet(*L)
       R_ok = self.is_sane_triplet(*R)
 
-      # raw(추정치) 보고
+      # raw(추정치) 보고(스키마 제약으로 하나만 실을 수 있어 우선순위: L → R)
       if not np.isnan(L[0]):  # L
-        ltp.latAccelFactorRaw      = float(L[0])  # 마지막 계산치 재사용(스키마 제약)
+        ltp.latAccelFactorRaw      = float(L[0])
         ltp.latAccelOffsetRaw      = float(L[1])
         ltp.frictionCoefficientRaw = float(L[2])
       elif not np.isnan(R[0]): # R만 있을 때
@@ -372,13 +411,16 @@ class TorqueEstimator:
         ltp.frictionCoefficientRaw = float(R[2])
 
       live_ok = False
-      if L_ok or R_ok or len(self.filtered_points) >= MIN_POINTS_TOTAL:
+      if L_ok or R_ok or len(self.filtered_points) >= int(self.min_points_total * (ADAPT_BUCKET_RELAX if relax else 1.0)):
         live_ok = True
-        self.update_params_lr(L, R)
+        # ★ 한쪽만 sane여도 그쪽만 업데이트
+        L_use = L if L_ok else (np.nan, np.nan, np.nan)
+        R_use = R if R_ok else (np.nan, np.nan, np.nan)
+        self.update_params_lr(L_use, R_use)
         self.invalid_values_tracker = max(0.0, self.invalid_values_tracker - 0.5)
       else:
         self.invalid_values_tracker += 1.0
-        if (self.invalid_values_tracker > MAX_INVALID_THRESHOLD) and (len(self.filtered_points) < MIN_POINTS_TOTAL):
+        if (self.invalid_values_tracker > MAX_INVALID_THRESHOLD) and (len(self.filtered_points) < self.min_points_total):
           self.reset()
 
       ltp.liveValid = live_ok
@@ -394,7 +436,7 @@ class TorqueEstimator:
     latO_R = float(self.filtered_params['latAccelOffset_R'].x)
     fric_R = float(self.filtered_params['frictionCoefficient_R'].x)
 
-    # 효과값: 단순 평균(운용 측면에선 0±ε 근처 보간을 권장하지만 스키마 제약으로 평균 사용)
+    # 효과값: 단순 평균(컨트롤러에서 L/R 선택/보간을 쓰는 경우엔 아래 브릿지 Params를 사용)
     latF_eff = 0.5 * (latF_L + latF_R)
     latO_eff = 0.5 * (latO_L + latO_R)
     fric_eff = 0.5 * (fric_L + fric_R)
@@ -409,10 +451,23 @@ class TorqueEstimator:
       f"[CENTER] offset={self.center_offset:+.4f}\n"
       f"[LEFT ] latF={latF_L:.3f} latO={latO_L:+.3f} fric={fric_L:.3f}\n"
       f"[RIGHT] latF={latF_R:.3f} latO={latO_R:+.3f} fric={fric_R:.3f}\n"
+      f"[RELAX] warmup={self._warmup_relax}\n"
     )
     ltp.bucketPoints = extra + self.filtered_points.show_bucket_status()
     ltp.decay = float(self.decay)
     ltp.maxResets = float(self.resets)
+
+    # ★★★ 브릿지 저장: 컨트롤러 소비 경로 (센터 오프셋 + L/R 개별값)
+    try:
+      p = Params()
+      p.put("TorqueCenterOffset", f"{self.center_offset:.6f}")
+      lr_blob = json.dumps({
+        "latF_L": latF_L, "latO_L": latO_L, "fric_L": fric_L,
+        "latF_R": latF_R, "latO_R": latO_R, "fric_R": fric_R
+      })
+      p.put("LiveTorqueLR", lr_blob)  # 컨트롤러에서 선택/보간용으로 참조 가능
+    except Exception:
+      cloudlog.exception("failed to write TorqueCenterOffset / LiveTorqueLR")
 
     if with_points and len(self.filtered_points) > 0:
       pts = self.filtered_points.get_points()[:, [0, 2]].tolist()
@@ -441,6 +496,11 @@ def main(sm=None, pm=None):
     params.put("LiveTorqueCarParams", CP.as_builder().to_bytes())
     msg = estimator.get_msg(with_points=True)
     params.put("LiveTorqueParameters", msg.to_bytes())
+    # 종료 직전 마지막 오프셋/파라미터도 남겨두기
+    try:
+      params.put("TorqueCenterOffset", f"{estimator.center_offset:.6f}")
+    except Exception:
+      pass
     sys.exit(0)
 
   if "REPLAY" not in os.environ:
