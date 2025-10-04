@@ -2644,11 +2644,12 @@ def current_road_status():
         })
     return jsonify({"features": transformed})
 
+def traffic_params_only(tr):
+    return decide_params_from_traffic(None, tr)
+
 @app.route("/traffic_decision")
 def traffic_decision():
-    return jsonify(decide_params_from_traffic(latest_traffic))
-
-# (중복 정의가 파일 하단에도 있으나, 상단 정의 유지 — 원본 구조 존중)
+    return jsonify(traffic_params_only(latest_traffic))
 
 @app.route("/update_json", methods=["POST"])
 def update_json():
