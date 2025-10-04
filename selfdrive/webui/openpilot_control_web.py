@@ -83,6 +83,62 @@ RG_MAJ_DIST           = (40, 100, 200)  # 다수결 샘플 지점들(±m)
 DISTANCE_ADVANCE_RATIO = 1.00  # (구버전 상수; 현재는 사용하지 않음)
 # ===============================================================================#
 
+R_EARTH = 6378137.0  # meters
+
+def _geo_to_local_xy_m(lat, lon, lat0, lon0):
+    """
+    기준점(lat0, lon0) 주변에서 위경도를 '미터' 평면좌표(x:동서, y:남북)로 근사 변환.
+    """
+    latr  = math.radians(lat)
+    lonr  = math.radians(lon)
+    lat0r = math.radians(lat0)
+    lon0r = math.radians(lon0)
+    x = (lonr - lon0r) * math.cos((latr + lat0r) * 0.5) * R_EARTH
+    y = (latr - lat0r) * R_EARTH
+    return x, y
+
+def _point_segment_dist_m(px, py, x1, y1, x2, y2):
+    """
+    점 P와 선분 AB 사이의 최소거리(미터)와, 투영계수 t(0~1)를 반환.
+    """
+    vx, vy = (x2 - x1), (y2 - y1)
+    wx, wy = (px - x1), (py - y1)
+    vv = vx*vx + vy*vy
+    if vv <= 1e-9:
+        # A==B
+        dx, dy = (px - x1), (py - y1)
+        return math.hypot(dx, dy), 0.0
+    t = max(0.0, min(1.0, (wx*vx + wy*vy) / vv))
+    projx, projy = (x1 + t*vx), (y1 + t*vy)
+    return math.hypot(px - projx, py - projy), t
+
+def polyline_min_dist_m(cur_lat, cur_lon, coords_lonlat, ref_lat=None, ref_lon=None):
+    """
+    coords_lonlat: [[lon,lat], [lon,lat], ...]  # ★ TMAP 좌표는 보통 [lon, lat] 순서
+    반환: (min_dist_m, best_seg_index, best_t)
+    """
+    if not coords_lonlat or len(coords_lonlat) < 2:
+        return float('inf'), -1, 0.0
+
+    # 기준점은 현재 위치로 잡는게 수치적으로 가장 안정적
+    lat0 = cur_lat if ref_lat is None else ref_lat
+    lon0 = cur_lon if ref_lon is None else ref_lon
+    px, py = _geo_to_local_xy_m(cur_lat, cur_lon, lat0, lon0)
+
+    # 폴리라인 모든 선분에 대해 최소 수직거리
+    min_d = float('inf')
+    best_i, best_t = -1, 0.0
+
+    # 선분 좌표를 로컬미터로 변환
+    XY = [_geo_to_local_xy_m(lat=lat, lon=lon, lat0=lat0, lon0=lon0)
+          for lon, lat in coords_lonlat]  # ★ [lon,lat] → (x,y)
+
+    for i in range(len(XY) - 1):
+        d, t = _point_segment_dist_m(px, py, XY[i][0], XY[i][1], XY[i+1][0], XY[i+1][1])
+        if d < min_d:
+            min_d, best_i, best_t = d, i, t
+    return min_d, best_i, best_t
+
 def _read_meminfo_kb():
     """현재 프로세스 메모리 사용량(kB) 요약."""
     rss = vms = None
@@ -1304,24 +1360,111 @@ def _segment_min_dist_strided(seg, lat, lon, stride_m, max_pts=MAX_POINTS_PER_SE
         if best <= 6.0: break
     return best, best_idx, best_pt
 
-def _select_candidates(features, lat, lon, topk=CANDIDATE_TOPK, radius_m=CANDIDATE_RADIUS_M):
-    # 각 feature에서 간단 대표점 하나만 추려 coarse distance 계산 → 상위 K만 반환
-    # geometry->coordinates 는 segments_from_coords 로 분해 가정
-    cand = []
+def _select_candidates(
+    features,
+    lat, lon,
+    topk=CANDIDATE_TOPK,
+    radius_m=CANDIDATE_RADIUS_M,
+    heading_rad=None,      # 옵션: 차량 진행방향(라디안)
+    speed_mps=None         # 옵션: 차량 속도(m/s)
+):
+    """
+    반환: [(distance, feature, coords_list), ...]
+      - distance는 '차량 ↔ 폴리라인 최소 수직거리(m)'의 정밀값
+      - 방향 가중(차량 헤딩 vs 세그먼트 진행 방향) 적용
+      - 속도 기반 동적 반경(너무 넓거나 좁지 않게 캡핑) 적용
+    """
+    import heapq
+    if not features:
+        return []
+
+    # ----- 동적 반경(기본 반경 상한 안에서 유연 조절) -----
+    # 0 m/s → 200 m, 30 m/s(≈108km/h) → 500 m (상한은 기존 radius_m)
+    if speed_mps is not None:
+        dyn_r = 200.0 + 10.0 * abs(float(speed_mps))   # 200 ~ 500+
+        dyn_r = min(float(radius_m), max(150.0, min(dyn_r, 600.0)))
+    else:
+        dyn_r = float(radius_m)
+    pad_m = max(30.0, 0.20 * dyn_r)  # coarse 여유 패드
+
+    def _longest_seg_mid_latlon(coords_list):
+        """여러 세그 중 가장 긴 세그먼트의 '중간점(lat,lon)'을 대표점으로."""
+        best_len, best_seg = -1.0, None
+        for seg in coords_list:
+            if not seg or len(seg) < 2:
+                continue
+            length, prev = 0.0, None
+            for lon_i, lat_i in seg:
+                if prev is not None:
+                    length += _approx_dist_m(prev[1], prev[0], lat_i, lon_i)
+                prev = (lon_i, lat_i)
+            if length > best_len:
+                best_len, best_seg = length, seg
+        if not best_seg:
+            return None
+        mid = best_seg[len(best_seg) // 2]
+        return (mid[1], mid[0])  # (lat, lon)
+
+    cand_heap = []  # (score, dist_m, feature, coords_list)
+
     for f in features:
-        props = f.get("properties", {}) or {}
-        geom  = f.get("geometry", {}) or {}
+        geom = f.get("geometry", {}) or {}
         coords_list = segments_from_coords(geom.get("coordinates", []))
-        if not coords_list: continue
-        # 여러 세그 중 대표점 하나만 빠르게
-        rep = _segment_representative(coords_list[0])
-        if not rep: continue
-        d = _approx_dist_m(lat, lon, rep[0], rep[1])
-        if d <= radius_m:
-            cand.append((d, f, coords_list))
-    if not cand: return []
-    cand.sort(key=lambda x: x[0])
-    return cand[:topk]
+        if not coords_list:
+            continue
+
+        # 1) Coarse: 대표점 거리로 반경 컷 (가장 긴 세그먼트의 중간점 사용, 실패 시 기존 대표점 폴백)
+        rep = _longest_seg_mid_latlon(coords_list) or _segment_representative(coords_list[0])
+        if not rep:
+            continue
+        d_coarse = _approx_dist_m(lat, lon, rep[0], rep[1])
+        if d_coarse > (dyn_r + pad_m):
+            continue
+
+        # 2) Fine: 폴리라인 '정확한' 최소 수직거리(모든 세그먼트 중 최솟값)
+        best_d = float('inf')
+        best_seg = None
+        best_idx = -1
+        best_t = 0.0
+
+        for seg in coords_list:
+            d, idx, t = polyline_min_dist_m(lat, lon, seg)
+            if d < best_d:
+                best_d, best_seg, best_idx, best_t = d, seg, idx, t
+
+        if not math.isfinite(best_d):
+            continue
+
+        # 3) 진행방향 가중: 차량 헤딩과 세그먼트 진행방향이 유사할수록 점수 ↓
+        fac_dir = 1.0
+        if heading_rad is not None and best_seg is not None and best_idx >= 0:
+            seg_brg_deg = _seg_bearing_for_idx(best_seg, best_idx)  # 0~360°
+            if seg_brg_deg is not None:
+                seg_rad = math.radians(seg_brg_deg)
+                dtheta = abs(((heading_rad - seg_rad + math.pi) % (2 * math.pi)) - math.pi)  # 0~π
+                fac_dir = 0.3 + 0.7 * (max(0.0, math.cos(dtheta)) ** 2)  # 0.3~1.0
+
+        score = best_d / (1e-6 + fac_dir)
+
+        # 후속 단계에서 사용할 수 있도록 properties에 저장
+        props = f.get("properties", {}) or {}
+        props["distance_m_calc"] = float(best_d)
+        props["cand_score"] = float(score)
+        props["best_seg_idx"] = int(best_idx)
+        props["best_t"] = float(best_t)
+        f["properties"] = props
+
+        heapq.heappush(cand_heap, (score, best_d, f, coords_list))
+        if len(cand_heap) > (topk * 4):  # 메모리/속도 절충(여유 버퍼)
+            cand_heap = heapq.nsmallest(topk, cand_heap)
+
+    if not cand_heap:
+        return []
+    top = heapq.nsmallest(topk, cand_heap, key=lambda x: x[0])
+
+    # 기존 호환: (distance, feature, coords_list)
+    return [(d, f, cl) for (_, d, f, cl) in top]
+
 
 def _maybe_reuse_result(lat, lon):
     now = time.time()
@@ -1556,9 +1699,27 @@ def traffic_processor(stop_evt):
 
         # 후보 축소(패킷 좌표 기준)
         t_proc0 = time.perf_counter()
-        cand = _select_candidates(features, lat, lon,
-                                  topk=CANDIDATE_TOPK,
-                                  radius_m=CANDIDATE_RADIUS_M)
+        # 후보 축소(패킷 좌표 기준)
+        t_proc0 = time.perf_counter()
+
+        # 추가: 차량 헤딩(°→rad), 속도(m/s) 추출
+        try:
+            _hdg = last_gps_status.get("heading")
+            heading_rad = math.radians(float(_hdg)) if _hdg is not None else None
+        except Exception:
+            heading_rad = None
+        try:
+            speed_mps = float(last_gps_status.get("speed") or 0.0) / 3.6
+        except Exception:
+            speed_mps = None
+
+        cand = _select_candidates(
+            features, lat, lon,
+            topk=CANDIDATE_TOPK,
+            radius_m=CANDIDATE_RADIUS_M,
+            heading_rad=heading_rad,
+            speed_mps=speed_mps
+        )
 
         if not cand:
             proc_ms = int((time.perf_counter() - t_proc0) * 1000)
