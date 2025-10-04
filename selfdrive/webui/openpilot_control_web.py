@@ -2152,6 +2152,35 @@ def decide_params_from_traffic(tr):
         else:
             return 1 if v>=40 else 2 if v>=25 else 3 if v>=15 else 4
 
+    # "264m", "0.26 km", "1,200 m" → 미터 숫자
+    def to_meters(v):
+        if v is None:
+            return None
+        if isinstance(v, (int, float)):
+            return float(v)
+        s = str(v).strip().lower()
+        if not s:
+            return None
+        s = s.replace(",", "")
+        import re
+        m = re.match(r'^(-?\d(?:\.\d)?)(?:\s*(m|km|미터|킬로미터))?$', s)
+        if not m:
+            return None
+        num = float(m.group(1))
+        unit = (m.group(2) or 'm').lower()
+        if unit in ('m', '미터'):
+            return num
+        if unit in ('km', '킬로미터'):
+            return num * 1000.0
+        return num
+
+    def fmt_m(x):
+        try:
+            n = int(max(1, round(float(x))))
+            return f"{n}m"
+        except Exception:
+            return "-"
+
     # 공격성 매핑(리밸런싱용)
     def _aggr_from_mintr(mintr): return clip((2.2 - float(mintr)) / 1.2, 0.0, 1.0)
     def _aggr_from_df(df):       return clip((float(df) - 1.0) / 0.8, 0.0, 1.0)
@@ -2186,7 +2215,18 @@ def decide_params_from_traffic(tr):
     f        = tr["features"][0]
     cong_raw = f.get("congestion", 0)
     spd      = f.get("nearestSpeed", None) if f.get("nearestSpeed", None) is not None else f.get("speed", None)
-    # 요구/과거 이슈 상: 구간 거리 신뢰 낮음 → 미참조(최적화)
+    # 구간 거리(미터). 여러 스키마 키 지원
+    seg_raw  = (
+        f.get("segmentDistance") or f.get("segment_distance") or
+        f.get("sectionDistance") or f.get("section_distance") or
+        f.get("linkLength") or f.get("length") or f.get("len") or
+        f.get("length_m") or f.get("distance_m")
+    )
+    seg_m    = to_meters(seg_raw)
+
+    # (신스키마) 종료까지 남은 거리/오프셋도 있으면 보조로
+    off_raw  = f.get("offsetM") or f.get("offset") or f.get("distanceToEnd") or f.get("remain") or None
+    offset_m = to_meters(off_raw)
     rtyp     = f.get("roadType", None)
     ts       = f.get("updateTime", None)
     sname    = f.get("startNodeName"); ename = f.get("endNodeName")
@@ -2203,8 +2243,13 @@ def decide_params_from_traffic(tr):
     age_s   = _secs_since_update(ts)
     is_hw   = bool(get_is_highway()) or (get_road_type_text(rtyp) == "고속도로")
 
-    # 거리 미참조: close_ok=True, w_dist=1.0
-    close_ok = True
+    # 구간 거리 기반 근접성 판정/가중
+    # 아주 짧은 구간이면(다음 링크 전환 임박) 과한 튜닝 반영을 줄임
+    DIST_NEAR  = 120.0   # m 이하: 전환 임박
+    DIST_SHORT = 250.0   # m 미만: 약화
+    DIST_LONG  = 1000.0  # m 초과: 약간 강화
+
+    close_ok = True if (seg_m is None) else (seg_m >= DIST_NEAR)
     fresh_ok = (age_s is None) or (age_s <= 300)
     confidence = "high" if (close_ok and fresh_ok and speed_ok) else ("mid" if (int(close_ok)+int(fresh_ok)+int(speed_ok) >= 2) else "low")
 
@@ -2255,10 +2300,31 @@ def decide_params_from_traffic(tr):
     df_cap_base = _agile(df_cap_base, clip(P.get("TmapAgileGain",1.10), 0.8, 1.3))
     df = min(df_base, df_cap_base)
 
-    # (2) 시간 가중 (거리 미참조)
+    # (2) 시간 가중 × 구간거리 가중
     w_time = 1.0 if (age_s is None or age_s<=60) else max(0.0, min(1.0, (120 - age_s)/120.0))
-    minTR = base_min + (minTR - base_min) * w_time
-    df    = 1.00    + (df    - 1.00)     * w_time
+    if seg_m is None:
+        w_seg = 1.0
+    elif seg_m < DIST_NEAR:
+        w_seg = 0.55
+    elif seg_m < DIST_SHORT:
+        w_seg = 0.80
+    elif seg_m > DIST_LONG:
+        w_seg = 1.08
+    else:
+        w_seg = 1.0
+    w_eff = max(0.35, min(1.20, w_time * w_seg))
+
+    minTR = base_min  (minTR - base_min) * w_eff
+    df    = 1.00     (df    - 1.00)     * w_eff
+
+    # 구간 길이 기반 distanceProfile 보정(과한 LONG/SHORT 방지/유도)
+    if isinstance(seg_m, (int, float)):
+        if seg_m < 80:
+            dprof = "SHORT" if (speed_ok and speed < 25.0 or cong >= 3) else "MEDIUM"
+        elif seg_m < 200 and dprof == "LONG":
+            dprof = "MEDIUM"
+        elif seg_m > 1200 and dprof == "MEDIUM":
+            dprof = "LONG"
 
     # -------------------- 저속/정체 가속/부스트 --------------------
     ped = _compute_pedal_overrides()
@@ -2394,7 +2460,11 @@ def decide_params_from_traffic(tr):
         "speed":             float(speed) if speed_ok else None,
         "speedSource":       "tmap" if has_tmap_speed else "gps",
         "roadType":          get_road_type_text(rtyp),
-        "distanceUsed":      False,
+        "distanceUsed":      bool(seg_m is not None),
+        "segmentDistanceM":  (float(seg_m) if isinstance(seg_m,(int,float)) else None),
+        "segmentDistanceText": fmt_m(seg_m) if seg_m is not None else "-",
+        "segmentWeight":     round(w_seg if 'w_seg' in locals() else 1.0, 2),
+        "offsetM":           (float(offset_m) if isinstance(offset_m,(int,float)) else None),
         "ageSeconds":        age_s,
         "isHighway":         is_hw,
         "confidence":        confidence,
