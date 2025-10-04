@@ -1406,18 +1406,22 @@ function setDecisionRoadLine(basis){
   if (!l1 || !l2 || !l3) return;
 
   const b = basis || {};
-  const speed    = (b.speed != null) ? `${Math.round(b.speed)} km/h` : `- km/h`;
-  const congBadge= congestionToBadge(b.congestion);
-  const rtype    = roadTypeToKo(b.roadType);
-  const dist     = (b.distance != null) ? `${Math.round(b.distance)} m` : `-`;
-  const stamp    = formatUpdateTime(b.updateTime);
+  const speed     = (b.speed != null) ? `${Math.round(b.speed)} km/h` : `- km/h`;
+  const congBadge = congestionToBadge(b.congestion);
+  const rtype     = roadTypeToKo(b.roadType);
+
+  // ★ segmentDistance가 있으면 그걸 우선, 없으면 기존 distance 사용
+  const segOrDist = (b.segmentDistance != null ? b.segmentDistance : b.distance);
+  const distText  = (segOrDist != null) ? `${Math.round(segOrDist)} m` : `-`;
+
+  const stamp     = formatUpdateTime(b.updateTime);
 
   const esc   = (s)=> String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   const sName = b.startNodeName ? esc(b.startNodeName) : null;
   const eName = b.endNodeName   ? esc(b.endNodeName)   : null;
 
   l1.innerHTML = `<b style="color:orange">통행 속도 : </b> ${speed} &nbsp;&nbsp;&nbsp; <b style="color:orange">혼잡도 : </b> ${congBadge}`;
-  l2.innerHTML = `<b style="color:orange">도로 유형 : </b> ${rtype} &nbsp;&nbsp;&nbsp; <b style="color:orange">구간 거리 : </b> ${dist}`;
+  l2.innerHTML = `<b style="color:orange">도로 유형 : </b> ${rtype} &nbsp;&nbsp;&nbsp; <b style="color:orange">구간 거리 : </b> ${distText}`;
 
   if (l2b){
     const where = (sName || eName)
@@ -1597,6 +1601,16 @@ function normalizeRoadData(data){
     p.roadclass ?? p.roadClass ?? p.class ??
     p.road ?? p.routeType ?? null;
 
+  // ★ segmentDistance 우선 파싱
+  const segDistRaw =
+    p.segmentDistance ?? p.segment_distance ??
+    p.sectionDistance ?? p.section_distance ??
+    p.segmentLen ?? p.segment_length ??
+    p.section_len ?? p.sectionLength ??
+    p.linkLength ?? p.link_len ?? null;
+  const segmentDistance = toNum(segDistRaw);
+
+  // (구) distance 파싱(폴백 용)
   const distRaw =
     p.distance ?? p.len ?? p.length ?? p.segment ?? p.section_len ??
     p.segment_length ?? p.sectionLength ?? p.linkLength ??
@@ -1648,10 +1662,12 @@ function normalizeRoadData(data){
     lastNameInArr(p?.nodes), lastNameInArr(p?.points), lastNameInArr(p?.links), lastNameInArr(p?.segments)
   );
 
-  if ([speed, congestion, roadType, distance, updateTime, startNodeName, endNodeName].every(v => v == null)) return null;
+  if ([speed, congestion, roadType, distance, segmentDistance, updateTime, startNodeName, endNodeName].every(v => v == null)) return null;
 
-  return { speed, congestion, roadType, distance, updateTime, startNodeName, endNodeName };
+  // ★ segmentDistance를 별도 필드로 반환
+  return { speed, congestion, roadType, distance, segmentDistance, updateTime, startNodeName, endNodeName };
 }
+
 
 function renderRoadStatus(){
   if (!isTmapSelected()) return;
@@ -1678,18 +1694,21 @@ function extractBasis(dec){
   }
 
   const merged = {
-    speed:         (base.speed         != null ? base.speed         : road?.speed)         ?? null,
-    congestion:    (base.congestion    != null ? base.congestion    : road?.congestion)    ?? null,
-    roadType:      (base.roadType      != null ? base.roadType      : road?.roadType)      ?? null,
-    distance:      (base.distance      != null ? base.distance      : road?.distance)      ?? null,
-    updateTime:    (base.updateTime    != null ? base.updateTime    : road?.updateTime)    ?? null,
-    startNodeName: (base.startNodeName != null ? base.startNodeName : road?.startNodeName) ?? null,
-    endNodeName:   (base.endNodeName   != null ? base.endNodeName   : road?.endNodeName)   ?? null,
+    speed:            (base.speed            != null ? base.speed            : road?.speed)            ?? null,
+    congestion:       (base.congestion       != null ? base.congestion       : road?.congestion)       ?? null,
+    roadType:         (base.roadType         != null ? base.roadType         : road?.roadType)         ?? null,
+    // ★ segmentDistance 우선 사용, 없으면 distance로 대체 가능
+    segmentDistance:  (base.segmentDistance  != null ? base.segmentDistance  : road?.segmentDistance)  ?? null,
+    distance:         (base.distance         != null ? base.distance         : road?.distance)         ?? null,
+    updateTime:       (base.updateTime       != null ? base.updateTime       : road?.updateTime)       ?? null,
+    startNodeName:    (base.startNodeName    != null ? base.startNodeName    : road?.startNodeName)    ?? null,
+    endNodeName:      (base.endNodeName      != null ? base.endNodeName      : road?.endNodeName)      ?? null,
   };
 
   const allEmpty = Object.values(merged).every(v => v == null || (typeof v === 'string' && v.trim() === ''));
   return allEmpty ? null : merged;
 }
+
 
 function hasBasis(dec){
   const b = extractBasis(dec);
@@ -1863,14 +1882,43 @@ function abortableFetch(url, timeoutMs){
 function normalizeDecisionFromServer(j){
   if (!j || typeof j !== 'object') return null;
   const src = j.recommendation || j.params || j.data || j.result || j;
+
+  // 원본 basis 찾기
+  const rawBasis =
+    j.basis || j.roadStatus || j.traffic || j.traffic_status ||
+    src.basis || src.roadStatus ||
+    (Array.isArray(j.features) ? j.features[0] : null) || null;
+
+  // segmentDistance / offsetM 추출 (신/구 스키마 대응)
+  let segDist = null, offsetM = null;
+  if (rawBasis && typeof rawBasis === 'object') {
+    segDist =
+      rawBasis.segmentDistance ?? rawBasis.segment_distance ??
+      rawBasis.sectionDistance ?? rawBasis.section_distance ??
+      rawBasis.segmentLen ?? rawBasis.segment_length ??
+      rawBasis.section_len ?? rawBasis.sectionLength ??
+      rawBasis.linkLength ?? rawBasis.length ?? rawBasis.len ?? null;
+
+    // 새 스키마(= segDist 존재)면 distance는 오프셋 의미일 수 있어 offsetM 폴백으로 사용
+    if (rawBasis.hasOwnProperty('segmentDistance') || rawBasis.hasOwnProperty('segment_distance')) {
+      offsetM = rawBasis.offsetM ?? rawBasis.offset ?? rawBasis.distance ?? null;
+    } else {
+      offsetM = rawBasis.offsetM ?? rawBasis.offset ?? null;
+    }
+  }
+  const basis = rawBasis
+    ? { ...rawBasis, segmentDistance: toNum(segDist), offsetM: toNum(offsetM) }
+    : null;
+
   return {
     accelProfile:    canonicalAccel(src.accelProfile ?? src.AccelControl ?? src.accel ?? src.accel_mode),
     distanceProfile: canonicalDistance(src.distanceProfile ?? src.DynamicTRGap ?? src.distance ?? src.distance_mode),
     minTR:           String(src.minTR ?? src.min_tr ?? src.minTr ?? '1.0'),
     globalDfMod:     String(src.globalDfMod ?? src.tr_safety_scale ?? src.dfmod ?? src.global_df_mod ?? src.global_df ?? '1.0'),
-    basis:           j.basis || j.roadStatus || j.traffic || j.traffic_status || src.basis || src.roadStatus || j.features?.[0] || null
+    basis
   };
 }
+
 let fetchingDecision = false;
 function cacheDecision(dec){
   try{ localStorage.setItem('lastDecision', JSON.stringify({ ts: Date.now(), dec })); }catch(_){}
