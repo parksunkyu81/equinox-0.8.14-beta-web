@@ -259,6 +259,9 @@ class TorqueEstimator:
     self._warmup_relax = False
     self._gate = defaultdict(int)  # ★ 게이트 누적 카운터
 
+    # ★ TTL 버퍼 초기화
+    self._active_seen_until = 0.0
+
   def get_restore_key(self, CP, version):
     a, b = None, None
     if CP.lateralTuning.which() == 'torque':
@@ -373,6 +376,7 @@ class TorqueEstimator:
       self.raw_points["steer_override"].append(bool(msg.steeringPressed))
 
     elif which == "liveLocationKalman":
+      # 샘플 최소 확보
       if len(self.raw_points.get('steer_cmd', [])) < self.hist_len:
         return
       if len(self.raw_points.get("carControl_t", [])) < 2 or len(self.raw_points.get("carState_t", [])) < 2:
@@ -385,41 +389,46 @@ class TorqueEstimator:
       yaw_rate = float(msg.angularVelocityCalibrated.value[2])
       roll     = float(msg.orientationNED.value[0])
 
+      # ---- 신호 소스 선택 & is_active 계산(보간 제거 + TTL 버퍼) ----
+      have_cs = ('controls_t' in self.raw_points) and ('active_cs' in self.raw_points) and (len(self.raw_points['active_cs']) > 0)
+      if have_cs:
+        active_t = np.array(self.raw_points['controls_t'], dtype=float)
+        active_v = np.array(self.raw_points['active_cs'], dtype=bool)
+        active_src = "controlsState"
+      else:
+        active_t = np.array(self.raw_points.get('carControl_active_t', self.raw_points['carControl_t']), dtype=float)
+        active_v = np.array(self.raw_points['active'], dtype=bool)
+        active_src = "carControl"
+
+      win_start = t - MIN_ENGAGE_BUFFER
+      mask = (active_t >= win_start) & (active_t <= t)
+      seen_any_true = bool(active_v[mask].any()) if active_t.size > 0 else False
+      latest_active = bool(active_v[-1]) if active_v.size > 0 else False
+
+      # TTL(신호 드랍 내성)
+      if seen_any_true or latest_active:
+        self._active_seen_until = max(self._active_seen_until, t + 0.6)  # 0.6초 버퍼
+      is_active = seen_any_true or latest_active or (t <= self._active_seen_until)
+
+      # ---- 나머지 보간은 상태값용으로만 ----
       t_axis = np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL)
       try:
-        # ★ 활성 신호의 시간축/값 선택: controlsState가 있으면 우선 사용
-        have_cs = ('controls_t' in self.raw_points) and ('active_cs' in self.raw_points) and (len(self.raw_points['active_cs']) > 0)
-        if have_cs:
-          active_t = self.raw_points['controls_t']
-          active_v = self.raw_points['active_cs']
-        else:
-          active_t = self.raw_points.get('carControl_active_t', self.raw_points['carControl_t'])
-          active_v = self.raw_points['active']  # carControl.latActive 기반
-
-        active_seq   = np.interp(t_axis, active_t, active_v).astype(bool)
         override_seq = np.interp(t_axis, self.raw_points['carState_t'],   self.raw_points['steer_override']).astype(bool)
-        v_mps        = float(np.interp(t, self.raw_points['carState_t'],  self.raw_points['vego']))
-        steer_cmd    = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_cmd']))
+        v_mps        = float(np.interp(t,      self.raw_points['carState_t'],  self.raw_points['vego']))
+        steer_cmd    = float(np.interp(t,      self.raw_points['carControl_t'], self.raw_points['steer_cmd']))
       except Exception:
         return
 
       # 속도 적응 임계치
       latacc_thr, steer_thr = speed_adaptive_thresholds(v_mps)
-
       lat_acc = (v_mps * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
-
-      # ★ 활성 판정: 최근 2초 any() + 최신 샘플 폴백
-      latest_active = None
-      if len(active_v) > 0:
-        latest_active = bool(active_v[-1])
-      is_active   = bool(active_seq.any()) or bool(latest_active)
 
       no_override = (override_seq.mean() < 0.2)  # 최근 2초 중 20% 미만만 override면 수집 허용
       speed_ok    = (v_mps > MIN_VEL) and (v_mps < MAX_VEL)
       steer_ok    = (abs(steer_cmd) > steer_thr)
       latacc_ok   = (LAT_ACC_MIN <= abs(lat_acc) <= latacc_thr)
 
-      # ---- 디버그: 어떤 게이트에서 막혔는지 누적 카운트(+=1로 수정) ----
+      # ---- 디버그: 게이트 누적 카운트 ----
       if not is_active:
         self._gate['inactive'] += 1
       elif not no_override:
@@ -438,6 +447,10 @@ class TorqueEstimator:
       if is_active and no_override and speed_ok and steer_ok and latacc_ok:
         steer_corr = float(steer_cmd - self.center_offset)  # 센터 보정
         self.filtered_points.add_point(steer_corr, float(lat_acc))
+
+      # 선택: 활성 디버그 라인 추가(버킷 문자열에 표시)
+      self._active_src = active_src
+      self._active_dbg = (int(seen_any_true), int(latest_active), max(0.0, self._active_seen_until - t))
 
   def get_msg(self, valid=True, with_points=False):
     msg = messaging.new_message('liveTorqueParameters')
@@ -500,13 +513,18 @@ class TorqueEstimator:
     ltp.frictionCoefficientFiltered = float(fric_eff)
     ltp.totalBucketPoints           = len(self.filtered_points)
 
-    # 상세 상태 문자열: L/R 별 필터/센터오프셋/버킷요약
+    # 상세 상태 문자열: L/R 별 필터/센터오프셋/버킷요약 + 활성 디버그
     extra = (
       f"[CENTER] offset={self.center_offset:+.4f}\n"
       f"[LEFT ] latF={latF_L:.3f} latO={latO_L:+.3f} fric={fric_L:.3f}\n"
       f"[RIGHT] latF={latF_R:.3f} latO={latO_R:+.3f} fric={fric_R:.3f}\n"
       f"[RELAX] warmup={self._warmup_relax}\n"
     )
+    # 활성 디버그 라인
+    src = getattr(self, "_active_src", "n/a")
+    dbg = getattr(self, "_active_dbg", (0, 0, 0.0))
+    extra += f"[ACTIVE] src={src} win_true={dbg[0]} latest={dbg[1]} ttl_left={dbg[2]:.2f}s\n"
+
     extra += f"[GATE] {dict(self._gate)}\n"  # ★ 게이트 통계 표시
     ltp.bucketPoints = extra + self.filtered_points.show_bucket_status()
     ltp.decay = float(self.decay)
