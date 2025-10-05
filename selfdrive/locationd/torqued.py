@@ -389,6 +389,12 @@ class TorqueEstimator:
       yaw_rate = float(msg.angularVelocityCalibrated.value[2])
       roll     = float(msg.orientationNED.value[0])
 
+      # =========================
+      # ★★★ 핵심: 참조 시간 축 정렬
+      #   저장은 t + lag로 했으므로, 판정도 t_ref = t + lag로 맞춘다.
+      # =========================
+      t_ref = t + self.lag
+
       # ---- 신호 소스 선택 & is_active 계산(보간 제거 + TTL 버퍼) ----
       have_cs = ('controls_t' in self.raw_points) and ('active_cs' in self.raw_points) and (len(self.raw_points['active_cs']) > 0)
       if have_cs:
@@ -400,22 +406,22 @@ class TorqueEstimator:
         active_v = np.array(self.raw_points['active'], dtype=bool)
         active_src = "carControl"
 
-      win_start = t - MIN_ENGAGE_BUFFER
-      mask = (active_t >= win_start) & (active_t <= t)
+      win_start = t_ref - MIN_ENGAGE_BUFFER
+      mask = (active_t >= win_start) & (active_t <= t_ref)
       seen_any_true = bool(active_v[mask].any()) if active_t.size > 0 else False
       latest_active = bool(active_v[-1]) if active_v.size > 0 else False
 
       # TTL(신호 드랍 내성)
       if seen_any_true or latest_active:
-        self._active_seen_until = max(self._active_seen_until, t + 0.6)  # 0.6초 버퍼
-      is_active = seen_any_true or latest_active or (t <= self._active_seen_until)
+        self._active_seen_until = max(self._active_seen_until, t_ref + 0.6)  # 0.6초 버퍼
+      is_active = seen_any_true or latest_active or (t_ref <= self._active_seen_until)
 
-      # ---- 나머지 보간은 상태값용으로만 ----
-      t_axis = np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL)
+      # ---- 나머지 보간은 상태값용으로만 (t_ref 기준) ----
+      t_axis = np.arange(t_ref - MIN_ENGAGE_BUFFER, t_ref, DT_MDL)
       try:
         override_seq = np.interp(t_axis, self.raw_points['carState_t'],   self.raw_points['steer_override']).astype(bool)
-        v_mps        = float(np.interp(t,      self.raw_points['carState_t'],  self.raw_points['vego']))
-        steer_cmd    = float(np.interp(t,      self.raw_points['carControl_t'], self.raw_points['steer_cmd']))
+        v_mps        = float(np.interp(t_ref,   self.raw_points['carState_t'],  self.raw_points['vego']))
+        steer_cmd    = float(np.interp(t_ref,   self.raw_points['carControl_t'], self.raw_points['steer_cmd']))
       except Exception:
         return
 
@@ -427,6 +433,16 @@ class TorqueEstimator:
       speed_ok    = (v_mps > MIN_VEL) and (v_mps < MAX_VEL)
       steer_ok    = (abs(steer_cmd) > steer_thr)
       latacc_ok   = (LAT_ACC_MIN <= abs(lat_acc) <= latacc_thr)
+
+      # ---- 디버그: 정렬 상태 확인(선택)
+      try:
+        if have_cs:
+          latest_src_t = self.raw_points['controls_t'][-1]
+        else:
+          latest_src_t = self.raw_points['carControl_active_t'][-1]
+        cloudlog.info(f"[ACTIVE ALIGN] src={active_src} t_ref={t_ref:.3f} latest_src_t={latest_src_t:.3f} win_true={int(seen_any_true)} latest={int(latest_active)} ttl_left={max(0.0, self._active_seen_until - t_ref):.2f}s")
+      except Exception:
+        pass
 
       # ---- 디버그: 게이트 누적 카운트 ----
       if not is_active:
@@ -448,9 +464,9 @@ class TorqueEstimator:
         steer_corr = float(steer_cmd - self.center_offset)  # 센터 보정
         self.filtered_points.add_point(steer_corr, float(lat_acc))
 
-      # 선택: 활성 디버그 라인 추가(버킷 문자열에 표시)
+      # 선택: 활성 디버그 라인 저장(버킷 문자열에 표시)
       self._active_src = active_src
-      self._active_dbg = (int(seen_any_true), int(latest_active), max(0.0, self._active_seen_until - t))
+      self._active_dbg = (int(seen_any_true), int(latest_active), max(0.0, self._active_seen_until - t_ref))
 
   def get_msg(self, valid=True, with_points=False):
     msg = messaging.new_message('liveTorqueParameters')
