@@ -67,6 +67,7 @@ ADAPT_WARMUP_S = 60.0         # ★ 시동 후 60초 완화 가동
 ADAPT_BUCKET_RELAX = 0.60     # ★ 버킷 요구량 60%까지 완화
 
 LAT_ACC_MIN = 0.05
+
 # ============================
 #    UTILS
 # ============================
@@ -353,7 +354,18 @@ class TorqueEstimator:
       v = _get_steer_cmd(msg)
       if v is not None:
         self.raw_points["steer_cmd"].append(v)
-      self.raw_points["active"].append(bool(msg.latActive))
+      # latActive는 계속 남겨두되, controlsState가 있으면 그것을 우선 사용
+      self.raw_points["active"].append(bool(getattr(msg, "latActive", False)))
+      self.raw_points["carControl_active_t"].append(t + self.lag)  # ★ 타임축 분리
+
+    elif which == "controlsState":  # ★ 추가: 활성 신호의 1순위 소스
+      self.raw_points["controls_t"].append(t + self.lag)
+      a = False
+      if hasattr(msg, "lateralActive"):
+        a = bool(msg.lateralActive)
+      elif hasattr(msg, "active"):
+        a = bool(msg.active)
+      self.raw_points["active_cs"].append(a)  # ★ controlsState 기반 활성값
 
     elif which == "carState":
       self.raw_points["carState_t"].append(t + self.lag)
@@ -375,7 +387,16 @@ class TorqueEstimator:
 
       t_axis = np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL)
       try:
-        active_seq   = np.interp(t_axis, self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+        # ★ 활성 신호의 시간축/값 선택: controlsState가 있으면 우선 사용
+        have_cs = ('controls_t' in self.raw_points) and ('active_cs' in self.raw_points) and (len(self.raw_points['active_cs']) > 0)
+        if have_cs:
+          active_t = self.raw_points['controls_t']
+          active_v = self.raw_points['active_cs']
+        else:
+          active_t = self.raw_points.get('carControl_active_t', self.raw_points['carControl_t'])
+          active_v = self.raw_points['active']  # carControl.latActive 기반
+
+        active_seq   = np.interp(t_axis, active_t, active_v).astype(bool)
         override_seq = np.interp(t_axis, self.raw_points['carState_t'],   self.raw_points['steer_override']).astype(bool)
         v_mps        = float(np.interp(t, self.raw_points['carState_t'],  self.raw_points['vego']))
         steer_cmd    = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_cmd']))
@@ -386,23 +407,29 @@ class TorqueEstimator:
       latacc_thr, steer_thr = speed_adaptive_thresholds(v_mps)
 
       lat_acc = (v_mps * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
-      is_active   = bool(active_seq.any())
+
+      # ★ 활성 판정: 최근 2초 any() + 최신 샘플 폴백
+      latest_active = None
+      if len(active_v) > 0:
+        latest_active = bool(active_v[-1])
+      is_active   = bool(active_seq.any()) or bool(latest_active)
+
       no_override = (override_seq.mean() < 0.2)  # 최근 2초 중 20% 미만만 override면 수집 허용
       speed_ok    = (v_mps > MIN_VEL) and (v_mps < MAX_VEL)
       steer_ok    = (abs(steer_cmd) > steer_thr)
       latacc_ok   = (LAT_ACC_MIN <= abs(lat_acc) <= latacc_thr)
 
-      # ---- 디버그: 어떤 게이트에서 막혔는지 카운트 ----
+      # ---- 디버그: 어떤 게이트에서 막혔는지 누적 카운트(+=1로 수정) ----
       if not is_active:
-        self._gate['inactive'] = 1
+        self._gate['inactive'] += 1
       elif not no_override:
-        self._gate['override'] = 1
+        self._gate['override'] += 1
       elif not speed_ok:
-        self._gate['speed'] = 1
+        self._gate['speed'] += 1
       elif not steer_ok:
-        self._gate['steer'] = 1
+        self._gate['steer'] += 1
       elif not latacc_ok:
-        self._gate['latacc'] = 1
+        self._gate['latacc'] += 1
 
       # ---- 직진 오프셋 업데이트 ----
       self._center_offset_update(steer_cmd, yaw_rate, lat_acc, v_mps, no_override, is_active)
@@ -510,7 +537,9 @@ def main(sm=None, pm=None):
   config_realtime_process(2, Priority.CTRL_LOW)
 
   if sm is None:
-    sm = messaging.SubMaster(['carControl', 'carState', 'liveLocationKalman'], poll=['liveLocationKalman'])
+    # ★ controlsState 구독 추가
+    sm = messaging.SubMaster(['carControl', 'carState', 'liveLocationKalman', 'controlsState'],
+                             poll=['liveLocationKalman'])
   if pm is None:
     pm = messaging.PubMaster(['liveTorqueParameters'])
 
