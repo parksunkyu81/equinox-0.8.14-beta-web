@@ -520,6 +520,10 @@ class Controls:
             base_gain = max(1.0, base_gain)
 
         # 1차 게인 합성 및 합리적 범위로 클램프
+        # Low-speed/launch override: remove EB attenuation & floor base_gain
+        if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
+            eb_gain = 1.0
+            base_gain = max(1.0, base_gain)
         final_gain = base_gain * eb_gain * soft_gain
         final_gain = max(0.70, min(1.25, final_gain))
 
@@ -672,7 +676,7 @@ class Controls:
 
         # 가속 바이어스(감속 편향) 산출
         tr_ctrl_bias = 0.0
-        if tr_error > TR_DEADBAND:
+        if (tr_error > TR_DEADBAND) and (v_kph > 20.0):
             tr_ctrl_bias = max(BIAS_POS_MIN, min(BIAS_POS_MAX, Kp_tr * tr_error + self._tr_i))
             if eb_level > 0:
                 engine_brake_on = True  # EB 우선
@@ -700,7 +704,7 @@ class Controls:
             jerk_max = 1.0
 
         jerk_pos_scale = 1.0
-        if tr_error > TR_DEADBAND:
+        if (tr_error > TR_DEADBAND) and (v_kph > 20.0):
             jerk_pos_scale = 0.85  # 양가속 저크 제한 강화
 
         jerk_pos_eff = max(0.5, float(jerk_max) * float(jerk_pos_scale))
@@ -726,6 +730,10 @@ class Controls:
             if tr_error > TR_DEADBAND:
                 a_pos_max *= 0.90
             a_neg_max = a_max  # 감속 상한은 하드상한 유지(확장 금지)
+            # strengthen EB preference at higher speeds during decel
+            if (v_kph >= 40.0) and (
+                    ((speed_err is not None) and (speed_err < -1.0)) or (tr_error > (TR_DEADBAND * 0.5))):
+                a_pos_max *= 0.90  # 감속 상한은 하드상한 유지(확장 금지)
         else:
             a_pos_max = a_max
             a_neg_max = a_max

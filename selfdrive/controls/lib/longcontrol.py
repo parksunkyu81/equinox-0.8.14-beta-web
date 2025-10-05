@@ -118,26 +118,56 @@ class LongControl:
 
   def _refresh_runtime_params(self):
     """1초 주기로 파라미터 갱신"""
-    now = sec_since_boot()
-    if now - self._last_params_read_t <= 1.0:
-      return
     try:
-      v = self._params.get("AgilityBump", encoding="utf8")
-      if v not in (None, ""):
-        self.agility_bump = float(v)
+      now = float(sec_since_boot())
+    except Exception:
+      # sec_since_boot가 없을 때도 안전 동작
+      import time as _t
+      now = float(getattr(self, "_last_params_read_t", 0.0) or _t.monotonic())
 
-      v = self._params.get("GlideAggressiveness", encoding="utf8")
-      if v not in (None, ""):
-        self.glide_aggr = float(v)
+    # 1초 폴링
+    if now - float(getattr(self, "_last_params_read_t", 0.0) or 0.0) <= 1.0:
+      return
 
-      v = self._params.get("JerkLimit", encoding="utf8")
-      if v not in (None, ""):
-        self.jerk_limit = float(v)
+    # 안전한 float 읽기 유틸
+    def _get_float(name, default):
+      try:
+        v = self._params.get(name, encoding="utf8")
+        if v in (None, ""):
+          return default
+        return float(v)
+      except Exception:
+        return default
 
-      self.boost_pct = self._read_boost_pct()
+    try:
+      # 기본 튜닝 파라미터들
+      agility = _get_float("AgilityBump", getattr(self, "agility_bump", 0.02))
+      glide = _get_float("GlideAggressiveness", getattr(self, "glide_aggr", 0.50))
+      jerk = _get_float("JerkLimit", getattr(self, "jerk_limit", 3.00))
+
+      # 합리적 범위로 클램프(필요시 조정)
+      self.agility_bump = max(0.00, min(0.50, agility))
+      self.glide_aggr = max(0.00, min(1.00, glide))
+      self.jerk_limit = max(0.50, min(3.50, jerk))
+
+      # 부스트: 헬퍼가 있으면 사용, 없으면 폴백(AccelBoost/accelBoost 모두 지원)
+      if hasattr(self, "_read_boost_pct") and callable(self._read_boost_pct):
+        boost = self._read_boost_pct()  # 내부에서 -20~+20 클램프 권장
+      else:
+        v = self._params.get("AccelBoosst", encoding="utf8")
+        if v in (None, ""):
+          v = self._params.get("accelBoost", encoding="utf8")
+        try:
+          boost = float(v) if v not in (None, "") else 0.0
+        except Exception:
+          boost = 0.0
+        boost = max(-20.0, min(20.0, boost))
+      self.boost_pct = boost
 
     except Exception:
+      # 읽기 실패 시 기존 값 유지(침묵 실패)
       pass
+
     self._last_params_read_t = now
 
   def update(self, active, CS, long_plan, accel_limits, t_since_plan):
@@ -172,7 +202,7 @@ class LongControl:
 
     # ===== AccelBoost는 'FF에만' 1회 적용 (가속/감속 동일 부호) =====
     boost_pct_eff = clip(self.boost_pct, -20.0, 20.0)
-    gain_ff = clip(1.0 + (1.15 * boost_pct_eff / 100.0), GAIN_MIN, GAIN_MAX)  # +15% stronger mapping
+    gain_ff = clip(1.0 + (1.15 * (boost_pct_eff if 'boost_pct_eff' in locals() else self.boost_pct) / 100.0), GAIN_MIN, GAIN_MAX)  # +15% stronger mapping
     a_target *= gain_ff
 
     # MPC 한계 보정
@@ -242,13 +272,17 @@ class LongControl:
       if prevent_overshoot:
         output_accel = min(output_accel, 0.0)
 
-      # --- AccelBoost post-PID multiplier (positive accel only, all speeds) ---
+      # --- AccelBoost post-PID multiplier (positive accel only) ---
       v_kph = CS.vEgo * 3.6
       if output_accel > 0.0 and v_kph <= 20.0:
-        output_accel = min(output_accel * 1.15, accel_max)
+        output_accel = min(output_accel * 1.15, accel_max)  # low-speed +15%
       elif output_accel > 0.0 and v_kph > 20.0:
-        boost_pct_eff2 = clip(self.boost_pct, -20.0, 20.0)
-        post_gain = clip(1.0 + (0.15 * boost_pct_eff2 / 100.0), GAIN_MIN, GAIN_MAX)
+        try:
+          boost_val = float(self.boost_pct)
+        except Exception:
+          boost_val = 0.0
+        boost_val = max(-20.0, min(20.0, boost_val))
+        post_gain = clip(1.0 + (0.15 * boost_val / 100.0), GAIN_MIN, GAIN_MAX)
         output_accel = min(output_accel * post_gain, accel_max)
 
     # 정지 의도(브레이크 제어)
