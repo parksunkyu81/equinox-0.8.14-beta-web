@@ -37,7 +37,7 @@ MAX_VEL = 36.0     # ≈ 129.6 km/h
 FRICTION_FACTOR = 1.5
 FACTOR_SANITY   = 0.55            # ★ 완화(기존 0.45)
 FRICTION_SANITY = 0.55            # ★ 완화(기존 0.40)
-STEER_MIN_THRESHOLD = 0.03
+STEER_MIN_THRESHOLD = 0.02
 LAT_ACC_THRESHOLD   = 1.6
 MIN_FILTER_DECAY = 50.0
 MAX_FILTER_DECAY = 250.0
@@ -66,6 +66,7 @@ CENTER_TAU_SEC = 45.0        # 오프셋 저주파 필터 시간상수(느리게
 ADAPT_WARMUP_S = 60.0         # ★ 시동 후 60초 완화 가동
 ADAPT_BUCKET_RELAX = 0.60     # ★ 버킷 요구량 60%까지 완화
 
+LAT_ACC_MIN = 0.05
 # ============================
 #    UTILS
 # ============================
@@ -136,7 +137,9 @@ class PointBuckets:
     right_need = max(30, int(self.buckets_min_points[self.x_bounds[-1]] * (0.5 if not relax else 0.4)))
     left_ok  = len(self.buckets[self.x_bounds[0]])  >= left_need
     right_ok = len(self.buckets[self.x_bounds[-1]]) >= right_need
-    return bucket_ok and left_ok and right_ok
+    # 1) 전체 포인트 충분, 또는
+    # 2) 양끝(가장자리) 버킷 채웠고 총량도 70% 이상이면 임시 유효
+    return bucket_ok or (left_ok and right_ok and self.__len__() >= int(0.7 * total_need))
 
   def show_bucket_status(self) -> str:
     lines = []
@@ -253,6 +256,7 @@ class TorqueEstimator:
     # ★ 워밍업 타이머
     self._started_t = None
     self._warmup_relax = False
+    self._gate = defaultdict(int)  # ★ 게이트 누적 카운터
 
   def get_restore_key(self, CP, version):
     a, b = None, None
@@ -337,7 +341,18 @@ class TorqueEstimator:
     if which == "carControl":
       self.raw_points["carControl_t"].append(t + self.lag)
       # NOTE: 부호는 차량/EPS 구현별 확인 필요
-      self.raw_points["steer_cmd"].append(float(-msg.actuatorsOutput.steer))  # 제어명령/토크 등
+      def _get_steer_cmd(cc):
+        try:
+          return float(-cc.actuatorsOutput.steer)
+        except AttributeError:
+          try:
+            return float(-cc.actuators.steer)
+          except AttributeError:
+            return None
+
+      v = _get_steer_cmd(msg)
+      if v is not None:
+        self.raw_points["steer_cmd"].append(v)
       self.raw_points["active"].append(bool(msg.latActive))
 
     elif which == "carState":
@@ -372,10 +387,22 @@ class TorqueEstimator:
 
       lat_acc = (v_mps * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
       is_active   = bool(active_seq.any())
-      no_override = (not bool(override_seq.any()))
+      no_override = (override_seq.mean() < 0.2)  # 최근 2초 중 20% 미만만 override면 수집 허용
       speed_ok    = (v_mps > MIN_VEL) and (v_mps < MAX_VEL)
       steer_ok    = (abs(steer_cmd) > steer_thr)
-      latacc_ok   = (abs(lat_acc) <= latacc_thr)
+      latacc_ok   = (LAT_ACC_MIN <= abs(lat_acc) <= latacc_thr)
+
+      # ---- 디버그: 어떤 게이트에서 막혔는지 카운트 ----
+      if not is_active:
+        self._gate['inactive'] = 1
+      elif not no_override:
+        self._gate['override'] = 1
+      elif not speed_ok:
+        self._gate['speed'] = 1
+      elif not steer_ok:
+        self._gate['steer'] = 1
+      elif not latacc_ok:
+        self._gate['latacc'] = 1
 
       # ---- 직진 오프셋 업데이트 ----
       self._center_offset_update(steer_cmd, yaw_rate, lat_acc, v_mps, no_override, is_active)
@@ -453,6 +480,7 @@ class TorqueEstimator:
       f"[RIGHT] latF={latF_R:.3f} latO={latO_R:+.3f} fric={fric_R:.3f}\n"
       f"[RELAX] warmup={self._warmup_relax}\n"
     )
+    extra += f"[GATE] {dict(self._gate)}\n"  # ★ 게이트 통계 표시
     ltp.bucketPoints = extra + self.filtered_points.show_bucket_status()
     ltp.decay = float(self.decay)
     ltp.maxResets = float(self.resets)
