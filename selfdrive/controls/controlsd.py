@@ -397,19 +397,14 @@ class Controls:
     # ======================== EB 함수 시작 ================================== #
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
-        EB-first + Dynamic TR Control (통합 버전)
+        EB-first + Dynamic TR Control (통합 버전, 저속/부스트 강화 포함)
 
-        - 목표: '거리(TR)를 동적으로 벌릴 때' 가속 대신 엔진브레이크(감속)를 우선 활용
-        - 언더슈트 멍때림 방지, 시내 TR 완화, 리드-로스/런치 바닥값 유지
-        - a_max(하드 상한) 준수: EB라도 감속 상한을 키우지 않음
-
-        전제: self에 다음 메서드/필드가 존재한다고 가정
-          - self.sm[...] : 메시지 버스
-          - self._to_float(x, default), self._speed_scaled_pedal_gain(eb_level, v_kph)
-          - self._eb_strength_scale(eb_level, v_kph), self._level_caps(eb_level, is_highway, v_kph)
-          - self._slew_limit(curr, prev, jerk_limit, dt)
-          - self.car_state.vEgo 또는 self.v_ego
-          - (선택) self.comma_pedal : UI 표시용
+        변경점:
+          1) 1~20 km/h 구간의 양(+)가속을 +15% 증폭 (LOW_SPEED_GAIN = 1.15)
+          2) 사용자 가속 부스트(-20~+20%)의 영향도를 추가로 +15% 증폭
+             → eff_mult = 1.0 + 1.15 * (user_boost_pct/100)
+          ※ 증폭은 양(+)가속에만 적용, 제동/EB(음의 가속)에는 미적용
+          ※ 모든 출력은 기존 저크/상한(a_max) 캡을 그대로 통과시켜 안전성 유지
         """
 
         # ---------- [STATE INIT] ----------
@@ -496,6 +491,39 @@ class Controls:
         except Exception:
             import time as _time
             now_s = self._to_float(_time.monotonic(), 0.0)
+
+        # ---------- [USER BOOST READ (+15% 효과 상향)] ----------
+        # 여러 소스에서 유저 부스트 %를 탐색: dfd → Params → 0
+        def _read_user_boost_pct():
+            pct = None
+            try:
+                dfd = self.sm.get('dynamicFollowData', None)
+                if dfd is not None:
+                    # 선호 순서: boostEffectivePct > boostUserPct > accelBoostPct
+                    for k in ('boostEffectivePct', 'boostUserPct', 'accelBoostPct'):
+                        if hasattr(dfd, k) and getattr(dfd, k) is not None:
+                            pct = float(getattr(dfd, k));
+                            break
+                        if isinstance(dfd, dict) and dfd.get(k) is not None:
+                            pct = float(dfd[k]);
+                            break
+            except Exception:
+                pct = None
+            if pct is None:
+                try:
+                    from common.params import Params
+                    pct = float(Params().get("UserAccelBoostPct", encoding="utf8"))
+                except Exception:
+                    pct = 0.0
+            try:
+                return max(-20.0, min(20.0, float(pct)))
+            except Exception:
+                return 0.0
+
+        user_boost_pct = _read_user_boost_pct()
+        # 요구사항 2) 부스트 효과 15% 상향: eff_mult = 1 + 1.15*(pct/100)
+        BOOST_EFFECT_GAIN = 1.15
+        user_boost_mult = 1.0 + BOOST_EFFECT_GAIN * (user_boost_pct / 100.0)
 
         # ---------- [BASE GAINS] ----------
         base_gain = 1.0 if eb_level == 0 else self._speed_scaled_pedal_gain(eb_level, v_kph)
@@ -597,6 +625,7 @@ class Controls:
             else:
                 self._lead_loss_active = False
 
+        # 런치 부스트(기존): 1.5s/12km/h까지 이득 및 바닥 보강
         LAUNCH_MAX_S = 1.50
         LAUNCH_ACCEL_FLOOR = 0.08
         LAUNCH_V_EXIT_KPH = 12.0
@@ -620,7 +649,6 @@ class Controls:
                 self._launch_active = False
 
         # ---------- [EB-FIRST TR CONTROLLER] ----------
-        # desired TR: dfd 우선, 없으면 속도/도로별 기본 + 시내 완화
         def _desired_tr_fallback(v_kph_: float, is_hw: bool) -> float:
             base_city, base_hw = 1.20, 1.60
             v_term = 0.25 * (v_kph_ / 100.0)  # 0~0.25 가산
@@ -640,23 +668,20 @@ class Controls:
         if desired_tr is None:
             desired_tr = _desired_tr_fallback(v_kph, bool(is_highway))
 
-        # 도심 TR 완화(요청사항)
         CITY_TR_FACTOR = 0.80 if not is_highway else 1.00
         desired_tr *= CITY_TR_FACTOR
 
-        # TR 오차(+면 벌려야 함 → 감속 편향)
         if (tr_s is None) or (not lead_present):
             tr_error = 0.0
         else:
             tr_error = float(desired_tr - tr_s)
 
-        # 컨트롤러 파라미터
-        TR_DEADBAND = 0.05  # 50ms 여유
+        TR_DEADBAND = 0.05
         Kp_tr = 0.35
         Ki_tr = 0.04
         I_CLAMP = 0.20
-        BIAS_POS_MAX = 0.40  # 감속 바이어스 상한(가속 단위)
-        BIAS_POS_MIN = 0.00  # 양(+) 바이어스는 만들지 않음(EB-first)
+        BIAS_POS_MAX = 0.40  # 감속 편향 상한(가속 단위)
+        BIAS_POS_MIN = 0.00
         SPEED_ERR_GATE = 1.5
 
         # 적분기 업데이트
@@ -664,10 +689,8 @@ class Controls:
             self._tr_i *= 0.8
         else:
             if tr_error > 0.0:
-                # 벌려야 함 → 감속 바이어스 생성
                 self._tr_i = max(-I_CLAMP, min(I_CLAMP, self._tr_i + Ki_tr * tr_error * dt))
             else:
-                # 가까움 → 가속 허용, 적분기 급감쇠
                 self._tr_i *= 0.5
 
         # 가속 바이어스(감속 편향) 산출
@@ -677,23 +700,41 @@ class Controls:
             if eb_level > 0:
                 engine_brake_on = True  # EB 우선
 
-        # ---------- [PIPELINE: GAIN → BIAS → FLOOR → SLEW → CAP] ----------
+        # ---------- [PIPELINE: GAIN → BIAS → (부스트강화) → FLOOR → SLEW → CAP] ----------
         # 1) 게인 적용
         scaled_accel = raw_accel_in * final_gain
 
         # 2) EB-first TR 바이어스(감속 편향) 적용
         scaled_accel -= tr_ctrl_bias
 
-        # 3) 바닥값(언더슈트/리드로스/런치) 적용
+        # 3) (요구사항) 양(+)가속 부스트 강화
+        #    a) 1~20km/h +15% (LOW_SPEED_GAIN)
+        #    b) 유저 부스트(-20~+20%) 효과 +15% 상향 (user_boost_mult)
+        LOW_SPEED_GAIN = 1.15
         if scaled_accel > 0.0:
-            if (speed_err is not None and speed_err > SPEED_ERR_GATE):
-                scaled_accel = max(scaled_accel, ACCEL_FLOOR_LOSS)
-            if self._launch_active:
-                scaled_accel = max(scaled_accel, LAUNCH_ACCEL_FLOOR)
-            if lead_loss_floor_on:
-                scaled_accel = max(scaled_accel, ACCEL_FLOOR_LOSS)
+            if 1.0 <= v_kph <= 20.0:
+                scaled_accel *= LOW_SPEED_GAIN
+            # 사용자 부스트는 속도 구간 무관하게 양(+)가속에만 적용
+            scaled_accel *= max(0.0, user_boost_mult)
 
-        # 4) 저크(슬루) 제한: 오차>0(벌리기)면 양가속 저크를 조금 더 보수화
+        # 4) 바닥값(언더슈트/리드로스/런치) 적용
+        #    저속 강화와 일관되도록 바닥값도 저속 구간에서는 +15% 상향
+        if scaled_accel > 0.0:
+            # 기본 바닥(리드 로스/언더슈트)
+            accel_floor_loss = ACCEL_FLOOR_LOSS
+            launch_floor = LAUNCH_ACCEL_FLOOR
+            if 1.0 <= v_kph <= 20.0:
+                accel_floor_loss *= LOW_SPEED_GAIN  # 0.06 → 0.069
+                launch_floor *= LOW_SPEED_GAIN  # 0.08 → 0.092
+
+            if (speed_err is not None and speed_err > SPEED_ERR_GATE):
+                scaled_accel = max(scaled_accel, accel_floor_loss)
+            if self._launch_active:
+                scaled_accel = max(scaled_accel, launch_floor)
+            if lead_loss_floor_on:
+                scaled_accel = max(scaled_accel, accel_floor_loss)
+
+        # 5) 저크(슬루) 제한: 오차>0(벌리기)면 양가속 저크를 조금 더 보수화
         try:
             _, jerk_max = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)  # 캡 읽어 저크 확보
         except Exception:
@@ -711,7 +752,7 @@ class Controls:
         else:
             accel_slewed = self._slew_limit(scaled_accel, prev, jerk_max, dt)
 
-        # 5) a_max 캡(하드 상한 준수, EB라도 확장 금지)
+        # 6) a_max 캡(하드 상한 준수, EB라도 확장 금지)
         a_max, _ = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
 
         if engine_brake_on:
