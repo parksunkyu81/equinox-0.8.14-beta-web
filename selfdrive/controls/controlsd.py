@@ -581,8 +581,8 @@ class Controls:
         had_lead_prev = bool(self._had_lead_prev)
         just_lost_lead = (had_lead_prev and not lead_present)
 
-        LEAD_LOSS_HOLD_S = 1.20
-        ACCEL_FLOOR_LOSS = 0.06
+        LEAD_LOSS_HOLD_S = 0.80
+        ACCEL_FLOOR_LOSS = 0.08
 
         lead_loss_floor_on = False
         if just_lost_lead and ((speed_err is None) or (speed_err > 0.5) or (v_kph < 40.0)):
@@ -599,7 +599,7 @@ class Controls:
 
         LAUNCH_MAX_S = 1.50
         LAUNCH_ACCEL_FLOOR = 0.08
-        LAUNCH_V_EXIT_KPH = 12.0
+        LAUNCH_V_EXIT_KPH = 20.0
 
         launch_trigger = (v_kph < 1.0) and (
                 (lead_present and (speed_err is None or speed_err > 0.3)) or
@@ -717,7 +717,11 @@ class Controls:
         if engine_brake_on:
             # EB 레벨별 양가속 상한 축소(감속 선택 유도)
             pos_scale = [1.00, 0.90, 0.80, 0.72]
-            a_pos_max = a_max * pos_scale[eb_level]
+            # Low-speed/launch override to preserve launch/boost feel
+            if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
+                a_pos_max = a_max
+            else:
+                a_pos_max = a_max * pos_scale[eb_level]
             # TR 벌리기 필요하면 한 단계 추가 축소
             if tr_error > TR_DEADBAND:
                 a_pos_max *= 0.90

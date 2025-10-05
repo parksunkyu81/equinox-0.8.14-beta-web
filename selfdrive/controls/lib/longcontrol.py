@@ -83,7 +83,7 @@ class LongControl:
     self.jerk_limit   = self._get_param_f("JerkLimit", 3.00)           # m/s^3
 
     # AccelBoost(–20~+20): decide_params 측에서 계산된 최종값(%)을 사용
-    self.boost_pct = self._get_param_f("AccelBoost", 0)
+    self.boost_pct = self._read_boost_pct()
 
     self._accel_cmd_prev = 0.0
     self._last_params_read_t = 0.0
@@ -92,6 +92,16 @@ class LongControl:
     # 상태 전이 보조
     self._last_state = LongCtrlState.off
     self._stopping_reset_done = False
+
+  def _read_boost_pct(self):
+    try:
+      v = self._params.get('AccelBoost', encoding='utf8')
+      if v in (None, ''):
+        v = self._params.get('accelBoost', encoding='utf8')
+      val = float(v) if v not in (None, '') else 0.0
+    except Exception:
+      val = 0.0
+    return max(-20.0, min(20.0, val))
 
   def _get_param_f(self, key, default):
     try:
@@ -124,14 +134,8 @@ class LongControl:
       if v not in (None, ""):
         self.jerk_limit = float(v)
 
-      v = self._params.get("AccelBoost", encoding="utf8")
-      if v not in (None, ""):
-        try:
-          self.boost_pct = float(v)
-        except Exception:
-          self.boost_pct = 0.0
-      else:
-        self.boost_pct = 0.0
+      self.boost_pct = self._read_boost_pct()
+
     except Exception:
       pass
     self._last_params_read_t = now
@@ -168,7 +172,7 @@ class LongControl:
 
     # ===== AccelBoost는 'FF에만' 1회 적용 (가속/감속 동일 부호) =====
     boost_pct_eff = clip(self.boost_pct, -20.0, 20.0)
-    gain_ff = clip(1.0 + (boost_pct_eff / 100.0), GAIN_MIN, GAIN_MAX)
+    gain_ff = clip(1.0 + (1.15 * boost_pct_eff / 100.0), GAIN_MIN, GAIN_MAX)  # +15% stronger mapping
     a_target *= gain_ff
 
     # MPC 한계 보정
@@ -237,6 +241,15 @@ class LongControl:
       )
       if prevent_overshoot:
         output_accel = min(output_accel, 0.0)
+
+      # --- AccelBoost post-PID multiplier (positive accel only, all speeds) ---
+      v_kph = CS.vEgo * 3.6
+      if output_accel > 0.0 and v_kph <= 20.0:
+        output_accel = min(output_accel * 1.15, accel_max)
+      elif output_accel > 0.0 and v_kph > 20.0:
+        boost_pct_eff2 = clip(self.boost_pct, -20.0, 20.0)
+        post_gain = clip(1.0 + (0.15 * boost_pct_eff2 / 100.0), GAIN_MIN, GAIN_MAX)
+        output_accel = min(output_accel * post_gain, accel_max)
 
     # 정지 의도(브레이크 제어)
     elif self.long_control_state == LongCtrlState.stopping:
