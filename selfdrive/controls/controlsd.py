@@ -601,9 +601,9 @@ class Controls:
             else:
                 self._lead_loss_active = False
 
-        LAUNCH_MAX_S = 1.50   # EB 런치 창 1.5s (longcontrol 1.5s와 동기화)
+        LAUNCH_MAX_S = 3.500   # EB 런치 창 3.0s (longcontrol 3.0s와 동기화)
         LAUNCH_ACCEL_FLOOR = 0.08
-        LAUNCH_V_EXIT_KPH = 25.0  # 부스트 종료 속도와 정렬(자연스러운 페이드아웃)
+        LAUNCH_V_EXIT_KPH = 30.0  # 부스트 종료 속도와 정렬(자연스러운 페이드아웃)
 
         launch_trigger = (v_kph < 1.0) and (
                 (lead_present and (speed_err is None or speed_err > 0.3)) or
