@@ -585,8 +585,8 @@ class Controls:
         had_lead_prev = bool(self._had_lead_prev)
         just_lost_lead = (had_lead_prev and not lead_present)
 
-        LEAD_LOSS_HOLD_S = 0.80
-        ACCEL_FLOOR_LOSS = 0.08
+        LEAD_LOSS_HOLD_S = 0.60   # 리드 로스 후 멈칫 시간 단축 → 이른 재가속
+        ACCEL_FLOOR_LOSS = 0.07   # 과한 점프 없이 바닥 가속 유지(부드럽게 출발)
 
         lead_loss_floor_on = False
         if just_lost_lead and ((speed_err is None) or (speed_err > 0.5) or (v_kph < 40.0)):
@@ -601,9 +601,9 @@ class Controls:
             else:
                 self._lead_loss_active = False
 
-        LAUNCH_MAX_S = 1.50
+        LAUNCH_MAX_S = 1.50   # EB 런치 창 1.5s (longcontrol 1.5s와 동기화)
         LAUNCH_ACCEL_FLOOR = 0.08
-        LAUNCH_V_EXIT_KPH = 20.0
+        LAUNCH_V_EXIT_KPH = 25.0  # 부스트 종료 속도와 정렬(자연스러운 페이드아웃)
 
         launch_trigger = (v_kph < 1.0) and (
                 (lead_present and (speed_err is None or speed_err > 0.3)) or

@@ -14,11 +14,11 @@ LongCtrlState = car.CarControl.Actuators.LongControlState
 ACCEL_MIN_ISO = -3.5  # m/s^2
 ACCEL_MAX_ISO =  2.0  # m/s^2
 
-# 출발 부스트 로직 (최대 3.0초 + 30km/h까지 유지)
-BOOST_SPEED_LIMIT   = 30.0 / 3.6  # 30 km/h
-BOOST_MAX_DURATION  = 3.0         # 최대 3.0 s
-STRONG_BOOST        = 0.7         # 초기 강한 부스트 세기 (m/s^2 가산)
-WEAK_BOOST          = 0.2         # 유지용 약한 부스트 세기 (m/s^2 가산)
+# 출발 부스트 로직 (최대 1.5초 + 25km/h까지 유지) — 부드러운 런치
+BOOST_SPEED_LIMIT   = 25.0 / 3.6  # 25 km/h
+BOOST_MAX_DURATION  = 1.5         # 최대 1.5 s
+STRONG_BOOST        = 0.8         # 초기 강한 부스트 세기 (m/s^2 가산)
+WEAK_BOOST          = 0.25        # 유지용 약한 부스트 세기 (m/s^2 가산)
 
 # 부스트 적용 가드(과도/불안정 방지)
 GAIN_MIN, GAIN_MAX = 0.70, 1.30   # 출력 가속/감속 게인 가드
@@ -200,12 +200,16 @@ class LongControl:
       v_target_future = 0.0
       a_target = 0.0
 
-    # ===== AccelBoost는 'FF에만' 1회 적용 (가속/감속 동일 부호) =====
+    # ===== AccelBoost: FF에 '부호별'로 1회 적용 (가속/감속 분리) =====
     boost_pct_eff = clip(self.boost_pct, -20.0, 20.0)
-    gain_ff = clip(1.0 + (1.15 * (boost_pct_eff if 'boost_pct_eff' in locals() else self.boost_pct) / 100.0), GAIN_MIN, GAIN_MAX)  # +15% stronger mapping
-    a_target *= gain_ff
-
-    # MPC 한계 보정
+    # 가속()은 1.5%/pt, 감속(–)은 1.2%/pt로 분리해 체감 강화
+    gain_accel = clip(1.0  (0.015 * boost_pct_eff), GAIN_MIN, GAIN_MAX)
+    gain_decel = clip(1.0 - (0.012 * boost_pct_eff), GAIN_MIN, GAIN_MAX)
+    if a_target >= 0.0:
+      a_target *= gain_accel
+    else:
+      a_target *= gain_decel
+    # MPC 한계 보정(안전 상/하한)
     a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
 
     # =====================================
@@ -272,18 +276,16 @@ class LongControl:
       if prevent_overshoot:
         output_accel = min(output_accel, 0.0)
 
-      # --- AccelBoost post-PID multiplier (positive accel only) ---
+      # --- AccelBoost post-PID multiplier (부호별) ---
       v_kph = CS.vEgo * 3.6
+      # 저속 가속감은 별도로 살짝 보정(중복증폭 방지 위해 10%)
       if output_accel > 0.0 and v_kph <= 20.0:
-        output_accel = min(output_accel * 1.15, accel_max)  # low-speed +15%
-      elif output_accel > 0.0 and v_kph > 20.0:
-        try:
-          boost_val = float(self.boost_pct)
-        except Exception:
-          boost_val = 0.0
-        boost_val = max(-20.0, min(20.0, boost_val))
-        post_gain = clip(1.0 + (0.15 * boost_val / 100.0), GAIN_MIN, GAIN_MAX)
-        output_accel = min(output_accel * post_gain, accel_max)
+        output_accel = min(output_accel * 1.10, accel_max)
+      # 부호별 후단 게인: FF와 동일한 룰을 출력단에도 1회 적용
+      if output_accel >= 0.0:
+        output_accel = min(output_accel * gain_accel, accel_max)
+      else:
+        output_accel = max(output_accel * gain_decel, self.pid.neg_limit)
 
     # 정지 의도(브레이크 제어)
     elif self.long_control_state == LongCtrlState.stopping:
@@ -303,7 +305,7 @@ class LongControl:
     # =====================================
     now = sec_since_boot()
     has_lead = getattr(long_plan, "hasLead", False)
-    sng_gate = (not CS.standstill) and (CS.vEgo < BOOST_SPEED_LIMIT) and (v_target > CS.vEgo + 0.2) and \
+    sng_gate = (not CS.standstill) and (CS.vEgo < BOOST_SPEED_LIMIT) and (v_target > CS.vEgo + 0.1) and \
                ((not has_lead) or (v_target_future > CS.vEgo))
     if sng_gate:
       if not self.sng_boost_active:
