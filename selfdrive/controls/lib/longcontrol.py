@@ -203,7 +203,7 @@ class LongControl:
     # ===== AccelBoost: FF에 '부호별'로 1회 적용 (가속/감속 분리) =====
     boost_pct_eff = clip(self.boost_pct, -20.0, 20.0)
     # 가속()은 1.5%/pt, 감속(–)은 1.2%/pt로 분리해 체감 강화
-    gain_accel = clip(1.0  (0.015 * boost_pct_eff), GAIN_MIN, GAIN_MAX)
+    gain_accel = clip(1.0 + (0.015 * boost_pct_eff), GAIN_MIN, GAIN_MAX)
     gain_decel = clip(1.0 - (0.012 * boost_pct_eff), GAIN_MIN, GAIN_MAX)
     if a_target >= 0.0:
       a_target *= gain_accel
