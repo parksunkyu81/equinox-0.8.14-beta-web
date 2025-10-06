@@ -73,6 +73,21 @@ CSID_MAP = {"0": EventName.roadCameraError, "1": EventName.wideRoadCameraError, 
 
 class Controls:
 
+    def _apply_live_torque_update(self):
+        try:
+            ltp = self.sm.get('liveTorqueParameters', None)
+            if ltp is None:
+                return
+            if hasattr(self.LaC, 'refresh_from_msg'):
+                self.LaC.refresh_from_msg(ltp)
+            # 선택: UI 디버깅용 저장
+            self.torque_latAccelFactor = float(ltp.liveTorqueParameters.latAccelFactorFiltered)
+            self.torque_latAccelOffset = float(ltp.liveTorqueParameters.latAccelOffsetFiltered)
+            self.torque_friction = float(ltp.liveTorqueParameters.frictionCoefficientFiltered)
+            self.totalBucketPoints = float(ltp.liveTorqueParameters.totalBucketPoints)
+        except Exception as e:
+            cloudlog.exception(f"apply_live_torque_update failed: {e}")
+
     def kph_to_clu(self, kph):
         speed_conv_to_clu = CV.MS_TO_KPH if self.is_metric else CV.MS_TO_MPH
         return int(kph * CV.KPH_TO_MS * speed_conv_to_clu)
@@ -1397,6 +1412,11 @@ class Controls:
                                                                                              lat_plan.psis,
                                                                                              lat_plan.curvatures,
                                                                                              lat_plan.curvatureRates)
+
+            # === Live Torque Params → LatControl 반영 (라테럴 계산 직전) ===
+            if hasattr(self, "_apply_live_torque_update"):
+                self._apply_live_torque_update()
+
             actuators.steer, actuators.steeringAngleDeg, lac_log = self.LaC.update(CC.latActive, CS, self.VM, params,
                                                                                    self.last_actuators,
                                                                                    self.steer_limited,
@@ -1694,10 +1714,10 @@ class Controls:
 
         # Live Torque
         controlsState.torqueLiveValid = bool(self.sm['liveTorqueParameters'].liveValid)
-        controlsState.latAccelFactor = float(self.sm['liveTorqueParameters'].latAccelFactorFiltered)
-        controlsState.latAccelOffset = float(self.sm['liveTorqueParameters'].latAccelOffsetRaw)
-        controlsState.friction = float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered)
-        controlsState.totalBucketPoints = float(self.sm['liveTorqueParameters'].totalBucketPoints)
+        controlsState.latAccelFactor = float(self.torque_latAccelFactor)
+        controlsState.latAccelOffset = float(self.torque_latAccelOffset)
+        controlsState.friction = float(self.torque_friction)
+        controlsState.totalBucketPoints = float(self.totalBucketPoints)
         controlsState.torqueCmd = float(torque_cmd)
         controlsState.bucketPoints = self.sm['liveTorqueParameters'].bucketPoints
 
