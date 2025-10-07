@@ -86,6 +86,15 @@ class PointBuckets:
     ok_buckets = all(len(v) >= self.buckets_min_points[b] for b, v in self.buckets.items())
     return ok_buckets and (self.__len__() >= self.min_points_total)
 
+  def show_bucket_status(self):
+    lines = []
+    for (low, high), cur, tgt in zip(self.x_bounds, self.bucket_lengths(), self.buckets_min_points.values()):
+      status = "(success)" if cur >= tgt else "(fail)"
+      # 각 구간 한 줄로 작성하고 단락 끝에 \n 추가
+      lines.append(f"[{low:.2f}~{high:.2f}] cur:{cur} tgt:{tgt} {status}\n")
+
+    return "".join(lines)
+
   def add_point(self, x, y):
     for bound_min, bound_max in self.x_bounds:
       if (x >= bound_min) and (x < bound_max):
@@ -206,9 +215,8 @@ class TorqueEstimator:
     self.raw_points = defaultdict(lambda: deque(maxlen=self.hist_len))
     self.filtered_points = PointBuckets(
       x_bounds=STEER_BUCKET_BOUNDS,
-      min_points=(MIN_BUCKET_POINTS if isinstance(MIN_BUCKET_POINTS, np.ndarray) else np.array(MIN_BUCKET_POINTS)),
-      min_points_total=self.min_points_total,
-    )
+      min_points=self.min_bucket_points,
+      min_points_total=self.min_points_total)
 
   # === 견고한 총 Least Squares + 트리밍(2‑pass) ===
   def _tls_fit(self, points):
@@ -264,23 +272,24 @@ class TorqueEstimator:
       if len(self.raw_points['steer_torque']) == self.hist_len:
         yaw_rate = msg.angularVelocityCalibrated.value[2]
         roll = msg.orientationNED.value[0]
-        # 최근 HISTORY_SEC 윈도우에서 상태 보간
-        ts = np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL)
-        active = np.interp(ts, self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
-        steer_override = np.interp(ts, self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
-        vego = float(np.interp(t, self.raw_points['carState_t'], self.raw_points['vego']))
-        steer = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque']))
+        current_lkas_enable = False
+        if len(self.raw_points.get("lkas_enable", [])) > 0:
+          current_lkas_enable = self.raw_points["lkas_enable"][-1]
+        # active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), self.raw_points['carControl_t'], self.raw_points['active']).astype(bool)
+        steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), self.raw_points['carState_t'],
+                                   self.raw_points['steer_override']).astype(bool)
+        vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
+        steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
-        # === 게이트 (느슨하지만 유효): 도심 속도·유효 횡가속·수동개입 없음 ===
-        #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD):
-        #  la = abs(lateral_acc)
-        #  if (LAT_ACC_MIN <= la <= LAT_ACC_MAX):
-        #    self.filtered_points.add_point(float(steer), float(lateral_acc))
+        active = False
+        if (current_lkas_enable and abs(vego * 3.6) >= 10):
+          active = True
         if (not any(steer_override)) and (vego > MIN_VEL) and \
                 (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           self.filtered_points.add_point(float(steer), float(lateral_acc))
 
-  def get_msg(self, valid=True, with_points=False):
+
+def get_msg(self, valid=True, with_points=False):
     msg = messaging.new_message('liveTorqueParameters')
     msg.valid = valid
     ltp = msg.liveTorqueParameters
@@ -316,6 +325,7 @@ class TorqueEstimator:
     ltp.latAccelOffsetFiltered = float(self.filtered_params['latAccelOffset'].x)
     ltp.frictionCoefficientFiltered = float(self.filtered_params['frictionCoefficient'].x)
     ltp.totalBucketPoints = len(self.filtered_points)
+    ltp.bucketPoints = self.filtered_points.show_bucket_status()
     ltp.decay = self.decay
     ltp.maxResets = self.resets
     return msg

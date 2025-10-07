@@ -73,116 +73,6 @@ CSID_MAP = {"0": EventName.roadCameraError, "1": EventName.wideRoadCameraError, 
 
 class Controls:
 
-    def _apply_live_torque_update(self):
-        try:
-            # 0) SubMaster에서 직접 인덱싱: self.sm['liveTorqueParameters']
-            try:
-                ltp = self.sm.get['liveTorqueParameters']
-            except (KeyError, AttributeError):
-                # 아직 구독 안 됐거나 첫 수신 전이면 무시
-                return
-
-            print("ltp ========= : ", ltp)
-
-            # 0-1) 루트/서브필드 호환: 일부 빌드는 ltp.liveTorqueParameters 아래에 실제 필드가 있음
-            ltp_msg = getattr(ltp, 'liveTorqueParameters', ltp)
-
-            # 1) LatControl에 최신 filtered 값 적용
-            if hasattr(self.LaC, 'refresh_from_msg'):
-                # LatControl 쪽은 원래 전체 메시지를 기대하므로 ltp(루트)를 전달
-                self.LaC.refresh_from_msg(ltp)
-
-            # 2) UI/디버깅용 캐시
-            self.torque_latAccelFactor = float(getattr(ltp_msg, 'latAccelFactorFiltered', 0.0))
-            self.torque_latAccelOffset = float(getattr(ltp_msg, 'latAccelOffsetFiltered', 0.0))
-            self.torque_friction = float(getattr(ltp_msg, 'frictionCoefficientFiltered', 0.0))
-            self.totalBucketPoints = float(getattr(ltp_msg, 'totalBucketPoints', 0.0))
-
-            # 2-1) liveValid 캐시 (여러 스키마를 모두 수용)
-            self.torque_liveValid = bool(
-                getattr(ltp, 'liveValid',
-                        getattr(ltp_msg, 'liveValid',
-                                getattr(ltp_msg, 'valid',
-                                        getattr(ltp, 'valid', False))))
-            )
-
-            # 3) 버킷 포인트/경계
-            bp = getattr(ltp_msg, 'bucketPoints', None)
-            if bp is None:
-                self.bucketPoints = []
-                print('bucketPoints : ',bp)
-            else:
-                try:
-                    self.bucketPoints = [int(x) for x in bp]
-                except Exception:
-                    self.bucketPoints = [int(x) for x in list(bp)]
-
-            DEFAULT_STEER_BUCKET_BOUNDS = [
-                (-0.50, -0.30),
-                (-0.30, -0.20),
-                (-0.20, -0.10),
-                (-0.10, 0.00),
-                (0.00, 0.10),
-                (0.10, 0.20),
-                (0.20, 0.30),
-                (0.30, 0.50),
-            ]
-            bb = getattr(ltp_msg, 'bucketBounds', None)
-            print('bucketBounds bb : ',bb)
-            parsed_bounds = []
-            if bb is not None:
-                try:
-                    for b in bb:
-                        b0 = float(b[0] if isinstance(b, (list, tuple)) else b.min)
-                        b1 = float(b[1] if isinstance(b, (list, tuple)) else b.max)
-                        parsed_bounds.append((b0, b1))
-                except Exception:
-                    parsed_bounds = DEFAULT_STEER_BUCKET_BOUNDS[:]
-            else:
-                parsed_bounds = DEFAULT_STEER_BUCKET_BOUNDS[:]
-
-            self.bucketBounds = parsed_bounds
-            self.bucketLabels = [f"{mn:+.2f}~{mx:+.2f}" for (mn, mx) in self.bucketBounds]
-
-            # 4) 합계 점검
-            if self.bucketPoints:
-                s = sum(self.bucketPoints)
-                if self.totalBucketPoints and abs(s - int(self.totalBucketPoints)) > 0:
-                    cloudlog.info(f"liveTorqueParameters: bucket sum({s}) != total({self.totalBucketPoints})")
-
-            # 5) 줄바꿈 버킷 요약 문자열(의미 + 현재/최소)
-            DEFAULT_MIN_BUCKET_POINTS = [60, 180, 300, 300, 300, 300, 180, 60]
-            DEFAULT_MEANINGS = [
-                "강한 좌회전 구간", "중간 좌회전", "완만한 좌회전",
-                "거의 직선(좌측 토크)", "거의 직선(우측 토크)",
-                "완만한 우회전", "중간 우회전", "강한 우회전",
-            ]
-            points = self.bucketPoints if self.bucketPoints else [0] * len(DEFAULT_MIN_BUCKET_POINTS)
-            labels = self.bucketLabels if hasattr(self, 'bucketLabels') else [f"b{i}" for i in range(len(points))]
-            mins = DEFAULT_MIN_BUCKET_POINTS
-
-            if len(self.bucketBounds) == 8:
-                meanings = DEFAULT_MEANINGS[:]
-            else:
-                def classify(mn, mx):
-                    mid = 0.5 * (mn + mx)
-                    mag = max(abs(mn), abs(mx))
-                    if mag <= 0.10:
-                        return f"거의 직선({'좌측 토크' if mid < 0 else '우측 토크'})"
-                    level = "강한" if mag >= 0.30 else ("중간" if mag >= 0.20 else "완만")
-                    lr = "좌회전" if mid < 0 else "우회전"
-                    return f"{level} {lr}"
-
-                meanings = [classify(mn, mx) for (mn, mx) in self.bucketBounds]
-
-            n = min(len(points), len(labels), len(mins), len(meanings))
-            lines = [f"[{labels[i]}] {meanings[i]}: {points[i]}/{mins[i]}" for i in range(n)]
-            self.bucketPointsStr = "\n".join(lines)
-            print("self.bucketPointsStr = ", self.bucketPointsStr)
-
-        except Exception as e:
-            cloudlog.exception(f"apply_live_torque_update failed: {e}")
-
     def kph_to_clu(self, kph):
         speed_conv_to_clu = CV.MS_TO_KPH if self.is_metric else CV.MS_TO_MPH
         return int(kph * CV.KPH_TO_MS * speed_conv_to_clu)
@@ -817,8 +707,8 @@ class Controls:
             jerk_max = 1.0
 
         jerk_pos_scale = 1.0
-        if (tr_error > TR_DEADBAND) and (v_kph > 20.0):
-            jerk_pos_scale = 0.85  # 양가속 저크 제한 강화
+        if (tr_error > TR_DEADBAND) and (v_kph > 40.0):
+            jerk_pos_scale = 0.95
 
         jerk_pos_eff = max(0.5, float(jerk_max) * float(jerk_pos_scale))
 
@@ -833,7 +723,7 @@ class Controls:
 
         if engine_brake_on:
             # EB 레벨별 양가속 상한 축소(감속 선택 유도)
-            pos_scale = [1.00, 0.90, 0.80, 0.72]
+            pos_scale = [1.00, 0.95, 0.90, 0.85]
             # Low-speed/launch override to preserve launch/boost feel
             if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
                 a_pos_max = a_max
@@ -1511,10 +1401,6 @@ class Controls:
                                                                                              lat_plan.curvatures,
                                                                                              lat_plan.curvatureRates)
 
-            # === Live Torque Params → LatControl 반영 (라테럴 계산 직전) ===
-            if hasattr(self, "_apply_live_torque_update"):
-                self._apply_live_torque_update()
-
             actuators.steer, actuators.steeringAngleDeg, lac_log = self.LaC.update(CC.latActive, CS, self.VM, params,
                                                                                    self.last_actuators,
                                                                                    self.steer_limited,
@@ -1811,13 +1697,13 @@ class Controls:
         controlsState.sccCurvatureFactor = ntune_scc_get('sccCurvatureFactor')
 
         # Live Torque
-        controlsState.torqueLiveValid = bool(self.torque_liveValid)
-        controlsState.latAccelFactor = float(self.torque_latAccelFactor)
-        controlsState.latAccelOffset = float(self.torque_latAccelOffset)
-        controlsState.friction = float(self.torque_friction)
-        controlsState.totalBucketPoints = float(self.totalBucketPoints)
+        controlsState.torqueLiveValid = bool(self.sm['liveTorqueParameters'].liveValid)
+        controlsState.latAccelFactor = float(self.sm['liveTorqueParameters'].latAccelFactorFiltered)
+        controlsState.latAccelOffset = float(self.sm['liveTorqueParameters'].latAccelOffsetRaw)
+        controlsState.friction = float(self.sm['liveTorqueParameters'].frictionCoefficientFiltered)
+        controlsState.totalBucketPoints = float(self.sm['liveTorqueParameters'].totalBucketPoints)
         controlsState.torqueCmd = float(torque_cmd)
-        controlsState.bucketPoints = self.bucketPointsStr
+        controlsState.bucketPoints = self.sm['liveTorqueParameters'].bucketPoints
 
         # Dynamic TR
         # controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))
