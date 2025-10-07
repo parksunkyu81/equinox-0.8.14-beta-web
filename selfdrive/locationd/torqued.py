@@ -271,10 +271,12 @@ class TorqueEstimator:
         steer = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque']))
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
         # === 게이트 (느슨하지만 유효): 도심 속도·유효 횡가속·수동개입 없음 ===
-        if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD):
-          la = abs(lateral_acc)
-          if (LAT_ACC_MIN <= la <= LAT_ACC_MAX):
-            self.filtered_points.add_point(float(steer), float(lateral_acc))
+        #if all(active) and (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD):
+        #  la = abs(lateral_acc)
+        #  if (LAT_ACC_MIN <= la <= LAT_ACC_MAX):
+        #    self.filtered_points.add_point(float(steer), float(lateral_acc))
+        if (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD):
+          self.filtered_points.add_point(float(steer), float(lateral_acc))
 
   def get_msg(self, valid=True, with_points=False):
     msg = messaging.new_message('liveTorqueParameters')
