@@ -707,8 +707,8 @@ class Controls:
             jerk_max = 1.0
 
         jerk_pos_scale = 1.0
-        if (tr_error > TR_DEADBAND) and (v_kph > 40.0):
-            jerk_pos_scale = 0.95
+        if (tr_error > TR_DEADBAND) and (v_kph > 20.0):
+            jerk_pos_scale = 0.85
 
         jerk_pos_eff = max(0.5, float(jerk_max) * float(jerk_pos_scale))
 
@@ -723,7 +723,7 @@ class Controls:
 
         if engine_brake_on:
             # EB 레벨별 양가속 상한 축소(감속 선택 유도)
-            pos_scale = [1.00, 0.95, 0.90, 0.85]
+            pos_scale = [1.00, 0.90, 0.80, 0.72]
             # Low-speed/launch override to preserve launch/boost feel
             if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
                 a_pos_max = a_max
