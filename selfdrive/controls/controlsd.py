@@ -82,6 +82,8 @@ class Controls:
                 # 아직 구독 안 됐거나 첫 수신 전이면 무시
                 return
 
+            print("ltp ========= : ", ltp)
+
             # 0-1) 루트/서브필드 호환: 일부 빌드는 ltp.liveTorqueParameters 아래에 실제 필드가 있음
             ltp_msg = getattr(ltp, 'liveTorqueParameters', ltp)
 
