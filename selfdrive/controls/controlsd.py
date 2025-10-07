@@ -108,6 +108,7 @@ class Controls:
             bp = getattr(ltp_msg, 'bucketPoints', None)
             if bp is None:
                 self.bucketPoints = []
+                print('bucketPoints : ',bp)
             else:
                 try:
                     self.bucketPoints = [int(x) for x in bp]
@@ -125,6 +126,7 @@ class Controls:
                 (0.30, 0.50),
             ]
             bb = getattr(ltp_msg, 'bucketBounds', None)
+            print('bucketBounds bb : ',bb)
             parsed_bounds = []
             if bb is not None:
                 try:
