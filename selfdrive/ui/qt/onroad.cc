@@ -524,7 +524,9 @@ void NvgWindow::drawHud(QPainter &p) {
                       device_State.getMemoryUsagePercent(),
   */
   QString infoText;
-  QString liveValidStr;
+
+  bool liveValid = controls_state.getTorqueLiveValid();
+  QString liveValidStr = liveValid ? "LIVE" : "SEED";
 
   infoText.sprintf("LiveValid:%s (AccelFactor:%.4f / Friction:%.4f / BucketPoint:%.0f) SR(%.2f) SAD(%.2f)",
                      qPrintable(liveValidStr), // QString → const char*

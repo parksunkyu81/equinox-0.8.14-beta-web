@@ -78,13 +78,110 @@ class Controls:
             ltp = self.sm.get('liveTorqueParameters', None)
             if ltp is None:
                 return
+
+            # LatControl에 최신 filtered 값 적용
             if hasattr(self.LaC, 'refresh_from_msg'):
                 self.LaC.refresh_from_msg(ltp)
-            # 선택: UI 디버깅용 저장
-            self.torque_latAccelFactor = float(ltp.liveTorqueParameters.latAccelFactorFiltered)
-            self.torque_latAccelOffset = float(ltp.liveTorqueParameters.latAccelOffsetFiltered)
-            self.torque_friction = float(ltp.liveTorqueParameters.frictionCoefficientFiltered)
-            self.totalBucketPoints = float(ltp.liveTorqueParameters.totalBucketPoints)
+
+            # === UI/디버깅용 캐시 ===
+            ltp_msg = ltp.liveTorqueParameters
+
+            # 1) 필터된 토크 파라미터
+            self.torque_latAccelFactor = float(getattr(ltp_msg, 'latAccelFactorFiltered', 0.0))
+            self.torque_latAccelOffset = float(getattr(ltp_msg, 'latAccelOffsetFiltered', 0.0))
+            self.torque_friction = float(getattr(ltp_msg, 'frictionCoefficientFiltered', 0.0))
+            self.totalBucketPoints = float(getattr(ltp_msg, 'totalBucketPoints', 0.0))
+
+            # 1-1) liveValid 캐시
+            # (메시지 구조 차이에 대비해 여러 경로를 시도)
+            self.torque_liveValid = bool(
+                getattr(ltp, 'liveValid',
+                        getattr(ltp_msg, 'liveValid',
+                                getattr(ltp_msg, 'valid',
+                                        getattr(ltp, 'valid', False))))
+            )
+
+            # 2) 버킷 포인트 분포
+            bp = getattr(ltp_msg, 'bucketPoints', None)
+            if bp is None:
+                self.bucketPoints = []
+            else:
+                try:
+                    self.bucketPoints = [int(x) for x in bp]
+                except Exception:
+                    self.bucketPoints = [int(x) for x in list(bp)]
+
+            # 3) 버킷 의미(경계) — 수신 or 기본값
+            DEFAULT_STEER_BUCKET_BOUNDS = [
+                (-0.50, -0.30),
+                (-0.30, -0.20),
+                (-0.20, -0.10),
+                (-0.10, 0.00),
+                (0.00, 0.10),
+                (0.10, 0.20),
+                (0.20, 0.30),
+                (0.30, 0.50),
+            ]
+            bb = getattr(ltp_msg, 'bucketBounds', None)
+            parsed_bounds = []
+            if bb is not None:
+                try:
+                    for b in bb:
+                        b0 = float(b[0] if isinstance(b, (list, tuple)) else b.min)
+                        b1 = float(b[1] if isinstance(b, (list, tuple)) else b.max)
+                        parsed_bounds.append((b0, b1))
+                except Exception:
+                    parsed_bounds = DEFAULT_STEER_BUCKET_BOUNDS[:]
+            else:
+                parsed_bounds = DEFAULT_STEER_BUCKET_BOUNDS[:]
+            self.bucketBounds = parsed_bounds
+            self.bucketLabels = [f"{mn:+.2f}~{mx:+.2f}" for (mn, mx) in self.bucketBounds]
+
+            # 4) 합계 점검
+            if self.bucketPoints:
+                s = sum(self.bucketPoints)
+                if self.totalBucketPoints and abs(s - int(self.totalBucketPoints)) > 0:
+                    cloudlog.info(f"liveTorqueParameters: bucket sum({s}) != total({self.totalBucketPoints})")
+
+            # 5) HUD용 “버킷 요약 문자열” 생성 (의미 + 현재/최소 포인트)
+            DEFAULT_MIN_BUCKET_POINTS = [60, 180, 300, 300, 300, 300, 180, 60]
+            DEFAULT_MEANINGS = [
+                "강한 좌회전 구간",
+                "중간 좌회전",
+                "완만한 좌회전",
+                "거의 직선(좌측 토크)",
+                "거의 직선(우측 토크)",
+                "완만한 우회전",
+                "중간 우회전",
+                "강한 우회전",
+            ]
+
+            points = self.bucketPoints if self.bucketPoints else [0] * len(DEFAULT_MIN_BUCKET_POINTS)
+            labels = self.bucketLabels if hasattr(self, 'bucketLabels') else [f"b{i}" for i in range(len(points))]
+            mins = DEFAULT_MIN_BUCKET_POINTS
+
+            # 의미(Meaning) 결정
+            if len(self.bucketBounds) == 8:
+                meanings = DEFAULT_MEANINGS[:]
+            else:
+                def classify(mn, mx):
+                    mid = 0.5 * (mn + mx)
+                    mag = max(abs(mn), abs(mx))
+                    if mag <= 0.10:
+                        return f"거의 직선({'좌측 토크' if mid < 0 else '우측 토크'})"
+                    level = "강한" if mag >= 0.30 else ("중간" if mag >= 0.20 else "완만")
+                    lr = "좌회전" if mid < 0 else "우회전"
+                    return f"{level} {lr}"
+
+                meanings = [classify(mn, mx) for (mn, mx) in self.bucketBounds]
+
+            # 길이 불일치 가드
+            n = min(len(points), len(labels), len(mins), len(meanings))
+
+            # ★ 파이프(|) 대신 줄바꿈(\n)으로 구분되도록 변경
+            lines = [f"[{labels[i]}] {meanings[i]}: {points[i]}/{mins[i]}" for i in range(n)]
+            self.bucketPointsStr = "\n".join(lines)
+
         except Exception as e:
             cloudlog.exception(f"apply_live_torque_update failed: {e}")
 
@@ -258,6 +355,9 @@ class Controls:
         self.torque_latAccelOffset = 0.
         self.torque_friction = 0.
         self.totalBucketPoints = 0.
+        self.torque_liveValid = False
+        self.bucketPointsStr = ""
+
         # 초기 이전 토크 값
         self.steering_torque_prev = 0.0
         self.max_steer_torque = 300
@@ -1713,13 +1813,13 @@ class Controls:
         controlsState.sccCurvatureFactor = ntune_scc_get('sccCurvatureFactor')
 
         # Live Torque
-        controlsState.torqueLiveValid = bool(self.sm['liveTorqueParameters'].liveValid)
+        controlsState.torqueLiveValid = bool(self.torque_liveValid)
         controlsState.latAccelFactor = float(self.torque_latAccelFactor)
         controlsState.latAccelOffset = float(self.torque_latAccelOffset)
         controlsState.friction = float(self.torque_friction)
         controlsState.totalBucketPoints = float(self.totalBucketPoints)
         controlsState.torqueCmd = float(torque_cmd)
-        controlsState.bucketPoints = self.sm['liveTorqueParameters'].bucketPoints
+        controlsState.bucketPoints = self.bucketPointsStr
 
         # Dynamic TR
         # controlsState.cruiseGap = int(Params().get("cruiseGap", encoding="utf8"))

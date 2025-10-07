@@ -35,6 +35,7 @@ FACTOR_SANITY = 0.30                       # latAccelFactor 허용 편차(±30%)
 FRICTION_SANITY = 0.50                     # friction 허용 편차(±50%)
 MIN_FILTER_DECAY = 50                      # EMA alpha 상한 (느리게 시작)
 MAX_FILTER_DECAY = 400                     # EMA alpha 최댓값 상향 (기존 250)
+LAT_ACC_THRESHOLD = 1
 
 # 버킷 경계/최소 포인트 (테일은 느슨, 중앙은 촘촘)
 STEER_BUCKET_BOUNDS = [(-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0.0),
@@ -275,7 +276,8 @@ class TorqueEstimator:
         #  la = abs(lateral_acc)
         #  if (LAT_ACC_MIN <= la <= LAT_ACC_MAX):
         #    self.filtered_points.add_point(float(steer), float(lateral_acc))
-        if (not any(steer_override)) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD):
+        if (not any(steer_override)) and (vego > MIN_VEL) and \
+                (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           self.filtered_points.add_point(float(steer), float(lateral_acc))
 
   def get_msg(self, valid=True, with_points=False):
