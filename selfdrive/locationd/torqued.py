@@ -244,57 +244,57 @@ class TorqueEstimator:
       (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
   
-def _log_row(self, row: dict):
-  if not getattr(self, "_log_fh", None):
-    return
-  try:
-    vals = [row.get(k, "") for k in self._log_cols]
-    line = ",".join(str(v) for v in vals) + "\n"
-    self._log_fh.write(line)
-  except Exception as e:
+  def _log_row(self, row: dict):
+    if not getattr(self, "_log_fh", None):
+      return
     try:
-      cloudlog.exception(f"LTP log write failed: {e}")
-    except Exception:
-      pass
+      vals = [row.get(k, "") for k in self._log_cols]
+      line = ",".join(str(v) for v in vals) + "\n"
+      self._log_fh.write(line)
+    except Exception as e:
+      try:
+        cloudlog.exception(f"LTP log write failed: {e}")
+      except Exception:
+        pass
 
-def handle_log(self, t, which, msg):
-  if which == "carControl":
-    self.raw_points["carControl_t"].append(t + self.lag)
-    self.raw_points["steer_torque"].append(-msg.actuatorsOutput.steer)
-    self.raw_points["lkas_enable"].append(bool(msg.latActive))
-  elif which == "carState":
-    self.raw_points["carState_t"].append(t + self.lag)
-    self.raw_points["vego"].append(msg.vEgo)
-    self.raw_points["steer_override"].append(msg.steeringPressed)
-  elif which == "liveLocationKalman":
-    if len(self.raw_points['steer_torque']) == self.hist_len:
-      yaw_rate = msg.angularVelocityCalibrated.value[2]
-      roll = msg.orientationNED.value[0]
-      current_lkas_enable = False
-      if len(self.raw_points.get("lkas_enable", [])) > 0:
-        current_lkas_enable = self.raw_points["lkas_enable"][-1]
+  def handle_log(self, t, which, msg):
+    if which == "carControl":
+      self.raw_points["carControl_t"].append(t + self.lag)
+      self.raw_points["steer_torque"].append(-msg.actuatorsOutput.steer)
+      self.raw_points["lkas_enable"].append(bool(msg.latActive))
+    elif which == "carState":
+      self.raw_points["carState_t"].append(t + self.lag)
+      self.raw_points["vego"].append(msg.vEgo)
+      self.raw_points["steer_override"].append(msg.steeringPressed)
+    elif which == "liveLocationKalman":
+      if len(self.raw_points['steer_torque']) == self.hist_len:
+        yaw_rate = msg.angularVelocityCalibrated.value[2]
+        roll = msg.orientationNED.value[0]
+        current_lkas_enable = False
+        if len(self.raw_points.get("lkas_enable", [])) > 0:
+          current_lkas_enable = self.raw_points["lkas_enable"][-1]
 
-      # 비활성 구간 데이터도 포인트로 들어갈 수 있습니다
-      #active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
-      #                     self.raw_points['carControl_t'],
-      #                     self.raw_points['active']).astype(bool)
+        # 비활성 구간 데이터도 포인트로 들어갈 수 있습니다
+        #active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL),
+        #                     self.raw_points['carControl_t'],
+        #                     self.raw_points['active']).astype(bool)
 
-      steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
-      vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
-      steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
-      lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
-      active = False
-      if (current_lkas_enable and abs(vego * 3.6) >= 10):  # LKAS ENABLE 동작 작동
-        active = True
-      print("torque active ===========", active)
-      #if (not any(steer_override)) and (vego > MIN_VEL) and \
-      #if active and (not any(steer_override)) and (vego > MIN_VEL) and \
-      #        (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-      #  self.filtered_points.add_point(float(steer), float(lateral_acc))
+        steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL), self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
+        vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
+        steer = np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque'])
+        lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+        active = False
+        if (current_lkas_enable and abs(vego * 3.6) >= 10):  # LKAS ENABLE 동작 작동
+          active = True
+        print("torque active ===========", active)
+        #if (not any(steer_override)) and (vego > MIN_VEL) and \
+        #if active and (not any(steer_override)) and (vego > MIN_VEL) and \
+        #        (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+        #  self.filtered_points.add_point(float(steer), float(lateral_acc))
 
-      if (not any(steer_override)) and (vego > MIN_VEL) and \
-              (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-        self.filtered_points.add_point(float(steer), float(lateral_acc))
+        if (not any(steer_override)) and (vego > MIN_VEL) and \
+                (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+          self.filtered_points.add_point(float(steer), float(lateral_acc))
 
 
   def get_msg(self, valid=True, with_points=False):
