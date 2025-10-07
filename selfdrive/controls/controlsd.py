@@ -75,25 +75,28 @@ class Controls:
 
     def _apply_live_torque_update(self):
         try:
-            ltp = self.sm.get('liveTorqueParameters', None)
-            if ltp is None:
+            # 0) SubMaster에서 직접 인덱싱: self.sm['liveTorqueParameters']
+            try:
+                ltp = self.sm['liveTorqueParameters']
+            except (KeyError, AttributeError):
+                # 아직 구독 안 됐거나 첫 수신 전이면 무시
                 return
 
-            # LatControl에 최신 filtered 값 적용
+            # 0-1) 루트/서브필드 호환: 일부 빌드는 ltp.liveTorqueParameters 아래에 실제 필드가 있음
+            ltp_msg = getattr(ltp, 'liveTorqueParameters', ltp)
+
+            # 1) LatControl에 최신 filtered 값 적용
             if hasattr(self.LaC, 'refresh_from_msg'):
+                # LatControl 쪽은 원래 전체 메시지를 기대하므로 ltp(루트)를 전달
                 self.LaC.refresh_from_msg(ltp)
 
-            # === UI/디버깅용 캐시 ===
-            ltp_msg = ltp.liveTorqueParameters
-
-            # 1) 필터된 토크 파라미터
+            # 2) UI/디버깅용 캐시
             self.torque_latAccelFactor = float(getattr(ltp_msg, 'latAccelFactorFiltered', 0.0))
             self.torque_latAccelOffset = float(getattr(ltp_msg, 'latAccelOffsetFiltered', 0.0))
             self.torque_friction = float(getattr(ltp_msg, 'frictionCoefficientFiltered', 0.0))
             self.totalBucketPoints = float(getattr(ltp_msg, 'totalBucketPoints', 0.0))
 
-            # 1-1) liveValid 캐시
-            # (메시지 구조 차이에 대비해 여러 경로를 시도)
+            # 2-1) liveValid 캐시 (여러 스키마를 모두 수용)
             self.torque_liveValid = bool(
                 getattr(ltp, 'liveValid',
                         getattr(ltp_msg, 'liveValid',
@@ -101,7 +104,7 @@ class Controls:
                                         getattr(ltp, 'valid', False))))
             )
 
-            # 2) 버킷 포인트 분포
+            # 3) 버킷 포인트/경계
             bp = getattr(ltp_msg, 'bucketPoints', None)
             if bp is None:
                 self.bucketPoints = []
@@ -111,7 +114,6 @@ class Controls:
                 except Exception:
                     self.bucketPoints = [int(x) for x in list(bp)]
 
-            # 3) 버킷 의미(경계) — 수신 or 기본값
             DEFAULT_STEER_BUCKET_BOUNDS = [
                 (-0.50, -0.30),
                 (-0.30, -0.20),
@@ -134,6 +136,7 @@ class Controls:
                     parsed_bounds = DEFAULT_STEER_BUCKET_BOUNDS[:]
             else:
                 parsed_bounds = DEFAULT_STEER_BUCKET_BOUNDS[:]
+
             self.bucketBounds = parsed_bounds
             self.bucketLabels = [f"{mn:+.2f}~{mx:+.2f}" for (mn, mx) in self.bucketBounds]
 
@@ -143,24 +146,17 @@ class Controls:
                 if self.totalBucketPoints and abs(s - int(self.totalBucketPoints)) > 0:
                     cloudlog.info(f"liveTorqueParameters: bucket sum({s}) != total({self.totalBucketPoints})")
 
-            # 5) HUD용 “버킷 요약 문자열” 생성 (의미 + 현재/최소 포인트)
+            # 5) 줄바꿈 버킷 요약 문자열(의미 + 현재/최소)
             DEFAULT_MIN_BUCKET_POINTS = [60, 180, 300, 300, 300, 300, 180, 60]
             DEFAULT_MEANINGS = [
-                "강한 좌회전 구간",
-                "중간 좌회전",
-                "완만한 좌회전",
-                "거의 직선(좌측 토크)",
-                "거의 직선(우측 토크)",
-                "완만한 우회전",
-                "중간 우회전",
-                "강한 우회전",
+                "강한 좌회전 구간", "중간 좌회전", "완만한 좌회전",
+                "거의 직선(좌측 토크)", "거의 직선(우측 토크)",
+                "완만한 우회전", "중간 우회전", "강한 우회전",
             ]
-
             points = self.bucketPoints if self.bucketPoints else [0] * len(DEFAULT_MIN_BUCKET_POINTS)
             labels = self.bucketLabels if hasattr(self, 'bucketLabels') else [f"b{i}" for i in range(len(points))]
             mins = DEFAULT_MIN_BUCKET_POINTS
 
-            # 의미(Meaning) 결정
             if len(self.bucketBounds) == 8:
                 meanings = DEFAULT_MEANINGS[:]
             else:
@@ -175,10 +171,7 @@ class Controls:
 
                 meanings = [classify(mn, mx) for (mn, mx) in self.bucketBounds]
 
-            # 길이 불일치 가드
             n = min(len(points), len(labels), len(mins), len(meanings))
-
-            # ★ 파이프(|) 대신 줄바꿈(\n)으로 구분되도록 변경
             lines = [f"[{labels[i]}] {meanings[i]}: {points[i]}/{mins[i]}" for i in range(n)]
             self.bucketPointsStr = "\n".join(lines)
 
