@@ -14,11 +14,11 @@ LongCtrlState = car.CarControl.Actuators.LongControlState
 ACCEL_MIN_ISO = -3.5  # m/s^2
 ACCEL_MAX_ISO =  2.0  # m/s^2
 
-# 출발 부스트 로직 (최대 1.5초 + 25km/h까지 유지) — 부드러운 런치
-BOOST_SPEED_LIMIT   = 30.0 / 3.6  # 25 km/h
-BOOST_MAX_DURATION  = 3.0         # 최대 1.5 s
-STRONG_BOOST        = 0.70        # 초기 강한 부스트 세기 (m/s^2 가산)
-WEAK_BOOST          = 0.22        # 유지용 약한 부스트 세기 (m/s^2 가산)
+# 출발 부스트 로직 (초반 킥 제거  15km/h까지만 유지)
+BOOST_SPEED_LIMIT   = 15.0 / 3.6  # 15 km/h
+BOOST_MAX_DURATION  = 3.0         # 유지시간은 동일(필요시 2.0~3.0 조절)
+STRONG_BOOST        = 0.00        # ★ 초반 킥 제거
+WEAK_BOOST          = 0.18        # 유지용 약한 부스트만 소폭 적용
 
 # 부스트 적용 가드(과도/불안정 방지)
 GAIN_MIN, GAIN_MAX = 0.70, 1.30   # 출력 가속/감속 게인 가드
@@ -202,6 +202,10 @@ class LongControl:
 
     # ===== AccelBoost: FF에 '부호별'로 1회 적용 (가속/감속 분리) =====
     boost_pct_eff = clip(self.boost_pct, -20.0, 20.0)
+    # ★ 저속(1~15 km/h) 구간에서는 사용자 부스트 미적용
+    v_kph_gate = CS.vEgo * 3.6
+    if 1.0 <= v_kph_gate <= 15.0:
+      boost_pct_eff = 0.0
     # 가속()은 1.5%/pt, 감속(–)은 1.2%/pt로 분리해 체감 강화
     gain_accel = clip(1.0 + (0.015 * boost_pct_eff), GAIN_MIN, GAIN_MAX)
     gain_decel = clip(1.0 - (0.012 * boost_pct_eff), GAIN_MIN, GAIN_MAX)
