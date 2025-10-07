@@ -77,7 +77,7 @@ class Controls:
         try:
             # 0) SubMaster에서 직접 인덱싱: self.sm['liveTorqueParameters']
             try:
-                ltp = self.sm['liveTorqueParameters']
+                ltp = self.sm.get['liveTorqueParameters']
             except (KeyError, AttributeError):
                 # 아직 구독 안 됐거나 첫 수신 전이면 무시
                 return
