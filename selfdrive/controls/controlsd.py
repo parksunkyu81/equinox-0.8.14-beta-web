@@ -176,6 +176,7 @@ class Controls:
             n = min(len(points), len(labels), len(mins), len(meanings))
             lines = [f"[{labels[i]}] {meanings[i]}: {points[i]}/{mins[i]}" for i in range(n)]
             self.bucketPointsStr = "\n".join(lines)
+            print("self.bucketPointsStr = ", self.bucketPointsStr)
 
         except Exception as e:
             cloudlog.exception(f"apply_live_torque_update failed: {e}")
