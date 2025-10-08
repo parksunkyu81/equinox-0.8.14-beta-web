@@ -233,12 +233,6 @@ class LongControl:
       if prevent_overshoot:
         output_accel = min(output_accel, 0.0)
 
-      # --- (삭제됨) accelBoost post-PID multiplier ---
-      # 저속 가속감 보정만 유지(중복증폭 제거)
-      v_kph = CS.vEgo * 3.6
-      if output_accel > 0.0 and v_kph <= 20.0:
-        output_accel = min(output_accel * 1.10, accel_max)
-
     # 정지 의도(브레이크 제어)
     elif self.long_control_state == LongCtrlState.stopping:
       # 감속 램프다운
@@ -304,7 +298,9 @@ class LongControl:
         output_accel = self._accel_cmd_prev + np.clip(cand - self._accel_cmd_prev, -max_da, max_da)
 
     # (D) 최종 안전 레이어: Jerk limiter (항상 마지막에 1회)
-    output_accel = self._accel_cmd_prev + np.clip(output_accel - self._accel_cmd_prev, -max_da, max_da)
+    relax = 1.2 if (getattr(long_plan, "hasLead", False) is False and (v_target - CS.vEgo) > 0.5) else 1.0
+    output_accel = self._accel_cmd_prev + np.clip(output_accel - self._accel_cmd_prev, -max_da * relax,
+                                                    max_da * relax)
 
     # === 앞차 없음일 때 크루즈 속도 거버너 =====================
     if not has_lead:
