@@ -14,14 +14,11 @@ LongCtrlState = car.CarControl.Actuators.LongControlState
 ACCEL_MIN_ISO = -3.5  # m/s^2
 ACCEL_MAX_ISO =  2.0  # m/s^2
 
-# 출발 부스트 로직 (초반 킥 제거  15km/h까지만 유지)
+# 출발 부스트 로직 (초반 킥 제거  15km/h까지만 유지)  ← accelBoost(사용자값)과 무관, 출발 편의 기능
 BOOST_SPEED_LIMIT   = 22.0 / 3.6  # 15 km/h
 BOOST_MAX_DURATION  = 3.0         # 유지시간은 동일(필요시 2.0~3.0 조절)
 STRONG_BOOST        = 0.50        # ★ 초반 킥 제거
 WEAK_BOOST          = 0.20        # 유지용 약한 부스트만 소폭 적용
-
-# 부스트 적용 가드(과도/불안정 방지)
-GAIN_MIN, GAIN_MAX = 0.70, 1.30   # 출력 가속/감속 게인 가드
 
 def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
                              v_target_future, brake_pressed, cruise_standstill, has_lead):
@@ -59,7 +56,7 @@ def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
 class LongControl:
   """
   - MPC FF(a_target) + PID로 구성
-  - AccelBoost는 'FF에만' 1회 적용해 일관된 체감과 오버슈트 억제
+  - accelBoost(사용자 가감속 부스터) 의존 로직은 전부 제거됨
   - 저크 한계 → AgilityBump(스무딩) → Glide(코스팅 억제) → 최종 저크 한계 순서로 안정화
   - 무리드 시 간단한 크루즈 거버너로 과가속/지연을 줄임
   - 출발(SNG) 부스트는 30km/h/3.0s 범위에서 안전 캡과 함께 동작
@@ -82,9 +79,7 @@ class LongControl:
     self.glide_aggr   = self._get_param_f("GlideAggressiveness", 0.50) # 0.00 ~ 1.00
     self.jerk_limit   = self._get_param_f("JerkLimit", 3.00)           # m/s^3
 
-    # AccelBoost(–20~+20): decide_params 측에서 계산된 최종값(%)을 사용
-    self.boost_pct = self._read_boost_pct()
-
+    # accelBoost 제거: 관련 상태·파라미터 보유하지 않음
     self._accel_cmd_prev = 0.0
     self._last_params_read_t = 0.0
     self.sng_boost_active = False
@@ -92,16 +87,6 @@ class LongControl:
     # 상태 전이 보조
     self._last_state = LongCtrlState.off
     self._stopping_reset_done = False
-
-  def _read_boost_pct(self):
-    try:
-      v = self._params.get('AccelBoost', encoding='utf8')
-      if v in (None, ''):
-        v = self._params.get('accelBoost', encoding='utf8')
-      val = float(v) if v not in (None, '') else 0.0
-    except Exception:
-      val = 0.0
-    return max(-20.0, min(20.0, val))
 
   def _get_param_f(self, key, default):
     try:
@@ -117,19 +102,16 @@ class LongControl:
     self._accel_cmd_prev = 0.0
 
   def _refresh_runtime_params(self):
-    """1초 주기로 파라미터 갱신"""
+    """1초 주기로 파라미터 갱신 (accelBoost 관련 없음)"""
     try:
       now = float(sec_since_boot())
     except Exception:
-      # sec_since_boot가 없을 때도 안전 동작
       import time as _t
       now = float(getattr(self, "_last_params_read_t", 0.0) or _t.monotonic())
 
-    # 1초 폴링
     if now - float(getattr(self, "_last_params_read_t", 0.0) or 0.0) <= 1.0:
       return
 
-    # 안전한 float 읽기 유틸
     def _get_float(name, default):
       try:
         v = self._params.get(name, encoding="utf8")
@@ -142,30 +124,14 @@ class LongControl:
     try:
       # 기본 튜닝 파라미터들
       agility = _get_float("AgilityBump", getattr(self, "agility_bump", 0.02))
-      glide = _get_float("GlideAggressiveness", getattr(self, "glide_aggr", 0.50))
-      jerk = _get_float("JerkLimit", getattr(self, "jerk_limit", 3.00))
+      glide   = _get_float("GlideAggressiveness", getattr(self, "glide_aggr", 0.50))
+      jerk    = _get_float("JerkLimit", getattr(self, "jerk_limit", 3.00))
 
-      # 합리적 범위로 클램프(필요시 조정)
       self.agility_bump = max(0.00, min(0.50, agility))
-      self.glide_aggr = max(0.00, min(1.00, glide))
-      self.jerk_limit = max(0.50, min(3.50, jerk))
-
-      # 부스트: 헬퍼가 있으면 사용, 없으면 폴백(AccelBoost/accelBoost 모두 지원)
-      if hasattr(self, "_read_boost_pct") and callable(self._read_boost_pct):
-        boost = self._read_boost_pct()  # 내부에서 -20~+20 클램프 권장
-      else:
-        v = self._params.get("AccelBoosst", encoding="utf8")
-        if v in (None, ""):
-          v = self._params.get("accelBoost", encoding="utf8")
-        try:
-          boost = float(v) if v not in (None, "") else 0.0
-        except Exception:
-          boost = 0.0
-        boost = max(-20.0, min(20.0, boost))
-      self.boost_pct = boost
+      self.glide_aggr   = max(0.00, min(1.00,  glide))
+      self.jerk_limit   = max(0.50, min(3.50,  jerk))
 
     except Exception:
-      # 읽기 실패 시 기존 값 유지(침묵 실패)
       pass
 
     self._last_params_read_t = now
@@ -173,7 +139,7 @@ class LongControl:
   def update(self, active, CS, long_plan, accel_limits, t_since_plan):
     """Update longitudinal control. 이 함수는 상태기계 갱신과 PID 루프를 실행합니다."""
     # ======================
-    # 0) 최신 파라미터 갱신(+ 부스트)
+    # 0) 최신 파라미터 갱신
     # ======================
     self._refresh_runtime_params()
 
@@ -200,23 +166,9 @@ class LongControl:
       v_target_future = 0.0
       a_target = 0.0
 
-    # ===== AccelBoost: FF에 '부호별'로 1회 적용 (가속/감속 분리) =====
-    boost_pct_eff = clip(self.boost_pct, -20.0, 20.0)
-    # ★ 저속(1~15 km/h) 구간에서는 사용자 부스트 미적용
-    v_kph_gate = CS.vEgo * 3.6
-    if 0.0 <= v_kph_gate <= 5.0:
-      boost_pct_eff = 0.0
-
-    # 단일 대칭 게인: +20 → 1.40배, –20 → 0.60배 (k=0.02)
-    gain_sym = clip(1.0 + 0.020 * boost_pct_eff, GAIN_MIN, GAIN_MAX)
-
-    # FF에 적용: 가속은 ×게인, 감속은 ÷게인(대칭)
-    if a_target >= 0.0:
-      a_target *= gain_sym
-    else:
-      a_target /= gain_sym
-
-    # 안전 상·하한 유지
+    # === accelBoost 제거 구간 ===
+    # (과거) accelBoost 기반 FF 배율/게인 적용 삭제
+    # 안전 상·하한만 유지
     a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
 
     # =====================================
@@ -234,7 +186,6 @@ class LongControl:
       else:
         neg_limit = interp(v_kph, [20, 80], [-3.8, -3.5])
 
-    # accel_min(플래너/플랫폼 하한)도 함께 고려
     self.pid.neg_limit = max(accel_min, neg_limit)
     self.pid.pos_limit = accel_max
 
@@ -252,7 +203,6 @@ class LongControl:
 
     state_changed = (prev_state != self.long_control_state)
     if state_changed and self.long_control_state == LongCtrlState.stopping:
-      # stopping 진입 시점에만 reset 준비 (매 tick reset 금지)
       self._stopping_reset_done = False
 
     # 오프/수동 개입 시 리셋
@@ -283,16 +233,11 @@ class LongControl:
       if prevent_overshoot:
         output_accel = min(output_accel, 0.0)
 
-      # --- AccelBoost post-PID multiplier (부호별) ---
+      # --- (삭제됨) accelBoost post-PID multiplier ---
+      # 저속 가속감 보정만 유지(중복증폭 제거)
       v_kph = CS.vEgo * 3.6
-      # 저속 가속감은 별도로 살짝 보정(중복증폭 방지 위해 10%)
       if output_accel > 0.0 and v_kph <= 20.0:
         output_accel = min(output_accel * 1.10, accel_max)
-      # --- Post-PID: 대칭 게인 1회 ---
-      if output_accel >= 0.0:
-        output_accel = min(output_accel * gain_sym, accel_max)
-      else:
-        output_accel = max(output_accel / gain_sym, self.pid.neg_limit)
 
     # 정지 의도(브레이크 제어)
     elif self.long_control_state == LongCtrlState.stopping:
@@ -307,8 +252,7 @@ class LongControl:
         self._stopping_reset_done = True
 
     # =====================================
-    # 3) SNG 가속 곡선 부스트 (출발 30 km/h 미만)
-    #    - 리드가 없거나, 있더라도 미래 속도가 현 속도보다 충분히 큰 경우만
+    # 3) SNG 가속 곡선 부스트 (출발 30 km/h 미만, accelBoost와 무관)
     # =====================================
     now = sec_since_boot()
     has_lead = getattr(long_plan, "hasLead", False)
@@ -328,7 +272,6 @@ class LongControl:
       output_accel = min(output_accel + boost_gain, accel_max)  # 안전 캡
       output_accel = min(output_accel, accel_max)                # 재확인(안전)
     else:
-      # 30 km/h 이상 도달 or 다시 정지 → 부스트 해제
       self.sng_boost_active = False
 
     # =====================================
