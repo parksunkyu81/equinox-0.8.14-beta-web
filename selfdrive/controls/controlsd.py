@@ -708,7 +708,7 @@ class Controls:
 
         jerk_pos_scale = 1.0
         if (tr_error > TR_DEADBAND) and (v_kph > 20.0):
-            jerk_pos_scale = 0.85
+            jerk_pos_scale = 0.92  # 0.85 → 0.92 (가속 전이 약간 빠르게)
 
         jerk_pos_eff = max(0.5, float(jerk_max) * float(jerk_pos_scale))
 
@@ -723,15 +723,15 @@ class Controls:
 
         if engine_brake_on:
             # EB 레벨별 양가속 상한 축소(감속 선택 유도)
-            pos_scale = [1.00, 0.90, 0.80, 0.72]
+            pos_scale = [1.00, 0.94, 0.88, 0.82]   # 레벨별 축소 폭 완화
             # Low-speed/launch override to preserve launch/boost feel
             if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
                 a_pos_max = a_max
             else:
                 a_pos_max = a_max * pos_scale[eb_level]
             # TR 벌리기 필요하면 한 단계 추가 축소
-            if tr_error > TR_DEADBAND:
-                a_pos_max *= 0.90
+            #if tr_error > TR_DEADBAND:
+            #    a_pos_max *= 0.90
             a_neg_max = a_max  # 감속 상한은 하드상한 유지(확장 금지)
             # strengthen EB preference at higher speeds during decel
             if (v_kph >= 40.0) and (

@@ -352,10 +352,10 @@ class LongControl:
     v_err = self.v_pid - CS.vEgo
     if (output_accel > 0.0 and not CS.brakePressed and not CS.gasPressed
         and not CS.standstill and not self.sng_boost_active):
-      near_setpoint = abs(v_err) < 0.4   # (≈ 1.4 km/h)
+      near_setpoint = abs(v_err) < 0.3       # 0.4 → 0.3
       small_ff      = a_target <= 0.3
       if near_setpoint and small_ff:
-        glide_scale = 1.0 - 0.35 * np.clip(self.glide_aggr, 0.0, 1.0)  # 최대 35% 억제
+        glide_scale  = 1.0 - 0.25 * clip(self.glide_aggr, 0.0, 1.0)  # 35% → 25%
         cand = min(output_accel, raw_accel * glide_scale)
         # Glide 적용도 jerk 상한을 함께 존중
         output_accel = self._accel_cmd_prev + np.clip(cand - self._accel_cmd_prev, -max_da, max_da)
