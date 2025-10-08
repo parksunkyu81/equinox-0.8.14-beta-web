@@ -37,14 +37,15 @@ MIN_POINTS_TOTAL_QLOG = 600
 FIT_POINTS_TOTAL = 2000
 FIT_POINTS_TOTAL_QLOG = 600
 
-MIN_VEL = 7.0  # m/s (≈25 km/h). 도심/저속 수집률 ↑
-FRICTION_FACTOR = 1.5   # ~85% of data coverage
-FACTOR_SANITY = 0.3     # friction ±30%
-FRICTION_SANITY = 0.5
-STEER_MIN_THRESHOLD = 0.015
-MIN_FILTER_DECAY = 50
+MIN_VEL = 5.0  # m/s (≈18 km/h). 도심/저속 구간 커버 확대
+FRICTION_FACTOR = 1.35  # 마찰 과대 추정 완화
+FACTOR_SANITY = 0.6     # latAccelFactor 허용폭 확대(±60%)
+FRICTION_SANITY = 0.6   # friction 허용폭 확대(±60%)
+STEER_MIN_THRESHOLD = 0.010
+MIN_FILTER_DECAY = 40      # 필터 초기가속 약간 상향
 MAX_FILTER_DECAY = 250
-LAT_ACC_THRESHOLD = 2.5     # 완화(여전히 안전)
+LAT_ACC_THRESHOLD = 3.0     # 상한 완화
+LAT_ACC_MIN = 0.10          # 하한 추가: 직진 노이즈 컷
 
 STEER_BUCKET_BOUNDS = [
   (-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0),
@@ -319,13 +320,14 @@ class TorqueEstimator:
         # 포인트 수집 가드
         added_flag = 0
         if (not any(steer_override)) and (vego > MIN_VEL) and \
-           (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+                (abs(steer) > STEER_MIN_THRESHOLD) and \
+                (LAT_ACC_MIN <= abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           self.filtered_points.add_point(float(steer), float(lateral_acc))
           added_flag = 1
 
         # 파라미터 적합/필터 갱신
         latAF, latAO, fric = self.estimate_params()
-        live_valid = self.is_sane(latAF, latAO, fric) and (len(self.filtered_points) >= MIN_POINTS_TOTAL)
+        live_valid = (len(self.filtered_points) >= MIN_POINTS_TOTAL) or self.is_sane(latAF, latAO, fric)
         if not np.isnan(latAF):
           self.update_params({'latAccelFactor': latAF, 'latAccelOffset': latAO, 'frictionCoefficient': fric})
 
