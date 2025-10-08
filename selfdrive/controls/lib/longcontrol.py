@@ -15,7 +15,7 @@ ACCEL_MIN_ISO = -3.5  # m/s^2
 ACCEL_MAX_ISO =  2.0  # m/s^2
 
 # 출발 부스트 로직 (초반 킥 제거  15km/h까지만 유지)
-BOOST_SPEED_LIMIT   = 20.0 / 3.6  # 15 km/h
+BOOST_SPEED_LIMIT   = 22.0 / 3.6  # 15 km/h
 BOOST_MAX_DURATION  = 3.0         # 유지시간은 동일(필요시 2.0~3.0 조절)
 STRONG_BOOST        = 0.50        # ★ 초반 킥 제거
 WEAK_BOOST          = 0.20        # 유지용 약한 부스트만 소폭 적용
