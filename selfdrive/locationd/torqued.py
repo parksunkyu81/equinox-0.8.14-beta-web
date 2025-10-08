@@ -230,20 +230,11 @@ class TorqueEstimator:
   """
   def is_sane(self, latAccelFactor, latAccelOffset, friction):
     if any([val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, friction]]):
-      print("is_sane not in value ========================")
       return False
-    else:
-      print("self.min_friction ========================", self.min_friction)
-      print("friction ========================", friction)
-      print("self.max_friction ========================", self.max_friction)
-
-      print("self.min_lataccel_factor ========================", self.min_lataccel_factor)
-      print("latAccelFactor ========================", latAccelFactor)
-      print("self.max_lataccel_factor ========================", self.max_lataccel_factor)
     return (self.max_friction >= friction >= self.min_friction) and\
       (self.max_lataccel_factor >= latAccelFactor >= self.min_lataccel_factor)
 
-  
+
   def _log_row(self, row: dict):
     if not getattr(self, "_log_fh", None):
       return
@@ -286,16 +277,47 @@ class TorqueEstimator:
         active = False
         if (current_lkas_enable and abs(vego * 3.6) >= 10):  # LKAS ENABLE 동작 작동
           active = True
-        print("torque active ===========", active)
+        #print("torque active ===========", active)
         #if (not any(steer_override)) and (vego > MIN_VEL) and \
         #if active and (not any(steer_override)) and (vego > MIN_VEL) and \
         #        (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
         #  self.filtered_points.add_point(float(steer), float(lateral_acc))
 
+        # 포인트 수집 가드
+        added_flag = 0
         if (not any(steer_override)) and (vego > MIN_VEL) and \
                 (abs(steer) > STEER_MIN_THRESHOLD) and (abs(lateral_acc) <= LAT_ACC_THRESHOLD):
           self.filtered_points.add_point(float(steer), float(lateral_acc))
+          added_flag = 1
 
+          # 파라미터 적합/필터 갱신
+          p_est = self._fit_params()
+          live_valid = False
+          if len(self.filtered_points) >= MIN_POINTS_TOTAL and self._sane(p_est):
+            self._update_filters(p_est)
+            live_valid = True
+          else:
+            # 초기엔 서서히 필터로 수렴(0 근처)
+            self._update_filters(p_est)
+
+          # 버킷 문자열 업데이트
+          self.bucket_str = self._bucket_str()
+
+          # CSV 로깅(한 틱)
+          self._log_row({
+            't': time.time(), 'topic': 'LLK', 'vEgo': abs(vego * 3.6), 'steer': steer,
+            'yaw_rate': yaw_rate, 'roll': roll, 'lateral_acc': lateral_acc,
+            'active_all': int(True), 'override_any': int(steer_override), 'added': added_flag,
+            'points_total': len(self.filtered_points),
+            'latAF_f': self.filtered_params['latAccelFactor'].x,
+            'latAO_f': self.filtered_params['latAccelOffset'].x,
+            'fric_f': self.filtered_params['frictionCoefficient'].x,
+            'liveValid': int(live_valid),
+          })
+
+          # 4Hz 주기로 퍼블리시
+          if (self.rk.frame % 12) == 0:  # 50Hz/12 ≈ 4.16Hz
+            self.publish(live_valid)
 
   def get_msg(self, valid=True, with_points=False):
     msg = messaging.new_message('liveTorqueParameters')

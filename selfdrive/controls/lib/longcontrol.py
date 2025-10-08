@@ -204,16 +204,19 @@ class LongControl:
     boost_pct_eff = clip(self.boost_pct, -20.0, 20.0)
     # ★ 저속(1~15 km/h) 구간에서는 사용자 부스트 미적용
     v_kph_gate = CS.vEgo * 3.6
-    if 1.0 <= v_kph_gate <= 15.0:
+    if 0.0 <= v_kph_gate <= 5.0:
       boost_pct_eff = 0.0
-    # 가속()은 1.5%/pt, 감속(–)은 1.2%/pt로 분리해 체감 강화
-    gain_accel = clip(1.0 + (0.015 * boost_pct_eff), GAIN_MIN, GAIN_MAX)
-    gain_decel = clip(1.0 - (0.012 * boost_pct_eff), GAIN_MIN, GAIN_MAX)
+
+    # 단일 대칭 게인: +20 → 1.40배, –20 → 0.60배 (k=0.02)
+    gain_sym = clip(1.0 + 0.020 * boost_pct_eff, GAIN_MIN, GAIN_MAX)
+
+    # FF에 적용: 가속은 ×게인, 감속은 ÷게인(대칭)
     if a_target >= 0.0:
-      a_target *= gain_accel
+      a_target *= gain_sym
     else:
-      a_target *= gain_decel
-    # MPC 한계 보정(안전 상/하한)
+      a_target /= gain_sym
+
+    # 안전 상·하한 유지
     a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
 
     # =====================================
@@ -285,11 +288,11 @@ class LongControl:
       # 저속 가속감은 별도로 살짝 보정(중복증폭 방지 위해 10%)
       if output_accel > 0.0 and v_kph <= 20.0:
         output_accel = min(output_accel * 1.10, accel_max)
-      # 부호별 후단 게인: FF와 동일한 룰을 출력단에도 1회 적용
+      # --- Post-PID: 대칭 게인 1회 ---
       if output_accel >= 0.0:
-        output_accel = min(output_accel * gain_accel, accel_max)
+        output_accel = min(output_accel * gain_sym, accel_max)
       else:
-        output_accel = max(output_accel * gain_decel, self.pid.neg_limit)
+        output_accel = max(output_accel / gain_sym, self.pid.neg_limit)
 
     # 정지 의도(브레이크 제어)
     elif self.long_control_state == LongCtrlState.stopping:
