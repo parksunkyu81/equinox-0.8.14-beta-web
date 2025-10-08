@@ -73,9 +73,6 @@ class LongControl:
     self.v_pid = 0.0
     self.last_output_accel = 0.0
 
-    self._had_lead_prev = False
-    self._floor_until_s = 0.0
-
     # (미사용) 일부 외부 코드 호환 위해 유지
     self.df = DynamicFollow()
 
@@ -267,7 +264,7 @@ class LongControl:
       prevent_overshoot = (
         not self.CP.stoppingControl and
         CS.vEgo < 1.5 and
-        v_target_future < 0.5 and
+        v_target_future < 0.7 and
         v_target_future < self.v_pid
       )
       deadzone = interp(CS.vEgo, self.CP.longitudinalTuning.deadzoneBP,
@@ -313,17 +310,7 @@ class LongControl:
     now = sec_since_boot()
     has_lead = getattr(long_plan, "hasLead", False)
     sng_gate = (not CS.standstill) and (CS.vEgo < BOOST_SPEED_LIMIT) and (v_target > CS.vEgo + 0.05) and \
-               ((not has_lead) or (v_target_future > v_target + 0.10))
-
-    # 그레이스/바닥가속 자동 암
-    if has_lead and not getattr(self, "_had_lead_prev", False):
-      self._floor_until_s = now + 1.0  # 1.0s 유지
-    self._had_lead_prev = has_lead
-
-    # 정지→출발 휴리스틱(저속에서 목표가 상승)도 바닥가속 암
-    if (CS.vEgo * 3.6 < 8.0) and (v_target_future > CS.vEgo + 0.2):
-      self._floor_until_s = max(self._floor_until_s, now + 1.0)
-
+               ((not has_lead) or (v_target_future > CS.vEgo))
     if sng_gate:
       if not self.sng_boost_active:
         self.sng_boost_active = True
@@ -383,10 +370,6 @@ class LongControl:
       if CS.vEgo < v_target - 0.7 and output_accel > 0.0:
         want = max(output_accel, 0.30)  # 최소 가속 바닥 (m/s^2)
         output_accel = self._accel_cmd_prev + np.clip(want - self._accel_cmd_prev, -max_da, max_da)
-
-    # 최종 출력 직전: 바닥가속 강제(0.06 m/s^2)
-    if (now <= self._floor_until_s) and (output_accel < 0.06):
-      output_accel = 0.06
 
     # 내부 상태 갱신
     self._accel_cmd_prev = output_accel
