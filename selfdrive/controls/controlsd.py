@@ -396,8 +396,8 @@ class Controls:
         EB-first + Dynamic TR Control + Under-speed Assist (Equinox 1.6D tuned)
         - 콤마 페달(+), 브레이크 직접 제어 전제
         - minTR / globalDfMod 항상 적용
-        - 사용자 AccelBoost(감소 포함)는 항상 반영
-        - 언더스피드일 때만 자동부스트 추가 적용 (증가 방향만)
+        - 사용자 AccelBoost(감소 포함)는 평상시 반영, 단 언더스피드 중엔 하한 클램프로 과도 감소 제한
+        - 언더스피드일 때만 자동부스트(증가) 적용
         """
 
         # ---------- [STATE INIT] ----------
@@ -623,27 +623,31 @@ class Controls:
         under_kph = 0.0
         if v_target_kph is not None:
             under_kph = max(0.0, float(v_target_kph) - float(v_kph))
-        pos_drive = (raw_accel_in > 0.05)
 
-        # Equinox 1.6D: 부족 3kph+ & (세트 60kph+ 또는 10% 이상 부족) & +가속 의도 1.5s 지속
-        trigger = (under_kph >= 3.0) and (
-                    (v_target_kph or 0.0) >= 60.0 or (under_kph / max(1.0, (v_target_kph or 0.0))) > 0.10) and pos_drive
+        ratio = under_kph / max(1.0, float(v_target_kph or 0.0))
+        SEVERE_KPH, SEVERE_RATIO = 5.0, 0.12
+        MILD_KPH, MILD_RATIO = 2.0, 0.06
+
+        trigger = (under_kph >= MILD_KPH) and (ratio >= MILD_RATIO)
+        severe = (under_kph >= SEVERE_KPH) or (ratio >= SEVERE_RATIO)
+        delay_s = 0.7 if severe else 1.2
 
         if trigger:
             if self._under_asst_t0 < 0.0:
                 self._under_asst_t0 = now_s
-            if (now_s - self._under_asst_t0) >= 1.5:
+            if (now_s - self._under_asst_t0) >= delay_s:
                 self._under_asst_on = True
         else:
             self._under_asst_t0 = -1.0
-            if self._under_asst_on and (under_kph < 1.0 or not pos_drive):
+            if under_kph < 0.8:
                 self._under_asst_on = False
 
         if self._under_asst_on:
-            # 부족량(kph) 비례 자동 부스트(최대 +30%), EMA
-            target_scale = 1.0 + min(0.03 * under_kph, 0.30)  # 3%/kph, cap 30%
-            self._auto_boost_scale = 0.7 * getattr(self, "_auto_boost_scale", 1.0) + 0.3 * target_scale
-            engine_brake_on = False
+            # 부족량(kph) 비례 자동 부스트(최대 +30%), 심각시 반응 빠르게
+            target_scale = 1.0 + min(0.03 * under_kph, 0.30)
+            alpha = 0.5 if severe else 0.3  # EMA 가속
+            self._auto_boost_scale = (1.0 - alpha) * getattr(self, "_auto_boost_scale", 1.0) + alpha * target_scale
+            engine_brake_on = False  # EB 억제
         else:
             self._auto_boost_scale = 1.0
 
@@ -749,15 +753,21 @@ class Controls:
             if eb_level > 0:
                 engine_brake_on = True
 
-        # ---------- [PIPELINE: GAIN → BIAS → FLOOR → (USER BOOST) → SLEW → (AUTO BOOST) → CAP] ----------
+        # ---------- [PIPELINE: GAIN → BIAS] ----------
         after_gain = raw_accel_in * final_gain
         after_bias = after_gain - tr_ctrl_bias
         scaled_accel = after_bias
 
-        # 사용자 부스트(감소 <1.0)는 언제나(양가속일 때) 선반영
-        if scaled_accel > 0.0 and user_boost_scale < 1.0:
-            scaled_accel *= user_boost_scale
+        # ---------- [USER BOOST (after under-speed decision)] ----------
+        # 언더스피드일 땐 사용자 '감소'가 과도하게 힘을 누르지 않도록 하한 클램프
+        eff_user_scale = user_boost_scale
+        if self._under_asst_on and eff_user_scale < 1.0:
+            eff_user_scale = 0.95 if severe else max(0.90, eff_user_scale)
 
+        if scaled_accel > 0.0 and eff_user_scale != 1.0:
+            scaled_accel *= eff_user_scale
+
+        # 기본 바닥 보정
         if scaled_accel > 0.0:
             if (speed_err is not None) and (speed_err > SPEED_ERR_GATE):
                 scaled_accel = max(scaled_accel, ACCEL_FLOOR_LOSS)
@@ -775,11 +785,12 @@ class Controls:
         jerk_pos_scale = 1.0
         if (tr_error > TR_DEADBAND) and (v_kph > 40.0):
             jerk_pos_scale = 0.95
-        jerk_pos_eff = max(0.5, float(jerk_max) * float(jerk_pos_scale))
 
-        # 언더스피드 시 +가속 응답 약간 상향
+        # 언더스피드 시 양가속 저크 상향
         if self._under_asst_on:
-            jerk_pos_eff *= 1.10
+            jerk_pos_scale *= (1.20 if severe else 1.10)
+
+        jerk_pos_eff = max(0.5, float(jerk_max) * float(jerk_pos_scale))
 
         prev = self._to_float(self._accel_prev, 0.0)
         if scaled_accel >= prev:
@@ -789,6 +800,12 @@ class Controls:
 
         # a_max caps
         a_max, _ = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
+
+        # 언더스피드 시 상한 살짝 상향(안전 캡 2.2 m/s²)
+        if self._under_asst_on:
+            a_max *= (1.10 if severe else 1.05)
+            a_max = min(a_max, 2.2)
+
         if engine_brake_on:
             pos_scale_tbl = [1.00, 0.95, 0.90, 0.85]
             if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
@@ -804,11 +821,14 @@ class Controls:
         else:
             a_pos_max, a_neg_max = a_max, a_max
 
-        # (선택) 사용자 감소가 있다면 양가속 상한도 축소 (킥 저감) — 하한 0.60
+        # 사용자 '감소'가 있더라도 언더스피드 중에는 과도 축소 금지
         if user_boost_scale < 1.0:
-            a_pos_max *= max(0.60, user_boost_scale)
+            if self._under_asst_on:
+                a_pos_max *= max(0.95, user_boost_scale)  # 최소 0.95
+            else:
+                a_pos_max *= max(0.60, user_boost_scale)  # 평상시 동작
 
-        # 언더스피드일 때만 자동부스트(증가) 적용
+        # 자동부스트는 언더스피드에서만 증가 방향으로 적용
         under_spd = (speed_err is not None) and (speed_err > 0.5) and (after_bias > 0.0)
         final_boost_scale = auto_boost_scale if (self._under_asst_on and auto_boost_scale > 1.0) else 1.0
 
@@ -821,7 +841,7 @@ class Controls:
             else:
                 accel_boosted = self._slew_limit(target, accel_slewed, jerk_max, dt)
 
-            # EB 축소 상한을 하드캡까지 복원 (언더 유지력)
+            # EB 축소 상한을 하드캡까지 복원
             a_pos_boost_cap = max(a_pos_max, a_max)
             if a_pos_boost_cap > a_pos_max + 1e-6:
                 a_pos_max = a_pos_boost_cap
@@ -858,7 +878,8 @@ class Controls:
                     raw_accel_in, after_gain, tr_ctrl_bias, after_bias,
                     (jerk_max if isinstance(jerk_max, (int, float)) else ""), jerk_pos_eff, prev, accel_slewed,
                     a_max, a_pos_max, a_neg_max, accel_capped,
-                    boost_pct, user_boost_scale, auto_boost_scale, final_boost_scale,
+                    boost_pct, user_boost_scale, auto_boost_scale,
+                    (final_boost_scale if final_boost_scale != 1.0 else 1.0),
                     pos_hw_cap, pos_cap_restored, flags
                 ])
         except Exception:
