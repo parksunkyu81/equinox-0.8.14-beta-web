@@ -14,11 +14,6 @@ LongCtrlState = car.CarControl.Actuators.LongControlState
 ACCEL_MIN_ISO = -3.5  # m/s^2
 ACCEL_MAX_ISO =  2.0  # m/s^2
 
-# 출발 부스트 로직 (초반 킥 제거  15km/h까지만 유지)  ← accelBoost(사용자값)과 무관, 출발 편의 기능
-BOOST_SPEED_LIMIT   = 22.0 / 3.6  # 15 km/h
-BOOST_MAX_DURATION  = 3.0         # 유지시간은 동일(필요시 2.0~3.0 조절)
-STRONG_BOOST        = 0.50        # ★ 초반 킥 제거
-WEAK_BOOST          = 0.20        # 유지용 약한 부스트만 소폭 적용
 
 def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
                              v_target_future, brake_pressed, cruise_standstill, has_lead):
@@ -56,10 +51,10 @@ def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
 class LongControl:
   """
   - MPC FF(a_target) + PID로 구성
-  - accelBoost(사용자 가감속 부스터) 의존 로직은 전부 제거됨
+  - accelBoost(사용자 가감속 부스터) 의존 로직 제거
   - 저크 한계 → AgilityBump(스무딩) → Glide(코스팅 억제) → 최종 저크 한계 순서로 안정화
   - 무리드 시 간단한 크루즈 거버너로 과가속/지연을 줄임
-  - 출발(SNG) 부스트는 30km/h/3.0s 범위에서 안전 캡과 함께 동작
+  - ※ SNG(출발) 부스트 전면 제거
   """
   def __init__(self, CP):
     self.CP = CP
@@ -82,7 +77,6 @@ class LongControl:
     # accelBoost 제거: 관련 상태·파라미터 보유하지 않음
     self._accel_cmd_prev = 0.0
     self._last_params_read_t = 0.0
-    self.sng_boost_active = False
 
     # 상태 전이 보조
     self._last_state = LongCtrlState.off
@@ -166,18 +160,18 @@ class LongControl:
       v_target_future = 0.0
       a_target = 0.0
 
-    # === accelBoost 제거 구간 ===
-    # (과거) accelBoost 기반 FF 배율/게인 적용 삭제
-    # 안전 상·하한만 유지
+    # accelBoost 제거: 안전 상·하한만 유지
     a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
 
     # =====================================
     # PID 한계 설정 (accel_min을 neg_limit 하한으로도 반영)
     # =====================================
     accel_min, accel_max = accel_limits
-    if getattr(long_plan, "hasLead", False):   # 앞차 있는 경우
+    has_lead = getattr(long_plan, "hasLead", False)
+
+    if has_lead:   # 앞차 있는 경우
       neg_limit = -3.8
-    else:                                      # 앞차 없는 경우: 속도 20~80 km/h 구간 보간
+    else:          # 앞차 없는 경우: 속도 20~80 km/h 구간 보간
       v_kph = CS.vEgo * 3.6
       if v_kph <= 20:
         neg_limit = -3.8
@@ -198,7 +192,7 @@ class LongControl:
     self.long_control_state = long_control_state_trans(
       self.CP, active, self.long_control_state, CS.vEgo,
       v_target, v_target_future, CS.brakePressed, CS.cruiseState.standstill,
-      getattr(long_plan, "hasLead", False)
+      has_lead
     )
 
     state_changed = (prev_state != self.long_control_state)
@@ -209,7 +203,6 @@ class LongControl:
     if self.long_control_state == LongCtrlState.off or CS.gasPressed or CS.brakePressed:
       self.reset(CS.vEgo)
       output_accel = 0.0
-      self.sng_boost_active = False
 
     # 일반 추종(PID)
     elif self.long_control_state == LongCtrlState.pid:
@@ -246,30 +239,7 @@ class LongControl:
         self._stopping_reset_done = True
 
     # =====================================
-    # 3) SNG 가속 곡선 부스트 (출발 30 km/h 미만, accelBoost와 무관)
-    # =====================================
-    now = sec_since_boot()
-    has_lead = getattr(long_plan, "hasLead", False)
-    sng_gate = (not CS.standstill) and (CS.vEgo < BOOST_SPEED_LIMIT) and (v_target > CS.vEgo + 0.05) and \
-               ((not has_lead) or (v_target_future > CS.vEgo))
-    if sng_gate:
-      if not self.sng_boost_active:
-        self.sng_boost_active = True
-        self.sng_boost_start = now
-
-      t = now - self.sng_boost_start
-      if t < BOOST_MAX_DURATION:
-        boost_gain = STRONG_BOOST * np.sin((t / BOOST_MAX_DURATION) * (np.pi / 2))
-      else:
-        boost_gain = WEAK_BOOST
-
-      output_accel = min(output_accel + boost_gain, accel_max)  # 안전 캡
-      output_accel = min(output_accel, accel_max)                # 재확인(안전)
-    else:
-      self.sng_boost_active = False
-
-    # =====================================
-    # 3.5) Agility/Glide/Jerk 보정 (역할 분리 버전)
+    # 3) Agility/Glide/Jerk 보정 (SNG 제거 버전)
     # =====================================
     # JerkLimit 기반 한 주기 최대 Δa (최소 스텝 상향으로 답답함 완화)
     max_da = max(1.5 * DT_CTRL, self.jerk_limit * DT_CTRL)  # m/s^2 per tick
@@ -285,11 +255,10 @@ class LongControl:
       output_accel = self._accel_cmd_prev + alpha * (output_accel - self._accel_cmd_prev)
     # else: 저크 한계가 이미 타이트 → 추가 스무딩 생략
 
-    # (C) Glide: 목표 근처 '코스팅'에서만, SNG/강가속 이벤트 제외
+    # (C) Glide: 목표 근처 '코스팅'에서만
     v_err = self.v_pid - CS.vEgo
-    if (output_accel > 0.0 and not CS.brakePressed and not CS.gasPressed
-        and not CS.standstill and not self.sng_boost_active):
-      near_setpoint = abs(v_err) < 0.3       # 0.4 → 0.3
+    if (output_accel > 0.0 and not CS.brakePressed and not CS.gasPressed and not CS.standstill):
+      near_setpoint = abs(v_err) < 0.3
       small_ff      = a_target <= 0.3
       if near_setpoint and small_ff:
         glide_scale  = 1.0 - 0.25 * clip(self.glide_aggr, 0.0, 1.0)  # 35% → 25%
@@ -298,9 +267,9 @@ class LongControl:
         output_accel = self._accel_cmd_prev + np.clip(cand - self._accel_cmd_prev, -max_da, max_da)
 
     # (D) 최종 안전 레이어: Jerk limiter (항상 마지막에 1회)
-    relax = 1.2 if (getattr(long_plan, "hasLead", False) is False and (v_target - CS.vEgo) > 0.5) else 1.0
-    output_accel = self._accel_cmd_prev + np.clip(output_accel - self._accel_cmd_prev, -max_da * relax,
-                                                    max_da * relax)
+    relax = 1.2 if (not has_lead and (v_target - CS.vEgo) > 0.5) else 1.0
+    output_accel = self._accel_cmd_prev + np.clip(output_accel - self._accel_cmd_prev,
+                                                  -max_da * relax, max_da * relax)
 
     # === 앞차 없음일 때 크루즈 속도 거버너 =====================
     if not has_lead:
