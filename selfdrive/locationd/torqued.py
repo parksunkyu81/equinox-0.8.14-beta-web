@@ -244,18 +244,56 @@ class TorqueEstimator:
 
   # ===== 추정/업데이트 =====
   def estimate_params(self):
+    """
+    TLS(SVD) 기반 추정, 단 샘플 부족/특이행렬 시 OLS로 폴백
+    반환: (latAccelFactor=slope, latAccelOffset=offset, frictionCoefficient)
+    """
     points = self.filtered_points.get_points(self.fit_points)
-    if points is None or len(points) == 0:
+    if points is None or len(points) < 3:
       return (np.nan, np.nan, np.nan)
+
     try:
-      _, _, v = np.linalg.svd(points, full_matrices=False)
-      slope, offset = -v.T[0:2, 2] / v.T[2, 2]
-      _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
+      m, n = points.shape  # 기대형상: (N,3) with [steer, 1.0, lat_acc]
+      X = points[:, 0]
+      W = points[:, 1]
+      Y = points[:, 2]
+
+      use_tls = m >= 3
+      if use_tls:
+        # TLS: SVD on points (m x 3) → U(m x k), S(k), Vh(k x 3), k=min(m,3)
+        U, S, Vh = np.linalg.svd(points, full_matrices=False)
+        # k가 3 이상이어야 Vh.T[:,2] 접근 가능
+        if Vh.shape[0] >= 3:
+          denom = Vh.T[2, 2]
+          if abs(denom) > 1e-9:
+            slope, offset = -Vh.T[0:2, 2] / denom
+            # TLS 잔차를 이용한 friction
+            _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
+            friction_coeff = np.std(spread) * FRICTION_FACTOR
+            return float(slope), float(offset), float(friction_coeff)
+        # 여기 오면 차원/특이성 문제 → OLS 폴백
+
+      # OLS(가중치 지원): y = a*x + b
+      A = np.vstack([X, np.ones_like(X)]).T
+      # 가중치가 전부 1.0이면 일반 OLS, 아니면 가중 OLS
+      if np.any(np.isfinite(W)) and not np.allclose(W, 1.0):
+        sqrtw = np.sqrt(np.clip(W, 1e-6, None))
+        Aw = A * sqrtw[:, None]
+        Yw = Y * sqrtw
+        slope, offset = np.linalg.lstsq(Aw, Yw, rcond=None)[0]
+      else:
+        slope, offset = np.linalg.lstsq(A, Y, rcond=None)[0]
+
+      denom = np.sqrt(slope * slope + 1.0)
+      spread = (slope * X - Y + offset) / max(denom, 1e-6)
       friction_coeff = np.std(spread) * FRICTION_FACTOR
-    except np.linalg.LinAlgError as e:
-      cloudlog.exception(f"Error computing live torque params: {e}")
+
+    except Exception as e:
+      cloudlog.exception(f"Error computing live torque params (safe): {e}")
       slope = offset = friction_coeff = np.nan
+
     return float(slope), float(offset), float(friction_coeff)
+
 
   def update_params(self, params):
     # 서서히 decay 상향(응답성 → 안정성)
