@@ -396,7 +396,8 @@ class Controls:
         EB-first + Dynamic TR Control + Under-speed Assist (Equinox 1.6D tuned)
         - 콤마 페달(+), 브레이크 직접 제어 전제
         - minTR / globalDfMod 항상 적용
-        - 언덕 등 세트속도 미달 지속 시 자동으로 가속 파라미터 보조(저크/상한/부스트)
+        - 사용자 AccelBoost(감소 포함)는 항상 반영
+        - 언더스피드일 때만 자동부스트 추가 적용 (증가 방향만)
         """
 
         # ---------- [STATE INIT] ----------
@@ -440,8 +441,8 @@ class Controls:
                     'raw_accel_in', 'after_gain', 'tr_bias', 'after_bias',
                     'jerk_max', 'jerk_pos_eff', 'prev', 'slewed',
                     'a_max', 'a_pos_max', 'a_neg_max', 'accel_capped',
-                    'boost_pct', 'boost_scale', 'pos_hw_cap', 'pos_cap_restored',
-                    'flags'
+                    'boost_pct', 'user_boost', 'auto_boost', 'final_boost',
+                    'pos_hw_cap', 'pos_cap_restored', 'flags'
                 ])
             except Exception:
                 self._eb_dbg = {'fh': None, 'w': None, 'path': None}
@@ -463,7 +464,7 @@ class Controls:
             P = None
         eb_level = max(0, min(3, eb_level))
 
-        # AccelBoost 파라미터
+        # AccelBoost 파라미터 (사용자)
         def _get_float_param(name, default):
             try:
                 v = P.get(name, encoding="utf8")  # type: ignore
@@ -478,7 +479,7 @@ class Controls:
         except Exception:
             boost_pct = 0.0
         boost_pct = max(-20.0, min(20.0, float(boost_pct)))
-        boost_scale = 1.0 + 0.02 * boost_pct  # 0.60 ~ 1.40
+        user_boost_scale = 1.0 + 0.02 * boost_pct  # 0.60 ~ 1.40 (음수=감소)
 
         # 하드 페달 상한(추정)
         pos_hw_cap = 1.20
@@ -624,7 +625,7 @@ class Controls:
             under_kph = max(0.0, float(v_target_kph) - float(v_kph))
         pos_drive = (raw_accel_in > 0.05)
 
-        # Equinox 1.6D: 언덕/저출력 대응 — 부족 3kph+ & (세트 60kph+ 또는 10% 이상 부족) & +가속 의도 1.5s 지속
+        # Equinox 1.6D: 부족 3kph+ & (세트 60kph+ 또는 10% 이상 부족) & +가속 의도 1.5s 지속
         trigger = (under_kph >= 3.0) and (
                     (v_target_kph or 0.0) >= 60.0 or (under_kph / max(1.0, (v_target_kph or 0.0))) > 0.10) and pos_drive
 
@@ -639,16 +640,14 @@ class Controls:
                 self._under_asst_on = False
 
         if self._under_asst_on:
-            # 부족량(kph) 비례 자동 부스트(최대 +30%), EMA로 부드럽게
+            # 부족량(kph) 비례 자동 부스트(최대 +30%), EMA
             target_scale = 1.0 + min(0.03 * under_kph, 0.30)  # 3%/kph, cap 30%
             self._auto_boost_scale = 0.7 * getattr(self, "_auto_boost_scale", 1.0) + 0.3 * target_scale
-            # 언더스피드 중엔 EB로 인한 +가속 축소를 피하기 위해 EB 끔 방향
             engine_brake_on = False
         else:
             self._auto_boost_scale = 1.0
 
-        # 사용자 Boost와 자동 부스트 중 큰 값을 사용
-        boost_scale = max(boost_scale, self._auto_boost_scale)
+        auto_boost_scale = self._auto_boost_scale
 
         # ---------- [LEAD-LOSS & LAUNCH GUARD] ----------
         had_lead_prev = bool(self._had_lead_prev)
@@ -750,10 +749,14 @@ class Controls:
             if eb_level > 0:
                 engine_brake_on = True
 
-        # ---------- [PIPELINE: GAIN → BIAS → FLOOR → SLEW → BOOST → CAP] ----------
+        # ---------- [PIPELINE: GAIN → BIAS → FLOOR → (USER BOOST) → SLEW → (AUTO BOOST) → CAP] ----------
         after_gain = raw_accel_in * final_gain
         after_bias = after_gain - tr_ctrl_bias
         scaled_accel = after_bias
+
+        # 사용자 부스트(감소 <1.0)는 언제나(양가속일 때) 선반영
+        if scaled_accel > 0.0 and user_boost_scale < 1.0:
+            scaled_accel *= user_boost_scale
 
         if scaled_accel > 0.0:
             if (speed_err is not None) and (speed_err > SPEED_ERR_GATE):
@@ -801,22 +804,24 @@ class Controls:
         else:
             a_pos_max, a_neg_max = a_max, a_max
 
-        # 언더스피드 중엔 EB 축소 상한을 하드캡까지 복원
-        if self._under_asst_on:
-            a_pos_max = max(a_pos_max, a_max)
+        # (선택) 사용자 감소가 있다면 양가속 상한도 축소 (킥 저감) — 하한 0.60
+        if user_boost_scale < 1.0:
+            a_pos_max *= max(0.60, user_boost_scale)
 
-        # AccelBoost: 언더슈트 + 양가속시에만
+        # 언더스피드일 때만 자동부스트(증가) 적용
         under_spd = (speed_err is not None) and (speed_err > 0.5) and (after_bias > 0.0)
+        final_boost_scale = auto_boost_scale if (self._under_asst_on and auto_boost_scale > 1.0) else 1.0
+
         pos_cap_restored = 0
         accel_boosted = accel_slewed
-
-        if under_spd and (accel_slewed > 0.0) and (boost_scale != 1.0):
-            target = accel_slewed * boost_scale
+        if under_spd and (accel_slewed > 0.0) and (final_boost_scale > 1.0):
+            target = accel_slewed * final_boost_scale
             if target >= accel_slewed:
                 accel_boosted = self._slew_limit(target, accel_slewed, jerk_pos_eff, dt)
             else:
                 accel_boosted = self._slew_limit(target, accel_slewed, jerk_max, dt)
 
+            # EB 축소 상한을 하드캡까지 복원 (언더 유지력)
             a_pos_boost_cap = max(a_pos_max, a_max)
             if a_pos_boost_cap > a_pos_max + 1e-6:
                 a_pos_max = a_pos_boost_cap
@@ -825,7 +830,7 @@ class Controls:
         # 최종 캡
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_boosted))
 
-        # UI용 페달 스케일(선택)
+        # ---------- [UI용 페달 스케일(선택)] ----------
         try:
             self.comma_pedal = self._to_float(getattr(self, "comma_pedal", 0.0), 0.0) * final_gain
             if accel_capped > 0.0 and tr_error > TR_DEADBAND:
@@ -833,16 +838,16 @@ class Controls:
         except Exception:
             pass
 
-        # DEBUG CSV
+        # ---------- [DEBUG CSV WRITE] ----------
         try:
             if self._eb_dbg['w'] is not None:
                 flags = 0
                 if under_spd: flags |= 1
                 if tr_ctrl_bias > 0.0: flags |= 2
-                if (accel_slewed > a_pos_max) or (accel_slewed < -a_neg_max): flags |= 4
+                if (accel_slewed > a_pos_max) or (accel_slewed < -a_neg_max): flags |= 4  # CapApplied
                 if accel_slewed < scaled_accel: flags |= 8
                 if (self._v_target_cached is None) and (v_target_kph is None): flags |= 16
-                if under_spd and (boost_scale != 1.0): flags |= 32
+                if under_spd and (final_boost_scale > 1.0): flags |= 32
                 if getattr(self, "_under_asst_on", False): flags |= 64  # under-speed assist active
                 self._eb_dbg['w'].writerow([
                     now_s, v_kph, (speed_err if speed_err is not None else ""),
@@ -853,8 +858,8 @@ class Controls:
                     raw_accel_in, after_gain, tr_ctrl_bias, after_bias,
                     (jerk_max if isinstance(jerk_max, (int, float)) else ""), jerk_pos_eff, prev, accel_slewed,
                     a_max, a_pos_max, a_neg_max, accel_capped,
-                    boost_pct, boost_scale, pos_hw_cap, pos_cap_restored,
-                    flags
+                    boost_pct, user_boost_scale, auto_boost_scale, final_boost_scale,
+                    pos_hw_cap, pos_cap_restored, flags
                 ])
         except Exception:
             pass
