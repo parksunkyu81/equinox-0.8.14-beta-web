@@ -397,32 +397,23 @@ class Controls:
         - 콤마 페달(+), 브레이크 직접 제어 전제
         - minTR / globalDfMod 항상 적용
         - 사용자 AccelBoost(감소 포함)는 평상시 반영, 단 언더스피드 중엔 하한 클램프로 과도 감소 제한
-        - 언더스피드일 때만 자동부스트(증가) 적용
-        - 언덕 등 언더스피드 시 '페달 타깃'을 108%→최대 120%까지 자동 상승(hill_boost)
+        - 언더스피드일 때만 자동부스트(증가) + Hill pedal target(108%→최대 120%) 적용
         """
 
         # ---------- [STATE INIT] ----------
-        if not hasattr(self, "_eb_last_state"):
-            self._eb_last_state = False
-        if not hasattr(self, "_eb_release_t"):
-            self._eb_release_t = -1.0
+        if not hasattr(self, "_eb_last_state"): self._eb_last_state = False
+        if not hasattr(self, "_eb_release_t"): self._eb_release_t = -1.0
         if not hasattr(self, "_accel_prev"):
             self._accel_prev = self._to_float(getattr(actuators, "accel", 0.0), 0.0)
 
-        if not hasattr(self, "_had_lead_prev"):
-            self._had_lead_prev = False
-        if not hasattr(self, "_lead_loss_active"):
-            self._lead_loss_active = False
-        if not hasattr(self, "_lead_loss_t0"):
-            self._lead_loss_t0 = -1.0
+        if not hasattr(self, "_had_lead_prev"): self._had_lead_prev = False
+        if not hasattr(self, "_lead_loss_active"): self._lead_loss_active = False
+        if not hasattr(self, "_lead_loss_t0"): self._lead_loss_t0 = -1.0
 
-        if not hasattr(self, "_launch_active"):
-            self._launch_active = False
-        if not hasattr(self, "_launch_t0"):
-            self._launch_t0 = -1.0
+        if not hasattr(self, "_launch_active"): self._launch_active = False
+        if not hasattr(self, "_launch_t0"): self._launch_t0 = -1.0
 
-        if not hasattr(self, "_tr_i"):
-            self._tr_i = 0.0
+        if not hasattr(self, "_tr_i"): self._tr_i = 0.0
 
         # ---------- [DEBUG CSV INIT] ----------
         if not hasattr(self, "_eb_dbg"):
@@ -463,7 +454,6 @@ class Controls:
             P = None
         eb_level = max(0, min(3, eb_level))
 
-        # AccelBoost (사용자)
         def _get_float_param(name, default):
             try:
                 v = P.get(name, encoding="utf8")  # type: ignore
@@ -480,15 +470,16 @@ class Controls:
         boost_pct = max(-20.0, min(20.0, float(boost_pct)))
         user_boost_scale = 1.0 + 0.02 * boost_pct  # 0.60~1.40
 
-        # 콤마 페달 하드 상한(퍼센트): 120%
+        # 콤마 페달 하드 상한(%)
         pos_hw_cap = 1.20
 
+        # Level 0 => EB OFF
         if eb_level == 0:
             engine_brake_on = False
             self._eb_last_state = False
             self._eb_release_t = -1.0
 
-        # speed
+        # ego speed
         try:
             v_mps = self._to_float(getattr(self.car_state, "vEgo", getattr(self, "v_ego", 0.0)), 0.0)
         except Exception:
@@ -604,6 +595,36 @@ class Controls:
 
         lead_present, tr_s = _read_tr_info()
 
+        # ---------- [LEAD-LOSS & LAUNCH GUARD / CONSTANTS] ----------
+        # (※ 여기서 상수들을 정의해두어 아래에서 NameError가 나지 않게 함)
+        LEAD_LOSS_HOLD_S = 0.60
+        ACCEL_FLOOR_LOSS = 0.07
+
+        had_lead_prev = bool(self._had_lead_prev)
+        just_lost_lead = (had_lead_prev and not lead_present)
+        if just_lost_lead and ((speed_err is None) or (speed_err > 0.5) or (v_kph < 40.0)):
+            self._lead_loss_active = True
+            self._lead_loss_t0 = now_s
+        if self._lead_loss_active:
+            if (now_s - self._lead_loss_t0) > LEAD_LOSS_HOLD_S:
+                self._lead_loss_active = False
+
+        LAUNCH_MAX_S = 3.500
+        LAUNCH_ACCEL_FLOOR = 0.00
+        LAUNCH_V_EXIT_KPH = 20.0
+
+        launch_trigger = (v_kph < 1.0) and (
+                (lead_present and (speed_err is None or speed_err > 0.3)) or
+                (speed_err is not None and speed_err > 1.0)
+        )
+        if launch_trigger and (not self._launch_active):
+            self._launch_active = True
+            self._launch_t0 = now_s
+        if self._launch_active:
+            dur = now_s - self._launch_t0
+            if (dur > LAUNCH_MAX_S) or (v_kph > LAUNCH_V_EXIT_KPH):
+                self._launch_active = False
+
         # ---------- [UNDER-SPEED ASSIST] ----------
         if not hasattr(self, "_under_asst_on"):
             self._under_asst_on = False
@@ -631,7 +652,6 @@ class Controls:
             if under_kph < 0.8: self._under_asst_on = False
 
         if self._under_asst_on:
-            # 자동 부스트(최대 +30%), EMA
             target_scale = 1.0 + min(0.03 * under_kph, 0.30)
             alpha = 0.5 if severe else 0.3
             self._auto_boost_scale = (1.0 - alpha) * getattr(self, "_auto_boost_scale", 1.0) + alpha * target_scale
@@ -703,14 +723,14 @@ class Controls:
         after_bias = after_gain - tr_ctrl_bias
         scaled_accel = after_bias
 
-        # ---------- [USER BOOST (post under-speed decision)] ----------
+        # ---------- [USER BOOST] ----------
         eff_user_scale = user_boost_scale
         if self._under_asst_on and eff_user_scale < 1.0:
             eff_user_scale = 0.95 if severe else max(0.90, eff_user_scale)
         if scaled_accel > 0.0 and eff_user_scale != 1.0:
             scaled_accel *= eff_user_scale
 
-        # 바닥 보정
+        # ---------- [바닥 보정 / NOTE: ACCEL_FLOOR_LOSS 사용] ----------
         if scaled_accel > 0.0:
             if (speed_err is not None) and (speed_err > SPEED_ERR_GATE):
                 scaled_accel = max(scaled_accel, ACCEL_FLOOR_LOSS)
@@ -724,7 +744,6 @@ class Controls:
             _, jerk_max = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
         except Exception:
             jerk_max = 1.2
-
         jerk_pos_scale = 1.0
         if (tr_error > TR_DEADBAND) and (v_kph > 40.0):
             jerk_pos_scale = 0.95
@@ -740,8 +759,6 @@ class Controls:
 
         # ---------- [a_max caps + 언더스피드 헤드룸] ----------
         a_max, _ = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
-
-        # 언더스피드 시 상한 헤드룸 (기존 2.2 → 2.4 m/s^2 한도)
         if self._under_asst_on:
             a_max *= (1.12 if severe else 1.06)
             a_max = min(a_max, 2.4)
@@ -761,32 +778,27 @@ class Controls:
         else:
             a_pos_max, a_neg_max = a_max, a_max
 
-        # 사용자 감소가 있더라도 언더스피드 중엔 과도 축소 금지
         if user_boost_scale < 1.0:
             if self._under_asst_on:
                 a_pos_max *= max(0.95, user_boost_scale)
             else:
                 a_pos_max *= max(0.60, user_boost_scale)
 
-        # ---------- [HILL PEDAL TARGET: 108% → 최대 120%] ----------
-        # 언더스피드 부족량으로 페달 타깃을 선형 상승: 8kph 부족 시 120% 달성
-        HILL_BASE = 1.08  # 관측된 평상시 상한 근처
-        HILL_MAX = 1.20  # 하드 120%
-        HILL_FULL_KPH = 8.0  # 8kph 부족이면 120% 타깃
+        # ---------- [HILL PEDAL TARGET: 108% → 120%] ----------
+        HILL_BASE = 1.08
+        HILL_MAX = 1.20
+        HILL_FULL_KPH = 8.0
 
         hill_boost_scale = 1.0
         if self._under_asst_on and v_target_kph is not None:
             hill_target = HILL_BASE + (HILL_MAX - HILL_BASE) * max(0.0, min(1.0, under_kph / HILL_FULL_KPH))
-            # accel 측으로 환산(근사): 현재가 HILL_BASE 근처라 가정 → 요구 배율은 hill_target / HILL_BASE
             hill_boost_scale = max(1.0, hill_target / HILL_BASE)
 
-        # 자동부스트와 합성(증가 방향만)
         under_spd = (speed_err is not None) and (speed_err > 0.5) and (after_bias > 0.0)
         final_boost_scale = 1.0
         if under_spd:
             final_boost_scale = max(auto_boost_scale, hill_boost_scale)
 
-        # 강한 힐 부스트일 때, +가속 상한을 조금 더 보강(하드캡 내부)
         if final_boost_scale > 1.10 and self._under_asst_on:
             a_pos_max = max(a_pos_max, a_max * 1.12)
 
@@ -800,7 +812,6 @@ class Controls:
             else:
                 accel_boosted = self._slew_limit(target, accel_slewed, jerk_max, dt)
 
-            # EB 축소 상한을 a_max까지 복원
             a_pos_boost_cap = max(a_pos_max, a_max)
             if a_pos_boost_cap > a_pos_max + 1e-6:
                 a_pos_max = a_pos_boost_cap
@@ -808,12 +819,11 @@ class Controls:
 
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_boosted))
 
-        # ---------- [UI용 페달 스케일(선택)] ----------
+        # ---------- [UI 페달 표시(옵션)] ----------
         try:
             self.comma_pedal = self._to_float(getattr(self, "comma_pedal", 0.0), 0.0) * final_gain
             if accel_capped > 0.0 and tr_error > TR_DEADBAND:
                 self.comma_pedal *= 0.9
-            # 참고용: 목표 페달(디버그/오실로스코프)
             if self._under_asst_on:
                 self.comma_pedal_target = min(HILL_MAX, HILL_BASE + (HILL_MAX - HILL_BASE) * max(0.0, min(1.0,
                                                                                                           under_kph / HILL_FULL_KPH)))
@@ -822,7 +832,7 @@ class Controls:
         except Exception:
             pass
 
-        # ---------- [DEBUG CSV WRITE] ----------
+        # ---------- [DEBUG CSV] ----------
         try:
             if self._eb_dbg['w'] is not None:
                 flags = 0
