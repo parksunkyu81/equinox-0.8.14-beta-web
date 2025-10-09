@@ -398,6 +398,7 @@ class Controls:
         - minTR / globalDfMod 항상 적용
         - 사용자 AccelBoost(감소 포함) 실제 반영: 언더스피드에서도 최소 0.80까지 허용
         - 언더스피드 자동부스트(증가) + Hill pedal target(108%→120%)는 '증가 의도'일 때만 개입
+        - 정지→출발 시 1~20 km/h 구간 +15% 런치 부스트
         """
 
         # ---------- [STATE INIT] ----------
@@ -542,12 +543,12 @@ class Controls:
                 soft_gain = 0.95
 
         if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
-            eb_gain = 1.0;
-            soft_gain = 1.0;
+            eb_gain = 1.0
+            soft_gain = 1.0
             base_gain = max(1.0, base_gain)
 
         if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
-            eb_gain = 1.0;
+            eb_gain = 1.0
             base_gain = max(1.0, base_gain)
 
         final_gain = max(0.70, min(1.25, base_gain * eb_gain * soft_gain))
@@ -607,6 +608,11 @@ class Controls:
         LAUNCH_ACCEL_FLOOR = 0.00
         LAUNCH_V_EXIT_KPH = 20.0
 
+        # 런치(+15%) 범위
+        START_MIN_KPH = 1.0
+        START_MAX_KPH = 20.0
+        START_BOOST_SCALE = 1.15  # ★ 15% 상승, 고정
+
         had_lead_prev = bool(self._had_lead_prev)
         just_lost_lead = (had_lead_prev and not lead_present)
         if just_lost_lead and ((speed_err is None) or (speed_err > 0.5) or (v_kph < 40.0)):
@@ -620,7 +626,7 @@ class Controls:
                 (speed_err is not None and speed_err > 1.0)
         )
         if launch_trigger and (not self._launch_active):
-            self._launch_active = True;
+            self._launch_active = True
             self._launch_t0 = now_s
         if self._launch_active:
             dur = now_s - self._launch_t0
@@ -729,7 +735,7 @@ class Controls:
         # ---------- [USER BOOST 적용: 언더스피드에서도 최소 0.80까지 허용] ----------
         eff_user_scale = user_boost_scale
         if self._under_asst_on and eff_user_scale < 1.0:
-            eff_user_scale = max(0.80, eff_user_scale)  # 핵심 변경 ①
+            eff_user_scale = max(0.80, eff_user_scale)
         if scaled_accel > 0.0 and eff_user_scale != 1.0:
             scaled_accel *= eff_user_scale
 
@@ -750,7 +756,7 @@ class Controls:
         jerk_pos_scale = 1.0
         if (tr_error > TR_DEADBAND) and (v_kph > 40.0):
             jerk_pos_scale *= 0.95
-        # 언더스피드 응답 조정: 감소 의도면 둔화, 증가 의도면 소폭 상향 (핵심 변경 ②)
+        # 언더스피드 응답 보정
         if self._under_asst_on:
             if user_boost_scale < 1.0:
                 jerk_pos_scale *= 0.90
@@ -766,7 +772,6 @@ class Controls:
 
         # ---------- [a_max caps + 언더스피드 헤드룸] ----------
         a_max, _ = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
-        # 증가 의도일 때만 헤드룸 (핵심 변경 ③)
         if self._under_asst_on and user_boost_scale >= 1.0:
             a_max *= (1.06 if severe else 1.03)
             a_max = min(a_max, 2.4)
@@ -786,7 +791,7 @@ class Controls:
         else:
             a_pos_max, a_neg_max = a_max, a_max
 
-        # 사용자 감소 의도 실제 반영: 상한도 0.80까지 허용 (핵심 변경 ④)
+        # 사용자 감소 의도 실제 반영: 상한도 0.80까지 허용
         if user_boost_scale < 1.0:
             a_pos_max *= max(0.80, user_boost_scale)
 
@@ -799,21 +804,27 @@ class Controls:
             hill_target = HILL_BASE + (HILL_MAX - HILL_BASE) * max(0.0, min(1.0, under_kph / HILL_FULL_KPH))
             hill_boost_scale = max(1.0, hill_target / HILL_BASE)
 
-        # 자동부스트/힐부스트 최종 선택 (핵심 변경 ⑤)
+        # ---------- [FINAL BOOST SCALE] ----------
         under_spd = (speed_err is not None) and (speed_err > 0.5) and (after_bias > 0.0)
         if under_spd:
-            final_boost_scale = max(auto_boost_scale, hill_boost_scale) if user_boost_scale >= 1.0 else auto_boost_scale
+            base_boost = max(auto_boost_scale, hill_boost_scale) if user_boost_scale >= 1.0 else auto_boost_scale
         else:
-            final_boost_scale = 1.0
+            base_boost = 1.0
 
-        # 강한 부스트 시 약간의 상한 복원
-        if final_boost_scale > 1.10 and self._under_asst_on:
-            a_pos_max = max(a_pos_max, a_max * 1.12)
+        # 1~20 km/h 런치 고정 +15%
+        launch_boost_on = bool(self._launch_active) and (START_MIN_KPH <= v_kph <= START_MAX_KPH)
+        start_boost_scale = START_BOOST_SCALE if launch_boost_on else 1.0
+
+        final_boost_scale = max(base_boost, start_boost_scale)
+
+        # 강한 부스트 또는 런치 시 상한 복원
+        if (final_boost_scale > 1.10 and self._under_asst_on) or launch_boost_on:
+            a_pos_max = max(a_pos_max, a_max * 1.10)
 
         # ---------- [FINAL BOOST & CAP] ----------
         pos_cap_restored = 0
         accel_boosted = accel_slewed
-        if under_spd and (accel_slewed > 0.0) and (final_boost_scale > 1.0):
+        if (accel_slewed > 0.0) and (final_boost_scale > 1.0):
             target = accel_slewed * final_boost_scale
             if target >= accel_slewed:
                 accel_boosted = self._slew_limit(target, accel_slewed, jerk_pos_eff, dt)
@@ -848,7 +859,7 @@ class Controls:
                 if (accel_slewed > a_pos_max) or (accel_slewed < -a_neg_max): flags |= 4
                 if accel_slewed < scaled_accel: flags |= 8
                 if (self._v_target_cached is None) and (v_target_kph is None): flags |= 16
-                if under_spd and (final_boost_scale > 1.0): flags |= 32
+                if (final_boost_scale > 1.0): flags |= 32
                 if getattr(self, "_under_asst_on", False): flags |= 64
                 self._eb_dbg['w'].writerow([
                     now_s, v_kph, (speed_err if speed_err is not None else ""),
