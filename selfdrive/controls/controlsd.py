@@ -396,8 +396,9 @@ class Controls:
         EB-first + Dynamic TR Control + Under-speed Assist (Equinox 1.6D tuned)
         - 콤마 페달(+), 브레이크 직접 제어 전제
         - minTR / globalDfMod 항상 적용
-        - 언더스피드 자동부스트(증가) + Hill pedal target(108%→120%)는 '증가 의도'일 때만 개입
-        - 앞차 출발/무리드 출발: 1~20 km/h 구간 +15% 런치 부스트 (사용자 가속부스트 설정과 무관)
+        - 언더스피드 자동부스트 + Hill target(108%→120%)는 '증가 의도'일 때만 개입
+        - 앞차 출발/무리드 출발: 1~20 km/h 구간 +15% 런치 부스트(가속부스트 설정과 무관)
+        - 런치 시 TR/EB 억제, 저크 하한/상한 복원으로 초반 체감 보장
         """
 
         # ---------- [STATE INIT] ----------
@@ -414,7 +415,8 @@ class Controls:
         if not hasattr(self, "_launch_t0"): self._launch_t0 = -1.0
 
         if not hasattr(self, "_tr_i"): self._tr_i = 0.0
-        if not hasattr(self, "_v_prev_kph"): self._v_prev_kph = 0.0  # 정지→출발 엣지 검출
+        if not hasattr(self, "_v_prev_kph"): self._v_prev_kph = 0.0
+        if not hasattr(self, "_lead_drel_prev"): self._lead_drel_prev = None  # dRel 엣지용
 
         # ---------- [DEBUG CSV INIT] ----------
         if not hasattr(self, "_eb_dbg"):
@@ -430,12 +432,13 @@ class Controls:
                 self._eb_dbg['w'].writerow([
                     't', 'v_kph', 'speed_err', 'engine_brake_on', 'eb_level',
                     'base_gain', 'eb_gain', 'soft_gain', 'final_gain',
-                    'lead_present', 'tr_s', 'v_rel', 'desired_tr', 'tr_error',
+                    'lead_present', 'tr_s', 'v_rel', 'd_rel', 'desired_tr', 'tr_error',
                     'raw_accel_in', 'after_gain', 'tr_bias', 'after_bias',
                     'jerk_max', 'jerk_pos_eff', 'prev', 'slewed',
                     'a_max', 'a_pos_max', 'a_neg_max', 'accel_capped',
-                    'boost_pct', 'user_boost', 'auto_boost', 'hill_boost', 'start_boost', 'final_boost',
-                    'pos_hw_cap', 'pos_cap_restored', 'flags'
+                    'boost_pct', 'user_boost', 'auto_boost', 'hill_boost',
+                    'start_boost', 'final_boost', 'launch_active', 'lead_depart_reason',
+                    'accel_floor_used', 'pos_cap_restored', 'flags'
                 ])
             except Exception:
                 self._eb_dbg = {'fh': None, 'w': None, 'path': None}
@@ -471,7 +474,7 @@ class Controls:
         boost_pct = max(-20.0, min(20.0, float(boost_pct)))
         user_boost_scale = 1.0 + 0.02 * boost_pct  # 0.60~1.40
 
-        pos_hw_cap = 1.20
+        pos_hw_cap = 1.20  # (정보용, 실제 캡에는 미사용)
 
         if eb_level == 0:
             engine_brake_on = False
@@ -548,9 +551,9 @@ class Controls:
         if user_boost_scale < 1.0:
             final_gain = min(final_gain, 1.15)
 
-        # ---------- [LEAD/TR READ (+vRel)] ----------
+        # ---------- [LEAD/TR READ (+vRel, dRel)] ----------
         def _read_tr_info():
-            lead_present, tr, v_rel = False, None, None
+            lead_present, tr, v_rel, d_rel = False, None, None, None
             try:
                 dfd = self.sm.get('dynamicFollowData', None)
                 if dfd is not None:
@@ -573,6 +576,8 @@ class Controls:
                         if d_rel is None and isinstance(lead, dict): d_rel = lead.get('dRel', None)
                         v_rel = getattr(lead, 'vRel', None)
                         if v_rel is None and isinstance(lead, dict): v_rel = lead.get('vRel', None)
+                        d_rel = float(d_rel) if d_rel is not None else None
+                        v_rel = float(v_rel) if v_rel is not None else None
                         if v_mps > 0.3 and (d_rel is not None):
                             if tr is None: tr = max(0.0, float(d_rel) / max(1e-3, v_mps))
                             lead_present = True
@@ -591,9 +596,9 @@ class Controls:
                     break
                 except Exception:
                     pass
-            return lead_present, tr, v_rel
+            return lead_present, tr, v_rel, d_rel
 
-        lead_present, tr_s, v_rel = _read_tr_info()
+        lead_present, tr_s, v_rel, d_rel = _read_tr_info()
 
         # ---------- [CONSTANTS & LAUNCH/LEAD-LOSS] ----------
         LEAD_LOSS_HOLD_S = 0.60
@@ -602,11 +607,10 @@ class Controls:
         LAUNCH_ACCEL_FLOOR = 0.00
         LAUNCH_V_EXIT_KPH = 20.0
 
-        # 런치(+15%) 범위/스케일 & 시작 가속 바닥(앞차 출발시 즉시 출발 보장)
         START_MIN_KPH = 1.0
         START_MAX_KPH = 20.0
         START_BOOST_SCALE = 1.15
-        LEAD_START_ACCEL_FLOOR = 0.12  # m/s^2, 앞차 출발시 최소 가속
+        LEAD_START_ACCEL_FLOOR = 0.12  # m/s^2
 
         had_lead_prev = bool(self._had_lead_prev)
         just_lost_lead = (had_lead_prev and not lead_present)
@@ -616,8 +620,15 @@ class Controls:
         if self._lead_loss_active and ((now_s - self._lead_loss_t0) > LEAD_LOSS_HOLD_S):
             self._lead_loss_active = False
 
-        # 앞차 출발 감지(우리는 거의 정지, vRel>0)
-        lead_departed_now = (lead_present and v_kph < 1.0 and (v_rel is not None) and (float(v_rel) > 0.20))
+        # 앞차 출발 감지(우리는 정지 근처): vRel>0 또는 dRel 증가
+        vrel_go = (v_rel is not None) and (float(v_rel) > 0.05)  # 민감도 ↑
+        drel_go = False
+        try:
+            if (self._lead_drel_prev is not None) and (d_rel is not None):
+                drel_go = (float(d_rel) - float(self._lead_drel_prev) > 0.30)
+        except Exception:
+            drel_go = False
+        lead_departed_now = (lead_present and v_kph < 1.0 and (vrel_go or drel_go))
         just_departed = (self._v_prev_kph < 0.5 and v_kph >= 1.0)
 
         if (lead_departed_now or just_departed) and (not self._launch_active):
@@ -728,7 +739,7 @@ class Controls:
 
         # ---------- [USER BOOST 처리] ----------
         eff_user_scale = user_boost_scale
-        # ★ 앞차 출발/런치 구간에서는 사용자 설정 무시 (항상 1.0)
+        # 런치 구간에서는 사용자 설정 무시
         if self._launch_active and (v_kph <= START_MAX_KPH):
             eff_user_scale = 1.0
         elif self._under_asst_on and eff_user_scale < 1.0:
@@ -737,15 +748,23 @@ class Controls:
             scaled_accel *= eff_user_scale
 
         # ---------- [바닥 보정] ----------
+        accel_floor_used = 0
         if (self._launch_active and v_kph < START_MAX_KPH):
-            scaled_accel = max(scaled_accel, LEAD_START_ACCEL_FLOOR)
+            if scaled_accel < LEAD_START_ACCEL_FLOOR:
+                scaled_accel = LEAD_START_ACCEL_FLOOR;
+                accel_floor_used = 1
         if scaled_accel > 0.0:
             if (speed_err is not None) and (speed_err > SPEED_ERR_GATE):
-                scaled_accel = max(scaled_accel, ACCEL_FLOOR_LOSS)
+                if scaled_accel < ACCEL_FLOOR_LOSS:
+                    scaled_accel = ACCEL_FLOOR_LOSS;
+                    accel_floor_used = 1
             if self._launch_active:
-                scaled_accel = max(scaled_accel, LAUNCH_ACCEL_FLOOR)
+                if scaled_accel < LAUNCH_ACCEL_FLOOR:
+                    scaled_accel = LAUNCH_ACCEL_FLOOR
             if getattr(self, "_lead_loss_active", False):
-                scaled_accel = max(scaled_accel, ACCEL_FLOOR_LOSS)
+                if scaled_accel < ACCEL_FLOOR_LOSS:
+                    scaled_accel = ACCEL_FLOOR_LOSS;
+                    accel_floor_used = 1
 
         # ---------- [Slew/Jerk] ----------
         try:
@@ -763,7 +782,8 @@ class Controls:
         if self._launch_active and (START_MIN_KPH <= v_kph <= START_MAX_KPH):
             jerk_pos_scale *= 1.45  # 런치 응답 강화
 
-        jerk_pos_eff = max(0.5, float(jerk_max) * float(jerk_pos_scale))
+        # ★ 런치 체감 보장: 저크 하한 상향
+        jerk_pos_eff = max(0.85, float(jerk_max) * float(jerk_pos_scale))
 
         prev = self._to_float(self._accel_prev, 0.0)
         if scaled_accel >= prev:
@@ -777,9 +797,10 @@ class Controls:
             a_max *= (1.06 if severe else 1.03)
             a_max = min(a_max, 2.4)
 
-        # 런치 중에는 EB 억제 효과 줄이기
+        # 런치 중에는 EB/ TR 바이어스 영향 최소화
         if self._launch_active and (v_kph <= START_MAX_KPH):
             engine_brake_on = False
+            tr_ctrl_bias = 0.0  # 명시적으로 제거
 
         if engine_brake_on:
             pos_scale_tbl = [1.00, 0.95, 0.90, 0.85]
@@ -796,7 +817,7 @@ class Controls:
         else:
             a_pos_max, a_neg_max = a_max, a_max
 
-        # 사용자 감소 상한 적용은 런치 구간에서는 무시
+        # 사용자 감소 상한 적용(런치에서는 무시)
         if (user_boost_scale < 1.0) and not (self._launch_active and v_kph <= START_MAX_KPH):
             a_pos_max *= max(0.80, user_boost_scale)
 
@@ -822,12 +843,15 @@ class Controls:
         # 부스트 합성: 최소 15% 보장(런치), 과중첩 방지
         final_boost_scale = max(base_boost, start_boost_scale)
 
-        # 강한 부스트/런치 시 상한 복원(체감 확보)
-        if (final_boost_scale > 1.10 and self._under_asst_on) or launch_boost_on:
-            a_pos_max = max(a_pos_max, a_max * 1.18)
+        # 강한 부스트/런치 시 상한 복원 (절대 상한 병행)
+        pos_cap_restored = 0
+        if (final_boost_scale > 1.10) or launch_boost_on:
+            new_cap = min(2.0, a_max * 1.20)
+            if new_cap > a_pos_max + 1e-6:
+                a_pos_max = new_cap
+                pos_cap_restored = 1
 
         # ---------- [FINAL BOOST & CAP] ----------
-        pos_cap_restored = 0
         accel_boosted = accel_slewed
         if (accel_slewed > 0.0) and (final_boost_scale > 1.0):
             target = accel_slewed * final_boost_scale
@@ -835,11 +859,6 @@ class Controls:
                 accel_boosted = self._slew_limit(target, accel_slewed, jerk_pos_eff, dt)
             else:
                 accel_boosted = self._slew_limit(target, accel_slewed, jerk_max, dt)
-
-            a_pos_boost_cap = max(a_pos_max, a_max)
-            if a_pos_boost_cap > a_pos_max + 1e-6:
-                a_pos_max = a_pos_boost_cap
-                pos_cap_restored = 1
 
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_boosted))
 
@@ -867,19 +886,21 @@ class Controls:
                 if (self._v_target_cached is None) and (v_target_kph is None): flags |= 16
                 if (final_boost_scale > 1.0): flags |= 32
                 if getattr(self, "_under_asst_on", False): flags |= 64
+                lead_depart_reason = ("vRel" if vrel_go else ("dRel" if drel_go else ""))
                 self._eb_dbg['w'].writerow([
                     now_s, v_kph, (speed_err if speed_err is not None else ""),
                     int(engine_brake_on), eb_level,
                     base_gain, eb_gain, soft_gain, final_gain,
                     int(lead_present), (tr_s if tr_s is not None else ""), (v_rel if v_rel is not None else ""),
-                    desired_tr, tr_error,
+                    (d_rel if d_rel is not None else ""), desired_tr, tr_error,
                     raw_accel_in, after_gain, tr_ctrl_bias, after_bias,
                     (jerk_max if isinstance(jerk_max, (int, float)) else ""), jerk_pos_eff, prev, accel_slewed,
                     a_max, a_pos_max, a_neg_max, accel_capped,
                     boost_pct, user_boost_scale, auto_boost_scale, hill_boost_scale,
                     (start_boost_scale if start_boost_scale != 1.0 else 1.0),
                     (final_boost_scale if final_boost_scale != 1.0 else 1.0),
-                    pos_hw_cap, pos_cap_restored, flags
+                    int(bool(self._launch_active and (v_kph <= START_MAX_KPH))), lead_depart_reason,
+                    int(accel_floor_used), pos_cap_restored, flags
                 ])
         except Exception:
             pass
@@ -890,6 +911,7 @@ class Controls:
         self._eb_last_state = bool(engine_brake_on)
         self._had_lead_prev = bool(lead_present)
         self._v_prev_kph = float(v_kph)
+        self._lead_drel_prev = float(d_rel) if d_rel is not None else self._lead_drel_prev
 
     # ================== EB 함수 종료 ======================================== #
 
