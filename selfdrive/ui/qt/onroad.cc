@@ -1634,7 +1634,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
 
   // --- bucket points ---
   const char* bucketPointsStr = controls_state.getBucketPoints().cStr();
-  QString bucketStr = QString("[Bucket Points] %1").arg(bucketPointsStr);
+  QString bucketStr = QString("[Bucket Points] \n %1").arg(bucketPointsStr);
 
   // --- accel_profile, distance_profile ---
   QString accel_profile = QString::fromStdString(controls_state.getAccelProfile());
