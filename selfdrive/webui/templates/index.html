@@ -293,7 +293,7 @@ input, select, textarea, button {
 
 <div class="section-box" id="dar_section" style="display:none;">
   <div class="header-inline">
-    <h2 style="margin:0;">거리 선행 조정 (-20% ~ +20%)</h2>
+    <h2 style="margin:0;">거리 선행 조정 (-40% ~ +40%)</h2>
     <span id="dar_value" class="value-right" style="font-weight:700;">0%</span>
   </div>
 
@@ -302,8 +302,8 @@ input, select, textarea, button {
     <input
       type="range"
       id="distanceAdvanceRatio_slider"
-      min="-20"
-      max="20"
+      min="-40"
+      max="40"
       step="1"
       aria-label="거리 선행 조정 (DistanceAdvanceRatio)"
     >
@@ -311,8 +311,8 @@ input, select, textarea, button {
   </div>
   <!-- <div class="small">* 따라가기 응답 (음수=보수적, 양수=민첩)</div> -->
   <div style="font-size:14px; display:flex; justify-content:space-between;">
-      <span style="color:red;">-20%: 매우 보수적</span>
-      <span style="color:green;">+20%: 매우 민첩</span>
+      <span style="color:red;">-40%: 매우 보수적</span>
+      <span style="color:green;">+40%: 매우 민첩</span>
   </div>
 </div>
 
@@ -1199,8 +1199,8 @@ function applyProfile(name, categoryHint=null){
 }
 
 // ===== distanceAdvanceRatio (DAR) =====
-const DAR_MIN = -20;
-const DAR_MAX =  20;
+const DAR_MIN = -40;
+const DAR_MAX =  40;
 
 function clampInt(n, min, max){ return Math.min(max, Math.max(min, (parseInt(n,10)||0))); }
 function signedPercent(n){ return (n>0? `+${n}%` : `${n}%`); }

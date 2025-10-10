@@ -79,7 +79,7 @@ RG_AHEAD_M            = 20  # 진행방향 앞쪽 샘플 거리(m)
 RG_MAJ_DIST           = (40, 100, 200)  # 다수결 샘플 지점들(±m)
 
 # === Distance Advance (TR/DF 전역 보정) ===
-# NOTE: 실제 적용은 Params의 DistanceAdvanceRatio(-20~+20, %)로 제어합니다.
+# NOTE: 실제 적용은 Params의 DistanceAdvanceRatio(-40~+40, %)로 제어합니다.
 DISTANCE_ADVANCE_RATIO = 1.00  # (구버전 상수; 현재는 사용하지 않음)
 # ===============================================================================#
 
@@ -679,7 +679,7 @@ DEFAULTS = {
     "DynTR_MaxDeltaUrban": "0.80",
 
     "EngineBrakeLevel": 0,  # 0~3, 기본 0
-    "DistanceAdvanceRatio": 0, # ▼ -20 ~ +20 (기본 0 = 변화 없음) [단위: %포인트]
+    "DistanceAdvanceRatio": 0, # ▼ -40 ~ +40 (기본 0 = 변화 없음) [단위: %포인트]
 }
 
 # === Driver Personality (0.0 ~ 1.0) ===
@@ -2794,13 +2794,13 @@ def update_json():
                 data[mapped] = str(iv)
                 put_param_safe(mapped, iv)  # ★ 반드시 put
 
-            # ▼ 추가: DistanceAdvanceRatio -20~+20
+            # ▼ 추가: DistanceAdvanceRatio -40~+40
             elif mapped == "DistanceAdvanceRatio":
                 try:
                     iv = int(float(value))
                 except Exception:
                     iv = 0
-                iv = -20 if iv < -20 else (20 if iv > 20 else iv)
+                iv = -40 if iv < -40 else (40 if iv > 40 else iv)
                 data[mapped] = iv
                 put_param_safe(mapped, iv)
 
@@ -3020,7 +3020,7 @@ def update_params():
                     iv = int(float(val))
                 except Exception:
                     iv = 0
-                iv = -20 if iv < -20 else (20 if iv > 20 else iv)  # -20~+20
+                iv = -40 if iv < -40 else (40 if iv > 40 else iv)  # -40~+40
                 data[key] = iv
                 put_param_safe("DistanceAdvanceRatio", iv)
 
