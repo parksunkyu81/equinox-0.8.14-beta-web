@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-통합 torqued.py (개선본)
+통합 torqued.py (개선본 · 2025-10-10)
 - 버킷 유효성 판단 버그 수정(AND -> OR)
-- HB(하트비트) 중복 로깅 방지
+- HB(하트비트) 중복 로깅 방지(1Hz 스로틀)
 - dict 순서 의존 제거
 - 필터 업데이트/예외 보호 강화
 - 수집 가드 로직 가독성/안정성 개선
+- 도심 친화 수집 완화 및 0축(스티어≈0) 노이즈 억제 추가
+- 적응형 decay(변동성 기반) 옵션 추가
 """
 
 import os
@@ -25,22 +27,24 @@ from selfdrive.swaglog import cloudlog
 from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 
 # =========================
-# 설정 상수(도심 친화 완화)
+# 설정 상수 (도심 친화 · 안정성 향상)
 # =========================
 HISTORY = 5  # secs
 POINTS_PER_BUCKET = 1500
-MIN_POINTS_TOTAL = 4000
+MIN_POINTS_TOTAL = 3200          # was 4000
 MIN_POINTS_TOTAL_QLOG = 600
-FIT_POINTS_TOTAL = 2000
+FIT_POINTS_TOTAL = 1500          # was 2000
 FIT_POINTS_TOTAL_QLOG = 600
 
-MIN_VEL = 5.0            # m/s (≈18 km/h)
-FRICTION_FACTOR = 1.35   # 마찰 과대 추정 완화
-FACTOR_SANITY = 0.6      # latAccelFactor 허용폭(±60%)
-FRICTION_SANITY = 0.6    # friction 허용폭(±60%)
-STEER_MIN_THRESHOLD = 0.010
-MIN_FILTER_DECAY = 40
-MAX_FILTER_DECAY = 250
+MIN_VEL = 4.0                    # m/s (≈14.4 km/h) was 5.0
+FRICTION_FACTOR = 1.35           # 마찰 과대 추정 완화 스케일
+FACTOR_SANITY = 0.6              # latAccelFactor 허용폭(±60%)
+FRICTION_SANITY = 0.7            # was 0.6, 마찰 허용폭(±70%)
+STEER_MIN_THRESHOLD = 0.007      # was 0.010
+
+MIN_FILTER_DECAY = 50            # was 40
+MAX_FILTER_DECAY = 320           # was 250
+
 LAT_ACC_THRESHOLD = 3.0
 LAT_ACC_MIN = 0.10
 
@@ -49,16 +53,16 @@ STEER_BUCKET_BOUNDS = [
   (-0.5, -0.3), (-0.3, -0.2), (-0.2, -0.1), (-0.1, 0),
   (0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.5)
 ]
-MIN_BUCKET_POINTS = np.array([100, 300, 500, 500, 500, 500, 300, 100])
+MIN_BUCKET_POINTS = np.array([ 60, 250, 380, 380, 380, 380, 250,  60 ])  # 완화
 
 MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # secs
 
-VERSION = 1  # bump to invalidate old caches
+VERSION = 2  # bump to invalidate old caches
 
 
-def slope2rot(slope):
+def slope2rot(slope: float) -> np.ndarray:
   s2 = slope * slope
   inv = 1.0 / np.sqrt(s2 + 1.0)
   sin = np.sqrt(s2) * inv
@@ -90,14 +94,13 @@ class PointBuckets:
     self.min_points_total = int(min_points_total)
 
   def bucket_lengths(self):
-    # 키 순서 고정: self.x_bounds 순회
     return [len(self.buckets[b]) for b in self.x_bounds]
 
   def __len__(self):
     return sum(self.bucket_lengths())
 
   def is_valid(self):
-    # 총점 또는 각 버킷 최소점수 충족 둘 중 하나면 valid
+    # 총점 또는 각 버킷 최소점수 충족 둘 중 하나면 valid (완화)
     total_ok = (self.__len__() >= self.min_points_total)
     bucket_ok = all(len(self.buckets[b]) >= self.buckets_min_points[b] for b in self.x_bounds)
     return total_ok or bucket_ok
@@ -205,6 +208,9 @@ class TorqueEstimator:
     }
 
     self.bucket_str = ""
+    # 변동성 기반 적응형 decay용 히스토리
+    self._lataf_hist = deque(maxlen=300)
+    self._fric_hist = deque(maxlen=300)
 
   def _init_logger(self):
     self._log_dir = os.environ.get('LTP_LOG_DIR', '/data/openpilot/ltp_logs')
@@ -253,16 +259,14 @@ class TorqueEstimator:
       return (np.nan, np.nan, np.nan)
 
     try:
-      m, n = points.shape  # 기대형상: (N,3) with [steer, 1.0, lat_acc]
+      m, n = points.shape  # (N,3) with [steer, 1.0, lat_acc]
       X = points[:, 0]
       W = points[:, 1]
       Y = points[:, 2]
 
       use_tls = m >= 3
       if use_tls:
-        # TLS: SVD on points (m x 3) → U(m x k), S(k), Vh(k x 3), k=min(m,3)
         U, S, Vh = np.linalg.svd(points, full_matrices=False)
-        # k가 3 이상이어야 Vh.T[:,2] 접근 가능
         if Vh.shape[0] >= 3:
           denom = Vh.T[2, 2]
           if abs(denom) > 1e-9:
@@ -271,11 +275,8 @@ class TorqueEstimator:
             _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
             friction_coeff = np.std(spread) * FRICTION_FACTOR
             return float(slope), float(offset), float(friction_coeff)
-        # 여기 오면 차원/특이성 문제 → OLS 폴백
-
-      # OLS(가중치 지원): y = a*x + b
+      # OLS(가중치 지원)
       A = np.vstack([X, np.ones_like(X)]).T
-      # 가중치가 전부 1.0이면 일반 OLS, 아니면 가중 OLS
       if np.any(np.isfinite(W)) and not np.allclose(W, 1.0):
         sqrtw = np.sqrt(np.clip(W, 1e-6, None))
         Aw = A * sqrtw[:, None]
@@ -294,15 +295,27 @@ class TorqueEstimator:
 
     return float(slope), float(offset), float(friction_coeff)
 
+  def _adaptive_decay_step(self):
+    """변동성(latAF/마찰) 기반으로 decay를 완만히 조정"""
+    try:
+      def _std(x):
+        arr = np.array(x, dtype=float)
+        if arr.size < 30: return 0.0
+        return float(np.nanstd(arr))
+      vol = max(_std(self._lataf_hist), _std(self._fric_hist))
+      # 안정(vol<0.02) → 느림(큰 decay), 불안정(vol>0.06) → 빠름(작은 decay)
+      target = np.clip(np.interp(vol, [0.02, 0.06], [220, 80]), 80, 320)
+      self.decay = float(np.clip(0.9*self.decay + 0.1*target, MIN_FILTER_DECAY, MAX_FILTER_DECAY))
+    except Exception:
+      pass
 
   def update_params(self, params):
-    # 서서히 decay 상향(응답성 → 안정성)
+    # 서서히 decay 상향(응답성 → 안정성) + 적응형 보정
     self.decay = float(min(self.decay + DT_MDL, MAX_FILTER_DECAY))
     for param, value in params.items():
       if param in self.filtered_params and value is not None and not np.isnan(value):
         try:
           self.filtered_params[param].update(float(value))
-          # 구현체 차이 보호
           try:
             self.filtered_params[param].update_alpha(self.decay)
           except Exception:
@@ -310,6 +323,8 @@ class TorqueEstimator:
               self.filtered_params[param].k = self.decay
         except Exception:
           pass
+    # decay를 변동성에 맞춰 소폭 재조정
+    self._adaptive_decay_step()
 
   def is_sane(self, latAccelFactor, latAccelOffset, friction):
     if any([val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, friction]]):
@@ -357,19 +372,36 @@ class TorqueEstimator:
         steer = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque']))
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
 
-        # 수집 가드
+        # ===== 0축 노이즈 억제(소조향) =====
+        # 스티어가 매우 작을 때, 모델 기반 lat_acc와 크게 어긋나면 skip
         added_flag = 0
-        if (not bool(np.any(steer_override))) and (vego > MIN_VEL) and \
-           (abs(steer) > STEER_MIN_THRESHOLD) and \
-           (LAT_ACC_MIN <= abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-          self.filtered_points.add_point(steer, lateral_acc)
-          added_flag = 1
+        if abs(steer) < 0.02:
+          model_latacc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+          if abs(lateral_acc - model_latacc) > 0.25:
+            # 노이즈로 간주하고 학습 제외
+            pass
+          else:
+            if (not bool(np.any(steer_override))) and (vego > MIN_VEL) and \
+               (abs(steer) > STEER_MIN_THRESHOLD) and \
+               (LAT_ACC_MIN <= abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+              self.filtered_points.add_point(steer, lateral_acc)
+              added_flag = 1
+        else:
+          # 일반 수집 가드
+          if (not bool(np.any(steer_override))) and (vego > MIN_VEL) and \
+             (abs(steer) > STEER_MIN_THRESHOLD) and \
+             (LAT_ACC_MIN <= abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+            self.filtered_points.add_point(steer, lateral_acc)
+            added_flag = 1
 
         # 파라미터 추정/필터 갱신
         latAF, latAO, fric = self.estimate_params()
         live_valid = (len(self.filtered_points) >= self.min_points_total) or self.is_sane(latAF, latAO, fric)
         if not np.isnan(latAF):
           self.update_params({'latAccelFactor': latAF, 'latAccelOffset': latAO, 'frictionCoefficient': fric})
+          # 적응형 decay용 히스토리 축적
+          self._lataf_hist.append(self.filtered_params['latAccelFactor'].x)
+          self._fric_hist.append(self.filtered_params['frictionCoefficient'].x)
 
         self.bucket_str = self.filtered_points.show_bucket_status()
 
