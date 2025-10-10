@@ -266,7 +266,11 @@ input, select, textarea, button {
     <button id="accelBoost_plus" type="button" class="step-btn" aria-label="가속 부스트 +1%">+</button>
   </div>
 
-  <div class="small">* 가속 응답 (음수=차분, 양수=민첩)</div>
+  <!-- <div class="small">* 가속 응답 (음수=차분, 양수=민첩)</div> -->
+  <div style="font-size:14px; display:flex; justify-content:space-between;">
+      <span style="color:red;">-20%: 매우 차분</span>
+      <span style="color:green;">+20%: 매우 민첩</span>
+  </div>
 </div>
 
 <div class="section-box">
@@ -309,7 +313,7 @@ input, select, textarea, button {
   <div style="font-size:14px; display:flex; justify-content:space-between;">
       <span style="color:red;">-20%: 매우 보수적</span>
       <span style="color:green;">+20%: 매우 민첩</span>
-    </div>
+  </div>
 </div>
 
 <div class="section-box" id="tmap_section" style="display:none;">
