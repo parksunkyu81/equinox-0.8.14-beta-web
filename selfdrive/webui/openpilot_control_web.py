@@ -2014,11 +2014,13 @@ KST = timezone(timedelta(hours=9))
 
 def decide_params_from_traffic(tr):
     """
-    2025-10-04 개선사항 반영:
-      - 리드 급이탈/사라짐 시 EB가 계속 ON이라 가속이 멈추는 현상 → dyntr.leadGate와 EB auto-release 힌트 제공
-      - 멍때림(가속 멈춤) 방지 → 저속/전환 구간 가속 바닥치기 + 리드게이트 해제 조건 힌트
+    2025-10-04 개선사항 반영(사용자 부스트 연동 제거판):
+      - 리드 급이탈/사라짐 EB stuck 방지 힌트(dyntr.leadGate)
+      - 저속/전환 구간 멍때림 방지(바닥가속, 저크 하한, 런치부스트)
       - 정지 출발 부스트는 EB 레벨과 무관하게 동일치
+      - DistanceAdvanceRatio(-20~+20%)를 minTR/df 배율로 보정
       - 코드 최적화(파라미터 1회 캐시, 거리 미참조 옵션, 연산 순서 정돈)
+      - ✅ 사용자 부스트(UserAccelBoostPct) 연동 제거
 
     반환 형식:
       - minTR: "0.50" ~ "3.00"
@@ -2049,13 +2051,12 @@ def decide_params_from_traffic(tr):
                 if isinstance(got, dict): return got
             except Exception:
                 pass
-        # 기본값
+        # 기본값 (UserAccelBoostPct 제거)
         return dict(
             TmapGdfGain=1.20, TmapMinTRShift=-0.30,
             TmapAggrBias=2,                         # -2~+2
             TmapAgileGain=1.10,                     # 0.8~1.3
-            DistanceAdvanceRatio=0,                 # -20~+20 (%)
-            UserAccelBoostPct=0                     # -20~+20 (%)
+            DistanceAdvanceRatio=0                  # -20~+20 (%)
         )
 
     def get_is_highway():
@@ -2089,12 +2090,8 @@ def decide_params_from_traffic(tr):
         return "일반도로" if s else "-"
 
     def _get_user_boost_pct():
-        fn = globals().get("_get_user_boost_pct")
-        val = _safe_call(fn, 0)
-        try:
-            return int(val)
-        except Exception:
-            return 0
+        # 사용자 부스트는 제거했지만, 외부 호출 대비 안전용(항상 0 반환)
+        return 0
 
     DRIVER_PROFILE = globals().get("DRIVER_PROFILE", {"brake_sens":None,"accel_sens":None})
     BRAKE_METRICS  = globals().get("BRAKE_METRICS", {"freq_per_min":None,"score":None})
@@ -2299,7 +2296,7 @@ def decide_params_from_traffic(tr):
     minTR = base_min + (minTR - base_min) * w_eff
     df = 1.00 + (df - 1.00) * w_eff
 
-    # 구간 길이 기반 distanceProfile 보정(과한 LONG/SHORT 방지/유도)
+    # 구간 길이 기반 distanceProfile 보정
     if isinstance(seg_m, (int, float)):
         if seg_m < 80:
             dprof = "SHORT" if (speed_ok and speed < 25.0 or cong >= 3) else "MEDIUM"
@@ -2345,42 +2342,22 @@ def decide_params_from_traffic(tr):
             ped["launchBoostFixed"] = True
             ped["launchBoostPct"] = int(base_suggest)
 
-    # 유저 부스트 적용
-    user_boost_pct = int(clip(P.get("UserAccelBoostPct",0), -20, 20)) if speed_ok else 0
-    eff_boost_pct  = int(clip(base_suggest + user_boost_pct, -20, 20))
+    # ✅ 사용자 부스트 연동 제거: user=0, effective= suggested
     ped["boostSuggestedPct"]  = int(base_suggest)
-    ped["boostUserPct"]       = int(user_boost_pct)
-    ped["boostEffectivePct"]  = int(eff_boost_pct)
+    ped["boostUserPct"]       = 0
+    ped["boostEffectivePct"]  = int(base_suggest)
 
-    # 음수(보수) 부스트 완만 보정
-    if eff_boost_pct < 0:
-        neg = abs(eff_boost_pct)/20.0
-        minTR *= (1.0 + 0.06*neg)
-        df_soft_cap = _agile(1.48, clip(P.get("TmapAgileGain",1.10), 0.8, 1.3))
-        df = min(max(df, _agile(1.18, clip(P.get("TmapAgileGain",1.10), 0.8, 1.3))),
-                 df_soft_cap + (0.06*(1.0-neg)))
-        if aprof in ("SPORT","NORMAL"): aprof = "ECO" if neg>=0.7 else "NORMAL"
-        if dprof=="SHORT" and neg>=0.7: dprof="MEDIUM"
-        elif dprof=="MEDIUM" and neg>=0.9: dprof="LONG"
-        g = float(ped.get("GlideAggressiveness",0.50))
-        j = float(ped.get("JerkLimit",3.00))
-        a = float(ped.get("AgilityBump",0.02))
-        ped["GlideAggressiveness"]=f"{min(0.80, max(g, 0.50+0.28*neg)):.2f}"
-        ped["JerkLimit"]=f"{max(1.80, min(j, 3.00-1.10*neg)):.2f}"
-        ped["AgilityBump"]=f"{min(a, max(0.01,0.03*(1.0-neg))):.2f}"
+    # ✅ 사용자 부스트 음수 보정(보수화) 로직 삭제됨
 
-    # (3) 사용자 distance advance(티맵 distance와 무관) - 배율 보정
-    #   adv_pct: -20 ~ +20 (%)
-    #   선행 증가(+) → minTR 감소, (df-1) 증가 / 선행 감소(-) → minTR 증가, (df-1) 감소
+    # (3) DistanceAdvanceRatio 배율 보정 (유지)
     adv_pct    = int(clip(P.get("DistanceAdvanceRatio", 0), -20, 20))
     adv_ratio  = adv_pct / 100.0
-    adv_factor = 1.0 + adv_ratio
 
-    # 감도 상수 (필요 시 조절)
-    ADV_TR_GAIN_POS = 0.50   # +20% → minTR × (1 - 0.5*0.2) = ×0.90
-    ADV_TR_GAIN_NEG = 0.35   # -20% → minTR × (1 + 0.35*0.2) = ×1.07
-    ADV_DF_GAIN_POS = 1.20   # +20% → (df-1) × (1 + 1.2*0.2) = ×1.24
-    ADV_DF_GAIN_NEG = 0.60   # -20% → (df-1) × (1 - 0.6*0.2) = ×0.88
+    # 감도 상수
+    ADV_TR_GAIN_POS = 0.50   # +20% → minTR × 0.90
+    ADV_TR_GAIN_NEG = 0.35   # -20% → minTR × 1.07
+    ADV_DF_GAIN_POS = 1.20   # +20% → (df-1) × 1.24
+    ADV_DF_GAIN_NEG = 0.60   # -20% → (df-1) × 0.88
 
     tr_scale = 1.0
     df_scale = 1.0
@@ -2392,7 +2369,6 @@ def decide_params_from_traffic(tr):
         tr_scale = 1.0 + ADV_TR_GAIN_NEG * r
         df_scale = 1.0 - ADV_DF_GAIN_NEG * r
 
-    # 배율 적용
     minTR *= tr_scale
     df     = 1.0 + (df - 1.0) * df_scale
 
@@ -2416,7 +2392,7 @@ def decide_params_from_traffic(tr):
     minTR = clip(minTR, ABS_MINTR_MIN, ABS_MINTR_MAX)
     df    = clip(df,    ABS_GDF_MIN,   ABS_GDF_MAX)
 
-    # -------------------- dyntr (EB stuck/멍때림 대응 힌트) --------------------
+    # -------------------- dyntr --------------------
     CITY_TR_FACTOR = 0.80 if not is_hw else 1.00
     TR_ON, TR_OFF, TR_MIN = 1.20*CITY_TR_FACTOR, 1.60*CITY_TR_FACTOR, 0.50*CITY_TR_FACTOR
 
@@ -2455,7 +2431,7 @@ def decide_params_from_traffic(tr):
         "startNodeName":     sname, "endNodeName": ename,
         "distanceAdvance":   {
             "percent": int(adv_pct),
-            "factor": round(adv_factor, 3),
+            "factor": round(1.0 + adv_ratio, 3),
             "trScale": round(tr_scale, 3),
             "dfScale": round(df_scale, 3),
         },
@@ -2464,8 +2440,8 @@ def decide_params_from_traffic(tr):
         "brakeMetrics":      {"freq_per_min": BRAKE_METRICS.get("freq_per_min"),
                               "score": BRAKE_METRICS.get("score")},
         "boost":             {"suggestedPct": ped.get("boostSuggestedPct",0),
-                              "userPct": ped.get("boostUserPct",0),
-                              "effectivePct": ped.get("boostEffectivePct",0)}
+                              "userPct": 0,
+                              "effectivePct": ped.get("boostSuggestedPct",0)}
     }
 
     good_cong  = basis["congestion"] in ("원활","서행","지체","정체")

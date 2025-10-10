@@ -394,37 +394,47 @@ class Controls:
     # ======================== EB 함수 시작 ================================== #
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
-        EB-first + Dynamic TR Control + Under-speed Assist (Improved, ISO-safe, UI→Real Boost mapping)
-        - 콤마 페달(+), 브레이크 직접 제어 전제
-        - 언더스피드/언덕 보조: 빠른 트리거 + 히스테리시스 + EB/TR 억제 + 저크/상한 보정
-        - 런치/초저속 구간: EB/TR 억제 + 저크 하한 상향으로 초반 체감 보장
-        - UI(표시: 108~120%)를 실제 부스트(최대 +10~15%)로 직결 매핑
-        출력:
-          - actuators.accel (m/s^2)
-          - self.comma_pedal (UI 표시용)
-          - self.comma_pedal_target (UI 타깃 1.08~1.20)
-        """
+        [이쿼녹스 1.6 디젤 + 콤마 페달(가속 전용), 운전자 수동 브레이크]
+        - 수동 브레이크 모드: 컨트롤러가 제동 명령 회피(코스트 전용 작은 마이너스 가속)
+        - 디젤 론치 튜닝: 터보 랙 극복을 위해 저크 플로어를 높이고 스타트 부스트 강도를 높임
+        - EB(Electro-Body Boost) 완화: 가속 캡(사용자 브레이크)에 대한 EB(Electro-Body Boost) 영향 감소
+        - TR 바이어스는 가속 캡(가속 캡)만 감소시키며, 강제 제동은 하지 않음
+        - 저속/언덕길 어시스트: 트리거 속도 증가, 부스트 상한값 증가, 지연 시간 단축
+        - UI 부스트(comma_pedal_target 1.08~1.20) 유지
 
-        # =============== 공용 유틸 ===============
+        Outputs:
+          - actuators.accel (m/s^2)
+          - self.comma_pedal (UI only)
+          - self.comma_pedal_target (UI target 1.08~1.20)
+        """
+        # =================== Config / Vehicle Mode ===================
+        MANUAL_BRAKE_MODE = True  # driver brakes; controller should not brake
+        COAST_ONLY_MAX = 0.60  # max |neg accel| when coasting (m/s^2) ~0.06g
+        USE_SPEED_TR_ONLY = bool(getattr(self, "USE_SPEED_TR_ONLY", False))
+
+        # =================== Utils ===================
         def _to_float(x, default=0.0):
             try:
                 return float(x)
             except Exception:
                 return float(default)
 
+        # Low-speed gain slightly higher for diesel (turbo lag compensation)
         def _speed_scaled_pedal_gain(eb_level: int, v_kph: float) -> float:
-            base = [1.00, 1.03, 1.05, 1.08][max(0, min(3, eb_level))]
-            return max(1.0, base) if v_kph <= 12.0 else base
+            base = [1.00, 1.05, 1.08, 1.12][max(0, min(3, eb_level))]
+            return max(1.08, base) if v_kph <= 12.0 else base
 
+        # Speed-tiered caps tuned for Equinox 1.6D; EB effect softened
         def _level_caps(eb_level: int, is_hw: bool, v_kph: float):
             if v_kph < 12.0:
-                a_max = 1.90
+                a_max = 1.95
             elif v_kph < 40.0:
-                a_max = 1.75
+                a_max = 1.80
             else:
-                a_max = 1.60 if is_hw else 1.70
-            a_max *= [1.00, 0.98, 0.95, 0.92][max(0, min(3, eb_level))]
-            jerk = 1.05 if v_kph < 20.0 else (1.10 if v_kph < 60.0 else 1.00)
+                a_max = 1.65 if is_hw else 1.75
+            a_max *= [1.00, 0.99, 0.96, 0.93][max(0, min(3, eb_level))]
+            # jerk: a bit higher at low speed to feel responsive on diesel
+            jerk = 1.15 if v_kph < 20.0 else (1.10 if v_kph < 60.0 else 1.00)
             return a_max, jerk
 
         def _slew_limit(target: float, prev: float, jerk_limit: float, dt_: float) -> float:
@@ -440,11 +450,11 @@ class Controls:
             except Exception:
                 return float(default)
 
-        # ISO 하드캡
-        A_POS_HARD_MAX = 2.00
-        A_NEG_HARD_MAX = 3.50
+        # ISO hard caps (positive slightly softer than generic, negative coast-only if manual brake)
+        A_POS_HARD_MAX = 1.90
+        A_NEG_HARD_MAX = (COAST_ONLY_MAX if MANUAL_BRAKE_MODE else 3.50)
 
-        # =============== 상태 ===============
+        # =================== Persistent State ===================
         if not hasattr(self, "_eb_last_state"): self._eb_last_state = False
         if not hasattr(self, "_eb_release_t"): self._eb_release_t = -1.0
         if not hasattr(self, "_accel_prev"):    self._accel_prev = _to_float(getattr(actuators, "accel", 0.0), 0.0)
@@ -471,10 +481,13 @@ class Controls:
             import time as _time
             now_s = _to_float(_time.monotonic(), 0.0)
 
-        # =============== 입력/파라미터 ===============
+        # =================== Inputs / Params ===================
+        # EB signal is ignored in manual-brake mode (we won't command braking)
         try:
             engine_brake_on = bool(self.sm['dynamicFollowData'].engineBrake)
         except Exception:
+            engine_brake_on = False
+        if MANUAL_BRAKE_MODE:
             engine_brake_on = False
 
         try:
@@ -538,19 +551,19 @@ class Controls:
 
         raw_accel_in = _to_float(getattr(actuators, "accel", 0.0), 0.0)
 
-        # =============== 기본 게인 & EB 릴리즈 감쇠 ===============
+        # =================== Base Gain & EB Soft Release ===================
         base_gain = 1.0 if eb_level == 0 else _speed_scaled_pedal_gain(eb_level, v_kph)
         eb_gain, soft_gain = 1.0, 1.0
-        SOFT_RELEASE_S = 0.25
+        SOFT_RELEASE_S = 0.20
 
-        if engine_brake_on:
+        # In manual-brake mode, don't attenuate with EB; keep positive accel responsive
+        if engine_brake_on and not MANUAL_BRAKE_MODE:
             eb_gain = 0.95
-        else:
-            if self._eb_last_state and not engine_brake_on:
-                self._eb_release_t = now_s
-            if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= SOFT_RELEASE_S:
-                soft_gain = 0.98
-                if v_kph <= 5.0: soft_gain = 1.0
+
+        if (not engine_brake_on) and self._eb_last_state:
+            self._eb_release_t = now_s
+        if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= SOFT_RELEASE_S:
+            soft_gain = 0.99 if v_kph > 5.0 else 1.0
 
         if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
             eb_gain, soft_gain = 1.0, 1.0
@@ -560,10 +573,10 @@ class Controls:
             eb_gain = 1.0
             base_gain = max(1.0, base_gain)
 
-        final_gain = max(0.70, min(1.25, base_gain * eb_gain * soft_gain))
-        if user_boost_scale < 1.0: final_gain = min(final_gain, 1.15)
+        final_gain = max(0.75, min(1.28, base_gain * eb_gain * soft_gain))
+        if user_boost_scale < 1.0: final_gain = min(final_gain, 1.18)
 
-        # =============== 리드/TR 읽기 ===============
+        # =================== Read TR/Lead ===================
         def _read_tr_info():
             lead_present, tr, v_rel, d_rel = False, None, None, None
             try:
@@ -608,14 +621,14 @@ class Controls:
 
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
 
-        # =============== 런치/리드이탈 ===============
+        # =================== Launch / Lead-loss ===================
         LEAD_LOSS_HOLD_S = 0.60
         ACCEL_FLOOR_LOSS = 0.04
         LAUNCH_MAX_S = 3.50
-        LAUNCH_V_EXIT_KPH = 20.0
+        LAUNCH_V_EXIT_KPH = 22.0  # slightly higher for diesel
         START_MIN_KPH = 1.0
-        START_MAX_KPH = 20.0
-        START_BOOST_SCALE = 1.25
+        START_MAX_KPH = 22.0
+        START_BOOST_SCALE = 1.35  # stronger launch
 
         had_lead_prev = bool(self._had_lead_prev)
         just_lost_lead = (had_lead_prev and not lead_present)
@@ -644,7 +657,7 @@ class Controls:
             if (now_s - self._launch_t0 > LAUNCH_MAX_S) or (v_kph > LAUNCH_V_EXIT_KPH):
                 self._launch_active = False
 
-        # =============== 언더스피드/언덕 보조 ===============
+        # =================== Under-speed / Grade Assist ===================
         under_kph = max(0.0, float(v_target_kph or 0.0) - float(v_kph))
         a_ego = _to_float(getattr(self, "a_ego", 0.0), 0.0)
 
@@ -664,19 +677,19 @@ class Controls:
         else:
             self._cap_sat_t = -1.0
 
-        grade_confirm = ((self._grade_on_t >= 0.0) and (now_s - self._grade_on_t >= 0.35)) or \
-                        ((self._cap_sat_t >= 0.0) and (now_s - self._cap_sat_t >= 0.35))
+        grade_confirm = ((self._grade_on_t >= 0.0) and (now_s - self._grade_on_t >= 0.30)) or \
+                        ((self._cap_sat_t >= 0.0) and (now_s - self._cap_sat_t >= 0.30))
 
         denom = max(30.0, float(v_target_kph or 30.0))
         ratio = under_kph / denom
-        SEVERE_KPH, SEVERE_RATIO = 5.0, 0.10
-        MILD_KPH, MILD_RATIO = 2.5, 0.05
+        SEVERE_KPH, SEVERE_RATIO = 4.5, 0.10
+        MILD_KPH, MILD_RATIO = 2.0, 0.05
 
         trigger = (under_kph >= MILD_KPH and ratio >= MILD_RATIO) or grade_confirm
         severe = (under_kph >= SEVERE_KPH or ratio >= SEVERE_RATIO) or (grade_confirm and under_kph >= 3.0)
 
-        delay_s = 0.35 if severe else 0.60
-        if bool(is_highway) and grade_confirm: delay_s = 0.15
+        delay_s = 0.30 if severe else 0.50
+        if bool(is_highway) and grade_confirm: delay_s = 0.12
 
         if trigger:
             if self._under_asst_t0 < 0.0: self._under_asst_t0 = now_s
@@ -695,8 +708,8 @@ class Controls:
                 self._auto_boost_scale = 1.0
 
         if self._under_asst_on:
-            target_scale = 1.0 + min(0.045 * under_kph, 0.35)
-            alpha = 0.55 if severe or grade_confirm else 0.35
+            target_scale = 1.0 + min(0.050 * under_kph, 0.40)  # stronger ceiling for diesel
+            alpha = 0.60 if severe or grade_confirm else 0.40
             self._auto_boost_scale = (1.0 - alpha) * getattr(self, "_auto_boost_scale", 1.0) + alpha * target_scale
             engine_brake_on = False
         else:
@@ -704,15 +717,12 @@ class Controls:
 
         auto_boost_scale = self._auto_boost_scale
 
-        # =============== TR 타깃/바이어스 ===============
-
-        # (A) 속도 기반 폴백 (도심/고속 기본값 + 속도 항)
+        # =================== TR Target / Bias ===================
         def _desired_tr_fallback(v_kph_: float, is_hw: bool) -> float:
             base_city, base_hw = 1.20, 1.60
-            v_term = 0.25 * (v_kph_ / 100.0)  # = 0.0025 * v_kph_
+            v_term = 0.25 * (v_kph_ / 100.0)
             return (base_hw if is_hw else base_city) + v_term
 
-        # (B) 기존 경로: dfd.desiredTR/… → 폴백 → 도시 보정 → minTR/globalDfMod 적용
         def _desired_tr_prev_path():
             try:
                 dfd = self.sm.get('dynamicFollowData', None)
@@ -724,10 +734,8 @@ class Controls:
                         if val is not None: desired_tr = float(val); break
             except Exception:
                 desired_tr = None
-
             if desired_tr is None:
                 desired_tr = _desired_tr_fallback(v_kph, bool(is_highway))
-
             CITY_TR_FACTOR = 1.00 if is_highway else 0.80
             desired_tr *= CITY_TR_FACTOR
 
@@ -737,26 +745,22 @@ class Controls:
                 _gdf = float(PP.get("globalDfMod", encoding="utf8") or 1.0)
             except Exception:
                 _min_tr, _gdf = 1.0, 1.0
-
             desired_tr = max(_min_tr, desired_tr * _gdf)
             return max(0.50, min(3.00, desired_tr))
 
-        # (C) 이번 폴백 전용 경로: 오직 속도 기반 + 도시 보정만 (minTR/globalDfMod 미사용)
         def _desired_tr_speed_only():
             base = _desired_tr_fallback(v_kph, bool(is_highway))
             CITY_TR_FACTOR = 1.00 if is_highway else 0.80
             desired = base * CITY_TR_FACTOR
             return max(0.50, min(3.00, desired))
 
-        # 플래그로 최종 선택
         desired_tr = _desired_tr_speed_only() if USE_SPEED_TR_ONLY else _desired_tr_prev_path()
 
-        # 측정 TR/리드 정보로 에러 산출
         tr_error = 0.0 if (tr_s is None or not lead_present) else float(desired_tr - tr_s)
 
         TR_DEADBAND = 0.05
-        Kp_tr, Ki_tr, I_CLAMP = 0.35, 0.04, 0.20
-        BIAS_POS_MAX, BIAS_POS_MIN = 0.40, 0.00
+        Kp_tr, Ki_tr, I_CLAMP = 0.30, 0.04, 0.20
+        BIAS_POS_MAX, BIAS_POS_MIN = 0.35, 0.00
         SPEED_ERR_GATE = 1.5
 
         if abs(tr_error) <= TR_DEADBAND:
@@ -770,25 +774,31 @@ class Controls:
         tr_ctrl_bias = 0.0
         if (tr_error > TR_DEADBAND) and (v_kph > 20.0):
             tr_ctrl_bias = max(BIAS_POS_MIN, min(BIAS_POS_MAX, Kp_tr * tr_error + self._tr_i))
-            if eb_level > 0: engine_brake_on = True
-        if self._under_asst_on and tr_ctrl_bias > 0.0:
-            tr_ctrl_bias = min(tr_ctrl_bias, 0.20 if v_kph <= 40.0 else 0.12)
-        if self._launch_active and (v_kph <= 12.0):
-            tr_ctrl_bias = 0.0;
-            engine_brake_on = False
+            # EB hint not needed in manual-brake mode
 
-        # =============== 게인→바이어스→슬루→상한 ===============
+        # If diesel under-assist active, keep bias gentle
+        if self._under_asst_on and tr_ctrl_bias > 0.0:
+            tr_ctrl_bias = min(tr_ctrl_bias, 0.18 if v_kph <= 40.0 else 0.12)
+        if self._launch_active and (v_kph <= 12.0):
+            tr_ctrl_bias = 0.0
+
+        # =================== Gain -> Bias -> Slew -> Caps ===================
         after_gain = raw_accel_in * final_gain
         after_bias = after_gain - tr_ctrl_bias
         scaled_accel = after_bias
 
+        # user boost mapping; protect under-assist & launch
         eff_user_scale = user_boost_scale
         if self._launch_active and (v_kph <= START_MAX_KPH):
             eff_user_scale = 1.0
         elif self._under_asst_on and eff_user_scale < 1.0:
-            eff_user_scale = max(0.80, eff_user_scale)
+            eff_user_scale = max(0.85, eff_user_scale)
         if scaled_accel > 0.0 and eff_user_scale != 1.0:
             scaled_accel *= eff_user_scale
+
+        # Manual-brake guard: never command braking; allow only small coasting
+        if scaled_accel < 0.0 and MANUAL_BRAKE_MODE:
+            scaled_accel = max(scaled_accel, -COAST_ONLY_MAX)
 
         LEAD_START_ACCEL_FLOOR = 0.22
         accel_floor_used = 0
@@ -809,14 +819,14 @@ class Controls:
         jerk_pos_scale = 1.0
         if (tr_error > TR_DEADBAND) and (v_kph > 40.0): jerk_pos_scale *= 0.95
         if self._under_asst_on:
-            jerk_pos_scale *= (1.10 if user_boost_scale >= 1.0 else 0.90)
+            jerk_pos_scale *= (1.10 if user_boost_scale >= 1.0 else 0.92)
         if self._launch_active and (START_MIN_KPH <= v_kph <= START_MAX_KPH):
             jerk_pos_scale *= 1.55
 
-        LAUNCH_JERK_FLOOR = 1.10
-        UNDER_JERK_FLOOR = 1.08
-        DEFAULT_JERK_FLOOR = 0.85
-        JERK_POS_SOFTCAP = 1.25
+        LAUNCH_JERK_FLOOR = 1.20
+        UNDER_JERK_FLOOR = 1.12
+        DEFAULT_JERK_FLOOR = 0.90
+        JERK_POS_SOFTCAP = 1.28
 
         jerk_floor = (LAUNCH_JERK_FLOOR if self._launch_active
                       else (UNDER_JERK_FLOOR if self._under_asst_on else DEFAULT_JERK_FLOOR))
@@ -826,21 +836,26 @@ class Controls:
         prev = _to_float(self._accel_prev, 0.0)
         accel_slewed = _slew_limit(scaled_accel, prev, jerk_pos_eff if scaled_accel >= prev else jerk_max, dt)
 
+        # under-assist headroom
         if self._under_asst_on and user_boost_scale >= 1.0:
             a_max_soft *= (1.06 if severe else 1.03)
 
         a_pos_max = a_max_soft
-        a_neg_max = a_max_soft
-        if engine_brake_on and (v_kph > 20.0) and (not self._launch_active):
-            a_pos_max *= [1.00, 0.95, 0.90, 0.85][max(0, min(3, eb_level))]
-            if tr_error > TR_DEADBAND: a_pos_max *= 0.90
-        if (user_boost_scale < 1.0) and not (self._launch_active and v_kph <= START_MAX_KPH):
-            a_pos_max *= max(0.80, user_boost_scale)
+        # Negative cap: coast-only in manual mode
+        a_neg_max = (COAST_ONLY_MAX if MANUAL_BRAKE_MODE else a_max_soft)
 
-        # =============== HILL TARGET (표시) ===============
+        # EB-on reduces pos cap slightly only if not manual-brake
+        if (engine_brake_on and not MANUAL_BRAKE_MODE) and (v_kph > 20.0) and (not self._launch_active):
+            a_pos_max *= [1.00, 0.96, 0.92, 0.88][max(0, min(3, eb_level))]
+            if tr_error > TR_DEADBAND: a_pos_max *= 0.92
+
+        if (user_boost_scale < 1.0) and not (self._launch_active and v_kph <= START_MAX_KPH):
+            a_pos_max *= max(0.85, user_boost_scale)
+
+        # =================== Hill/UI Target ===================
         HILL_BASE = 1.08
         HILL_MAX = 1.20
-        HILL_FULL_KPH = 8.0
+        HILL_FULL_KPH = 9.0
 
         need_up = max(0.0, under_kph / HILL_FULL_KPH)
         need_up += 0.5 * max(0.0, -a_ego)
@@ -871,7 +886,7 @@ class Controls:
 
         under_spd = (speed_err is not None) and (speed_err > 0.5) and (after_bias > 0.0)
         base_boost = max(self._auto_boost_scale, hill_boost_scale) if (
-                    under_spd or self._under_asst_on or grade_confirm) else 1.0
+                under_spd or self._under_asst_on or grade_confirm) else 1.0
         launch_boost_on = bool(self._launch_active) and (START_MIN_KPH <= v_kph <= START_MAX_KPH)
         start_boost_scale = START_BOOST_SCALE if launch_boost_on else 1.0
 
@@ -880,7 +895,7 @@ class Controls:
         pos_cap_restored = 0
         if (final_boost_scale > 1.10) or launch_boost_on:
             headroom_gain = 1.25 if ui_boost_scale > 1.10 else 1.20
-            new_cap = min(2.00, a_max_soft * headroom_gain)
+            new_cap = min(A_POS_HARD_MAX, a_max_soft * headroom_gain)
             if new_cap > a_pos_max + 1e-6:
                 a_pos_max = new_cap;
                 pos_cap_restored = 1
@@ -894,10 +909,13 @@ class Controls:
             target = accel_slewed * final_boost_scale
             accel_boosted = _slew_limit(target, accel_slewed, jerk_pos_eff if target >= accel_slewed else jerk_max, dt)
 
+        # Caps + ISO limits + manual brake negative guard
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_boosted))
         accel_capped = min(A_POS_HARD_MAX, max(-A_NEG_HARD_MAX, accel_capped))
+        if MANUAL_BRAKE_MODE and accel_capped < -COAST_ONLY_MAX:
+            accel_capped = -COAST_ONLY_MAX
 
-        # =============== UI 표시(옵션) ===============
+        # =================== UI (optional) ===================
         try:
             self.comma_pedal = _to_float(getattr(self, "comma_pedal", 0.0), 0.0) * final_gain
             if accel_slewed > 0.0 and tr_error > TR_DEADBAND:
@@ -905,7 +923,7 @@ class Controls:
         except Exception:
             pass
 
-        # =============== 적용/업데이트 ===============
+        # =================== Apply / Update ===================
         actuators.accel = accel_capped
         self._accel_prev = _to_float(actuators.accel, accel_capped)
         self._eb_last_state = bool(engine_brake_on)
