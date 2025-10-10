@@ -393,57 +393,86 @@ class Controls:
     # ======================== EB 함수 시작 ================================== #
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
-        EB-first + Dynamic TR Control + Under-speed Assist (Equinox 1.6D tuned)
+        EB-first + Dynamic TR Control + Under-speed Assist (Improved, ISO-safe, UI→Real Boost mapping)
         - 콤마 페달(+), 브레이크 직접 제어 전제
-        - minTR / globalDfMod 항상 적용
-        - 언더스피드 자동부스트 + Hill target(108%→120%)는 '증가 의도'일 때만 개입
-        - 앞차 출발/무리드 출발: 1~20 km/h 구간 +15% 런치 부스트(가속부스트 설정과 무관)
-        - 런치 시 TR/EB 억제, 저크 하한/상한 복원으로 초반 체감 보장
+        - 언더스피드/언덕 보조: 빠른 트리거 + 히스테리시스 + EB/TR 억제 + 저크/상한 보정
+        - 런치/초저속 구간: EB/TR 억제 + 저크 하한 상향으로 초반 체감 보장
+        - UI(표시: 108~120%)를 실제 부스트(최대 +10~15%)로 직결 매핑
+        - ISO 15622 권장 하드캡: +2.0 / -3.5 (m/s^2) 엄수
+        출력:
+          - actuators.accel (m/s^2)
+          - self.comma_pedal (UI 표시용)
+          - self.comma_pedal_target (UI 타깃 1.08~1.20)
         """
 
-        # ---------- [STATE INIT] ----------
+        # =============== 공용 유틸 ===============
+        def _to_float(x, default=0.0):
+            try:
+                return float(x)
+            except Exception:
+                return float(default)
+
+        def _speed_scaled_pedal_gain(eb_level: int, v_kph: float) -> float:
+            base = [1.00, 1.03, 1.05, 1.08][max(0, min(3, eb_level))]
+            return max(1.0, base) if v_kph <= 12.0 else base
+
+        # 레벨/속도별 소프트 상한 & 저크
+        def _level_caps(eb_level: int, is_hw: bool, v_kph: float):
+            if v_kph < 12.0:
+                a_max = 1.90
+            elif v_kph < 40.0:
+                a_max = 1.75
+            else:
+                a_max = 1.60 if is_hw else 1.70
+            a_max *= [1.00, 0.98, 0.95, 0.92][max(0, min(3, eb_level))]
+            jerk = 1.05 if v_kph < 20.0 else (1.10 if v_kph < 60.0 else 1.00)
+            return a_max, jerk
+
+        def _slew_limit(target: float, prev: float, jerk_limit: float, dt_: float) -> float:
+            if not jerk_limit or jerk_limit <= 0.0: return target
+            max_delta = float(jerk_limit) * float(dt_)
+            return prev + max(-max_delta, min(max_delta, target - prev))
+
+        def _safe_ratio(num, den, default=0.0):
+            try:
+                d = float(den);
+                d = d if abs(d) > 1e-6 else 1.0
+                return float(num) / d
+            except Exception:
+                return float(default)
+
+        # ISO 하드캡
+        A_POS_HARD_MAX = 2.00
+        A_NEG_HARD_MAX = 3.50
+
+        # =============== 상태 ===============
         if not hasattr(self, "_eb_last_state"): self._eb_last_state = False
         if not hasattr(self, "_eb_release_t"): self._eb_release_t = -1.0
-        if not hasattr(self, "_accel_prev"):
-            self._accel_prev = self._to_float(getattr(actuators, "accel", 0.0), 0.0)
-
+        if not hasattr(self, "_accel_prev"):    self._accel_prev = _to_float(getattr(actuators, "accel", 0.0), 0.0)
         if not hasattr(self, "_had_lead_prev"): self._had_lead_prev = False
         if not hasattr(self, "_lead_loss_active"): self._lead_loss_active = False
-        if not hasattr(self, "_lead_loss_t0"): self._lead_loss_t0 = -1.0
-
+        if not hasattr(self, "_lead_loss_t0"):  self._lead_loss_t0 = -1.0
         if not hasattr(self, "_launch_active"): self._launch_active = False
-        if not hasattr(self, "_launch_t0"): self._launch_t0 = -1.0
+        if not hasattr(self, "_launch_t0"):     self._launch_t0 = -1.0
+        if not hasattr(self, "_tr_i"):          self._tr_i = 0.0
+        if not hasattr(self, "_v_prev_kph"):    self._v_prev_kph = 0.0
+        if not hasattr(self, "_lead_drel_prev"): self._lead_drel_prev = None
+        if not hasattr(self, "_under_asst_on"):
+            self._under_asst_on = False
+            self._under_asst_t0 = -1.0
+            self._under_asst_hyst_ok_t = -1.0
+            self._auto_boost_scale = 1.0
+            self._grade_on_t = -1.0
+            self._cap_sat_t = -1.0
 
-        if not hasattr(self, "_tr_i"): self._tr_i = 0.0
-        if not hasattr(self, "_v_prev_kph"): self._v_prev_kph = 0.0
-        if not hasattr(self, "_lead_drel_prev"): self._lead_drel_prev = None  # dRel 엣지용
+        try:
+            from common.realtime import sec_since_boot
+            now_s = _to_float(sec_since_boot(), 0.0)
+        except Exception:
+            import time as _time
+            now_s = _to_float(_time.monotonic(), 0.0)
 
-        # ---------- [DEBUG CSV INIT] ----------
-        if not hasattr(self, "_eb_dbg"):
-            import os, time, csv as _csv
-            self._eb_dbg = {'fh': None, 'w': None, 'path': None}
-            try:
-                log_dir = os.environ.get('EB_LOG_DIR', '/data/openpilot/eb_logs')
-                os.makedirs(log_dir, exist_ok=True)
-                ts = time.strftime('%Y%m%d_%H%M%S', time.localtime())
-                self._eb_dbg['path'] = os.path.join(log_dir, f'eb_{ts}.csv')
-                self._eb_dbg['fh'] = open(self._eb_dbg['path'], 'w', buffering=1)
-                self._eb_dbg['w'] = _csv.writer(self._eb_dbg['fh'])
-                self._eb_dbg['w'].writerow([
-                    't', 'v_kph', 'speed_err', 'engine_brake_on', 'eb_level',
-                    'base_gain', 'eb_gain', 'soft_gain', 'final_gain',
-                    'lead_present', 'tr_s', 'v_rel', 'd_rel', 'desired_tr', 'tr_error',
-                    'raw_accel_in', 'after_gain', 'tr_bias', 'after_bias',
-                    'jerk_max', 'jerk_pos_eff', 'prev', 'slewed',
-                    'a_max', 'a_pos_max', 'a_neg_max', 'accel_capped',
-                    'boost_pct', 'user_boost', 'auto_boost', 'hill_boost',
-                    'start_boost', 'final_boost', 'launch_active', 'lead_depart_reason',
-                    'accel_floor_used', 'pos_cap_restored', 'flags'
-                ])
-            except Exception:
-                self._eb_dbg = {'fh': None, 'w': None, 'path': None}
-
-        # ---------- [INPUTS] ----------
+        # =============== 입력/파라미터 ===============
         try:
             engine_brake_on = bool(self.sm['dynamicFollowData'].engineBrake)
         except Exception:
@@ -452,43 +481,22 @@ class Controls:
         try:
             from common.params import Params
             P = Params()
-            eb_level = int(P.get("EngineBrakeLevel", encoding="utf8"))
+            eb_level = int(P.get("EngineBrakeLevel", encoding="utf8") or 2)
         except Exception:
-            eb_level = 2
             P = None
+            eb_level = 2
         eb_level = max(0, min(3, eb_level))
-
-        def _get_float_param(name, default):
-            try:
-                v = P.get(name, encoding="utf8")  # type: ignore
-                return float(v) if v not in (None, "") else default
-            except Exception:
-                return default
-
-        try:
-            boost_pct = _get_float_param("AccelBoost", None)
-            if boost_pct is None:
-                boost_pct = _get_float_param("accelBoost", 0.0)
-        except Exception:
-            boost_pct = 0.0
-        boost_pct = max(-20.0, min(20.0, float(boost_pct)))
-        user_boost_scale = 1.0 + 0.02 * boost_pct  # 0.60~1.40
-
-        pos_hw_cap = 1.20  # (정보용, 실제 캡에는 미사용)
-
         if eb_level == 0:
             engine_brake_on = False
             self._eb_last_state = False
             self._eb_release_t = -1.0
 
-        # ego speed
         try:
-            v_mps = self._to_float(getattr(self.car_state, "vEgo", getattr(self, "v_ego", 0.0)), 0.0)
+            v_mps = _to_float(getattr(self.car_state, "vEgo", getattr(self, "v_ego", 0.0)), 0.0)
         except Exception:
-            v_mps = self._to_float(getattr(self, "v_ego", 0.0), 0.0)
+            v_mps = _to_float(getattr(self, "v_ego", 0.0), 0.0)
         v_kph = v_mps * 3.6
 
-        # set speed
         def _get_target_speed_kph():
             for name in ("v_cruise_kph", "vCruise_kph", "set_speed_kph", "cruise_set_speed_kph"):
                 if hasattr(self, name):
@@ -500,47 +508,53 @@ class Controls:
                 cs = self.sm.get('controlsState', None)
                 if cs is not None:
                     for key in ('vCruiseKph', 'v_cruise_kph', 'vCruise', 'v_cruise'):
-                        if hasattr(cs, key) and getattr(cs, key) is not None:
-                            return float(getattr(cs, key))
-                        if isinstance(cs, dict) and cs.get(key) is not None:
-                            return float(cs[key])
+                        if hasattr(cs, key) and getattr(cs, key) is not None: return float(getattr(cs, key))
+                        if isinstance(cs, dict) and cs.get(key) is not None: return float(cs[key])
             except Exception:
                 pass
             return None
 
         v_target_kph = _get_target_speed_kph()
-        speed_err = (v_target_kph - v_kph) if (v_target_kph is not None) else None
-
         if not hasattr(self, "_v_target_cached"): self._v_target_cached = None
         if v_target_kph is not None:
             self._v_target_cached = float(v_target_kph)
         elif self._v_target_cached is not None:
             v_target_kph = self._v_target_cached
-            speed_err = (v_target_kph - v_kph)
+        speed_err = (v_target_kph - v_kph) if (v_target_kph is not None) else None
 
-        raw_accel_in = self._to_float(getattr(actuators, "accel", 0.0), 0.0)
+        def _get_float_param(name, default):
+            try:
+                v = P.get(name, encoding="utf8")  # type: ignore
+                return float(v) if v not in (None, "") else default
+            except Exception:
+                return default
 
-        # now
         try:
-            now_s = self._to_float(sec_since_boot(), 0.0)  # type: ignore
+            boost_pct = _get_float_param("AccelBoost", None)
+            if boost_pct is None: boost_pct = _get_float_param("accelBoost", 0.0)
         except Exception:
-            import time as _time
-            now_s = self._to_float(_time.monotonic(), 0.0)
+            boost_pct = 0.0
+        boost_pct = max(-20.0, min(20.0, float(boost_pct)))
+        user_boost_scale = 1.0 + 0.02 * boost_pct  # 0.60~1.40
 
-        # ---------- [BASE GAINS] ----------
-        base_gain = 1.0 if eb_level == 0 else self._speed_scaled_pedal_gain(eb_level, v_kph)
+        raw_accel_in = _to_float(getattr(actuators, "accel", 0.0), 0.0)
+
+        # =============== 기본 게인 & EB 릴리즈 감쇠 ===============
+        base_gain = 1.0 if eb_level == 0 else _speed_scaled_pedal_gain(eb_level, v_kph)
         eb_gain, soft_gain = 1.0, 1.0
+        SOFT_RELEASE_S = 0.25  # 기존 0.40
+
         if engine_brake_on:
             eb_gain = 0.95
         else:
-            if self._eb_last_state and (not engine_brake_on):
+            if self._eb_last_state and not engine_brake_on:
                 self._eb_release_t = now_s
-            if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= 0.80:
-                soft_gain = 0.95
+            if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= SOFT_RELEASE_S:
+                soft_gain = 0.98
+                if v_kph <= 5.0: soft_gain = 1.0
 
         if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
-            eb_gain = 1.0;
-            soft_gain = 1.0;
+            eb_gain, soft_gain = 1.0, 1.0
             base_gain = max(1.0, base_gain)
 
         if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
@@ -548,22 +562,18 @@ class Controls:
             base_gain = max(1.0, base_gain)
 
         final_gain = max(0.70, min(1.25, base_gain * eb_gain * soft_gain))
-        if user_boost_scale < 1.0:
-            final_gain = min(final_gain, 1.15)
+        if user_boost_scale < 1.0: final_gain = min(final_gain, 1.15)
 
-        # ---------- [LEAD/TR READ (+vRel, dRel)] ----------
+        # =============== 리드/TR 읽기 ===============
         def _read_tr_info():
             lead_present, tr, v_rel, d_rel = False, None, None, None
             try:
                 dfd = self.sm.get('dynamicFollowData', None)
                 if dfd is not None:
                     for k in ('currentTR', 'desiredTR', 'tr', 'thw', 'thwRef'):
-                        if isinstance(dfd, dict) and dfd.get(k) is not None:
-                            tr = float(dfd[k]);
-                            break
-                        if hasattr(dfd, k) and getattr(dfd, k) is not None:
-                            tr = float(getattr(dfd, k));
-                            break
+                        val = getattr(dfd, k, None) if hasattr(dfd, k) else (
+                            dfd.get(k, None) if isinstance(dfd, dict) else None)
+                        if val is not None: tr = float(val); break
             except Exception:
                 pass
             try:
@@ -572,9 +582,9 @@ class Controls:
                     lead = rs.leadOne if hasattr(rs, 'leadOne') else (
                         rs.get('leadOne', None) if isinstance(rs, dict) else None)
                     if lead is not None:
-                        d_rel = getattr(lead, 'dRel', None)
-                        if d_rel is None and isinstance(lead, dict): d_rel = lead.get('dRel', None)
+                        d_rel = getattr(lead, 'dRel', None);
                         v_rel = getattr(lead, 'vRel', None)
+                        if d_rel is None and isinstance(lead, dict): d_rel = lead.get('dRel', None)
                         if v_rel is None and isinstance(lead, dict): v_rel = lead.get('vRel', None)
                         d_rel = float(d_rel) if d_rel is not None else None
                         v_rel = float(v_rel) if v_rel is not None else None
@@ -588,10 +598,9 @@ class Controls:
                     msg = self.sm.get(topic, None)
                     if msg is not None:
                         for k in ('hasLead', 'hasLead1', 'hasLead2', 'leadDetected', 'leadValid'):
-                            if (hasattr(msg, k) and bool(getattr(msg, k))) or (
-                                    isinstance(msg, dict) and bool(msg.get(k, False))):
-                                lead_present = True;
-                                raise StopIteration
+                            val = getattr(msg, k, None) if hasattr(msg, k) else (
+                                msg.get(k, None) if isinstance(msg, dict) else None)
+                            if bool(val): lead_present = True; raise StopIteration
                 except StopIteration:
                     break
                 except Exception:
@@ -600,74 +609,98 @@ class Controls:
 
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
 
-        # ---------- [CONSTANTS & LAUNCH/LEAD-LOSS] ----------
+        # =============== 런치/리드이탈 ===============
         LEAD_LOSS_HOLD_S = 0.60
         ACCEL_FLOOR_LOSS = 0.04
-        LAUNCH_MAX_S = 3.500
-        LAUNCH_ACCEL_FLOOR = 0.00
+
+        LAUNCH_MAX_S = 3.50
         LAUNCH_V_EXIT_KPH = 20.0
 
         START_MIN_KPH = 1.0
         START_MAX_KPH = 20.0
-        START_BOOST_SCALE = 1.15
-        LEAD_START_ACCEL_FLOOR = 0.12  # m/s^2
+
+        START_BOOST_SCALE = 1.25  # 기존 1.20
 
         had_lead_prev = bool(self._had_lead_prev)
         just_lost_lead = (had_lead_prev and not lead_present)
         if just_lost_lead and ((speed_err is None) or (speed_err > 0.5) or (v_kph < 40.0)):
-            self._lead_loss_active = True
+            self._lead_loss_active = True;
             self._lead_loss_t0 = now_s
         if self._lead_loss_active and ((now_s - self._lead_loss_t0) > LEAD_LOSS_HOLD_S):
             self._lead_loss_active = False
 
-        # 앞차 출발 감지(우리는 정지 근처): vRel>0 또는 dRel 증가
-        vrel_go = (v_rel is not None) and (float(v_rel) > 0.05)  # 민감도 ↑
+        vrel_go = (v_rel is not None) and (float(v_rel) > 0.05)
         drel_go = False
         try:
             if (self._lead_drel_prev is not None) and (d_rel is not None):
                 drel_go = (float(d_rel) - float(self._lead_drel_prev) > 0.30)
         except Exception:
             drel_go = False
+
         lead_departed_now = (lead_present and v_kph < 1.0 and (vrel_go or drel_go))
         just_departed = (self._v_prev_kph < 0.5 and v_kph >= 1.0)
+        LAUNCH_FALLBACK_GATE = ((speed_err is not None and speed_err > 1.5) and v_kph <= 2.0 and raw_accel_in > 0.05)
 
-        if (lead_departed_now or just_departed) and (not self._launch_active):
-            self._launch_active = True
+        if (lead_departed_now or just_departed or LAUNCH_FALLBACK_GATE) and (not self._launch_active):
+            self._launch_active = True;
             self._launch_t0 = now_s
         if self._launch_active:
-            dur = now_s - self._launch_t0
-            if (dur > LAUNCH_MAX_S) or (v_kph > LAUNCH_V_EXIT_KPH):
+            if (now_s - self._launch_t0 > LAUNCH_MAX_S) or (v_kph > LAUNCH_V_EXIT_KPH):
                 self._launch_active = False
 
-        # ---------- [UNDER-SPEED ASSIST] ----------
-        if not hasattr(self, "_under_asst_on"):
-            self._under_asst_on = False
-            self._under_asst_t0 = -1.0
-            self._auto_boost_scale = 1.0
+        # =============== 언더스피드/언덕 보조 ===============
+        under_kph = max(0.0, float(v_target_kph) - float(v_kph)) if v_target_kph is not None else 0.0
+        a_ego = _to_float(getattr(self, "a_ego", 0.0), 0.0)
 
-        under_kph = 0.0
-        if v_target_kph is not None:
-            under_kph = max(0.0, float(v_target_kph) - float(v_kph))
+        a_max_soft, jerk_max = _level_caps(max(1, eb_level), bool(is_highway), v_kph)
+        prev_acc = _to_float(self._accel_prev, 0.0)
+        cap_ratio = _safe_ratio(prev_acc, a_max_soft, 0.0)
+        grade_like = (a_ego < -0.05)
+        cap_saturated = (cap_ratio >= 0.92)
 
-        ratio = under_kph / max(1.0, float(v_target_kph or 0.0))
-        SEVERE_KPH, SEVERE_RATIO = 5.0, 0.12
-        MILD_KPH, MILD_RATIO = 2.0, 0.06
+        if grade_like:
+            if self._grade_on_t < 0.0: self._grade_on_t = now_s
+        else:
+            self._grade_on_t = -1.0
 
-        trigger = (under_kph >= MILD_KPH) and (ratio >= MILD_RATIO)
-        severe = (under_kph >= SEVERE_KPH) or (ratio >= SEVERE_RATIO)
-        delay_s = 0.7 if severe else 1.2
+        if cap_saturated:
+            if self._cap_sat_t < 0.0: self._cap_sat_t = now_s
+        else:
+            self._cap_sat_t = -1.0
+
+        grade_confirm = ((self._grade_on_t >= 0.0) and (now_s - self._grade_on_t >= 0.35)) or \
+                        ((self._cap_sat_t >= 0.0) and (now_s - self._cap_sat_t >= 0.35))
+
+        denom = max(30.0, float(v_target_kph or 30.0))
+        ratio = under_kph / denom
+        SEVERE_KPH, SEVERE_RATIO = 5.0, 0.10
+        MILD_KPH, MILD_RATIO = 2.5, 0.05
+
+        trigger = (under_kph >= MILD_KPH and ratio >= MILD_RATIO) or grade_confirm
+        severe = (under_kph >= SEVERE_KPH or ratio >= SEVERE_RATIO) or (grade_confirm and under_kph >= 3.0)
+
+        delay_s = 0.35 if severe else 0.60
+        if bool(is_highway) and grade_confirm: delay_s = 0.15
 
         if trigger:
             if self._under_asst_t0 < 0.0: self._under_asst_t0 = now_s
             if (now_s - self._under_asst_t0) >= delay_s:
-                self._under_asst_on = True
+                self._under_asst_on = True;
+                self._under_asst_hyst_ok_t = now_s
         else:
-            self._under_asst_t0 = -1.0
-            if under_kph < 0.8: self._under_asst_on = False
+            if self._under_asst_hyst_ok_t >= 0.0:
+                if under_kph < 0.8 and (now_s - self._under_asst_hyst_ok_t) >= 0.5:
+                    self._under_asst_on = False
+                    self._under_asst_t0 = -1.0
+                    self._under_asst_hyst_ok_t = -1.0
+                    self._auto_boost_scale = 1.0
+            else:
+                self._under_asst_t0 = -1.0
+                self._auto_boost_scale = 1.0
 
         if self._under_asst_on:
-            target_scale = 1.0 + min(0.03 * under_kph, 0.30)
-            alpha = 0.5 if severe else 0.3
+            target_scale = 1.0 + min(0.045 * under_kph, 0.35)
+            alpha = 0.55 if severe or grade_confirm else 0.35
             self._auto_boost_scale = (1.0 - alpha) * getattr(self, "_auto_boost_scale", 1.0) + alpha * target_scale
             engine_brake_on = False
         else:
@@ -675,41 +708,33 @@ class Controls:
 
         auto_boost_scale = self._auto_boost_scale
 
-        # ---------- [EB-FIRST TR CONTROLLER] ----------
+        # =============== TR 타깃/바이어스 ===============
         def _desired_tr_fallback(v_kph_: float, is_hw: bool) -> float:
             base_city, base_hw = 1.20, 1.60
             v_term = 0.25 * (v_kph_ / 100.0)
             return (base_hw if is_hw else base_city) + v_term
 
-        desired_tr = None
         try:
             dfd = self.sm.get('dynamicFollowData', None)
+            desired_tr = None
             if dfd is not None:
                 for k in ('desiredTR', 'trDesired', 'targetTR'):
-                    if (hasattr(dfd, k) and getattr(dfd, k) is not None) or (
-                            isinstance(dfd, dict) and dfd.get(k) is not None):
-                        desired_tr = float(getattr(dfd, k) if hasattr(dfd, k) else dfd[k]);
-                        break
+                    val = getattr(dfd, k, None) if hasattr(dfd, k) else (
+                        dfd.get(k, None) if isinstance(dfd, dict) else None)
+                    if val is not None: desired_tr = float(val); break
         except Exception:
             desired_tr = None
-        if desired_tr is None:
-            desired_tr = _desired_tr_fallback(v_kph, bool(is_highway))
+        if desired_tr is None: desired_tr = _desired_tr_fallback(v_kph, bool(is_highway))
 
         CITY_TR_FACTOR = 0.80 if not is_highway else 1.00
         desired_tr *= CITY_TR_FACTOR
 
         try:
             PP = P if P is not None else Params()
+            _min_tr = float(PP.get("minTR", encoding="utf8") or 1.0)
+            _gdf = float(PP.get("globalDfMod", encoding="utf8") or 1.0)
         except Exception:
-            PP = None
-        try:
-            _min_tr = float(PP.get("minTR", encoding="utf8")) if PP is not None else 1.0
-        except Exception:
-            _min_tr = 1.0
-        try:
-            _gdf = float(PP.get("globalDfMod", encoding="utf8")) if PP is not None else 1.0
-        except Exception:
-            _gdf = 1.0
+            _min_tr, _gdf = 1.0, 1.0
         desired_tr = max(_min_tr, desired_tr * _gdf)
 
         tr_error = 0.0 if (tr_s is None or not lead_present) else float(desired_tr - tr_s)
@@ -731,183 +756,151 @@ class Controls:
         if (tr_error > TR_DEADBAND) and (v_kph > 20.0):
             tr_ctrl_bias = max(BIAS_POS_MIN, min(BIAS_POS_MAX, Kp_tr * tr_error + self._tr_i))
             if eb_level > 0: engine_brake_on = True
+        if self._under_asst_on and tr_ctrl_bias > 0.0:
+            tr_ctrl_bias = min(tr_ctrl_bias, 0.20 if v_kph <= 40.0 else 0.12)
+        if self._launch_active and (v_kph <= 12.0):
+            tr_ctrl_bias = 0.0;
+            engine_brake_on = False
 
-        # ---------- [PIPELINE: GAIN → BIAS] ----------
+        # =============== 게인→바이어스→슬루→상한 ===============
         after_gain = raw_accel_in * final_gain
         after_bias = after_gain - tr_ctrl_bias
         scaled_accel = after_bias
 
-        # ---------- [USER BOOST 처리] ----------
         eff_user_scale = user_boost_scale
-        # 런치 구간에서는 사용자 설정 무시
         if self._launch_active and (v_kph <= START_MAX_KPH):
             eff_user_scale = 1.0
         elif self._under_asst_on and eff_user_scale < 1.0:
             eff_user_scale = max(0.80, eff_user_scale)
-        if scaled_accel > 0.0 and eff_user_scale != 1.0:
-            scaled_accel *= eff_user_scale
+        if scaled_accel > 0.0 and eff_user_scale != 1.0:     scaled_accel *= eff_user_scale
 
-        # ---------- [바닥 보정] ----------
+        LEAD_START_ACCEL_FLOOR = 0.22  # 기존 0.18
         accel_floor_used = 0
-        if (self._launch_active and v_kph < START_MAX_KPH):
-            if scaled_accel < LEAD_START_ACCEL_FLOOR:
-                scaled_accel = LEAD_START_ACCEL_FLOOR;
-                accel_floor_used = 1
+        if (self._launch_active and v_kph < START_MAX_KPH) and (scaled_accel < LEAD_START_ACCEL_FLOOR):
+            scaled_accel = LEAD_START_ACCEL_FLOOR;
+            accel_floor_used = 1
         if scaled_accel > 0.0:
-            if (speed_err is not None) and (speed_err > SPEED_ERR_GATE):
-                if scaled_accel < ACCEL_FLOOR_LOSS:
-                    scaled_accel = ACCEL_FLOOR_LOSS;
-                    accel_floor_used = 1
-            if self._launch_active:
-                if scaled_accel < LAUNCH_ACCEL_FLOOR:
-                    scaled_accel = LAUNCH_ACCEL_FLOOR
-            if getattr(self, "_lead_loss_active", False):
-                if scaled_accel < ACCEL_FLOOR_LOSS:
-                    scaled_accel = ACCEL_FLOOR_LOSS;
-                    accel_floor_used = 1
+            if (speed_err is not None) and (speed_err > SPEED_ERR_GATE) and (scaled_accel < ACCEL_FLOOR_LOSS):
+                scaled_accel = ACCEL_FLOOR_LOSS;
+                accel_floor_used = 1
+            if self._launch_active and (scaled_accel < 0.00): scaled_accel = 0.00
+            if getattr(self, "_lead_loss_active", False) and (scaled_accel < ACCEL_FLOOR_LOSS):
+                scaled_accel = ACCEL_FLOOR_LOSS;
+                accel_floor_used = 1
 
-        # ---------- [Slew/Jerk] ----------
-        try:
-            _, jerk_max = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
-        except Exception:
-            jerk_max = 1.2
+        a_max_soft, jerk_max = _level_caps(max(1, eb_level), bool(is_highway), v_kph)
         jerk_pos_scale = 1.0
-        if (tr_error > TR_DEADBAND) and (v_kph > 40.0):
-            jerk_pos_scale *= 0.95
+        if (tr_error > TR_DEADBAND) and (v_kph > 40.0): jerk_pos_scale *= 0.95
         if self._under_asst_on:
-            if user_boost_scale < 1.0:
-                jerk_pos_scale *= 0.90
-            else:
-                jerk_pos_scale *= (1.10 if severe else 1.05)
+            jerk_pos_scale *= (1.10 if user_boost_scale >= 1.0 else 0.90)
         if self._launch_active and (START_MIN_KPH <= v_kph <= START_MAX_KPH):
-            jerk_pos_scale *= 1.45  # 런치 응답 강화
+            jerk_pos_scale *= 1.55
 
-        # ★ 런치 체감 보장: 저크 하한 상향
-        jerk_pos_eff = max(0.85, float(jerk_max) * float(jerk_pos_scale))
+        # ----------- [기본 저크 하한: 런치/언더스피드 전역 적용] -----------
+        LAUNCH_JERK_FLOOR = 1.10  # 런치 구간 최소 양(+)저크
+        UNDER_JERK_FLOOR = 1.08  # 언더스피드 보조 구간 최소 양(+)저크
+        DEFAULT_JERK_FLOOR = 0.85  # 그 외 구간 기본
+        JERK_POS_SOFTCAP = 1.25  # 과도 방지용 소프트 상한
 
-        prev = self._to_float(self._accel_prev, 0.0)
-        if scaled_accel >= prev:
-            accel_slewed = self._slew_limit(scaled_accel, prev, jerk_pos_eff, dt)
-        else:
-            accel_slewed = self._slew_limit(scaled_accel, prev, jerk_max, dt)
+        jerk_floor = (LAUNCH_JERK_FLOOR if self._launch_active
+                      else (UNDER_JERK_FLOOR if self._under_asst_on else DEFAULT_JERK_FLOOR))
+        jerk_pos_eff = max(jerk_floor, float(jerk_max) * float(jerk_pos_scale))
+        jerk_pos_eff = min(jerk_pos_eff, JERK_POS_SOFTCAP)
 
-        # ---------- [a_max caps + 언더스피드 헤드룸] ----------
-        a_max, _ = self._level_caps(max(1, eb_level), bool(is_highway), v_kph)
+        prev = _to_float(self._accel_prev, 0.0)
+        accel_slewed = _slew_limit(scaled_accel, prev, jerk_pos_eff if scaled_accel >= prev else jerk_max, dt)
+
         if self._under_asst_on and user_boost_scale >= 1.0:
-            a_max *= (1.06 if severe else 1.03)
-            a_max = min(a_max, 2.4)
+            a_max_soft *= (1.06 if severe else 1.03)
 
-        # 런치 중에는 EB/ TR 바이어스 영향 최소화
-        if self._launch_active and (v_kph <= START_MAX_KPH):
-            engine_brake_on = False
-            tr_ctrl_bias = 0.0  # 명시적으로 제거
-
-        if engine_brake_on:
-            pos_scale_tbl = [1.00, 0.95, 0.90, 0.85]
-            if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
-                a_pos_max = a_max
-            else:
-                a_pos_max = a_max * pos_scale_tbl[eb_level]
-            if tr_error > TR_DEADBAND:
-                a_pos_max *= 0.90
-            a_neg_max = a_max
-            if (v_kph >= 40.0) and (
-                    ((speed_err is not None) and (speed_err < -1.0)) or (tr_error > (TR_DEADBAND * 0.5))):
-                a_pos_max *= 0.90
-        else:
-            a_pos_max, a_neg_max = a_max, a_max
-
-        # 사용자 감소 상한 적용(런치에서는 무시)
+        a_pos_max = a_max_soft
+        a_neg_max = a_max_soft
+        if engine_brake_on and (v_kph > 20.0) and (not self._launch_active):
+            a_pos_max *= [1.00, 0.95, 0.90, 0.85][max(0, min(3, eb_level))]
+            if tr_error > TR_DEADBAND: a_pos_max *= 0.90
         if (user_boost_scale < 1.0) and not (self._launch_active and v_kph <= START_MAX_KPH):
             a_pos_max *= max(0.80, user_boost_scale)
 
-        # ---------- [HILL PEDAL TARGET] ----------
+        # =============== HILL TARGET (표시) ===============
         HILL_BASE = 1.08
         HILL_MAX = 1.20
         HILL_FULL_KPH = 8.0
+
+        need_up = max(0.0, under_kph / HILL_FULL_KPH)
+        need_up += 0.5 * max(0.0, -a_ego)
+        need_up = max(0.0, min(1.0, need_up))
+
         hill_boost_scale = 1.0
-        if self._under_asst_on and v_target_kph is not None and user_boost_scale >= 1.0:
-            hill_target = HILL_BASE + (HILL_MAX - HILL_BASE) * max(0.0, min(1.0, under_kph / HILL_FULL_KPH))
+        comma_target = None
+        if self._under_asst_on or grade_confirm:
+            hill_target = HILL_BASE + (HILL_MAX - HILL_BASE) * need_up
             hill_boost_scale = max(1.0, hill_target / HILL_BASE)
-
-        # ---------- [FINAL BOOST SCALE] ----------
-        under_spd = (speed_err is not None) and (speed_err > 0.5) and (after_bias > 0.0)
-        if under_spd:
-            base_boost = max(auto_boost_scale, hill_boost_scale) if user_boost_scale >= 1.0 else auto_boost_scale
+            try:
+                comma_target = min(HILL_MAX, hill_target)
+                self.comma_pedal_target = comma_target
+            except Exception:
+                comma_target = None
         else:
-            base_boost = 1.0
+            self.comma_pedal_target = None
 
+        # =============== UI(표시) → 실제 부스트 매핑 (직결) ===============
+        BOOST_UI_MAX = 1.15  # 실제 +15% (10% 원하면 1.10)
+        BOOST_UI_MIN = 1.00
+        GAMMA = 1.0  # 1.0=선형, <1 민감, >1 완만
+
+        ui_boost_scale = 1.0
+        if comma_target is not None:
+            ui_prog = (comma_target - HILL_BASE) / max(1e-6, (HILL_MAX - HILL_BASE))  # 0..1
+            ui_prog = max(0.0, min(1.0, ui_prog)) ** GAMMA
+            ui_boost_scale = BOOST_UI_MIN + (BOOST_UI_MAX - BOOST_UI_MIN) * ui_prog
+
+        # =============== 최종 부스트 합성 ===============
+        under_spd = (speed_err is not None) and (speed_err > 0.5) and (after_bias > 0.0)
+        base_boost = max(self._auto_boost_scale, hill_boost_scale) if (
+                under_spd or self._under_asst_on or grade_confirm) else 1.0
         launch_boost_on = bool(self._launch_active) and (START_MIN_KPH <= v_kph <= START_MAX_KPH)
         start_boost_scale = START_BOOST_SCALE if launch_boost_on else 1.0
 
-        # 부스트 합성: 최소 15% 보장(런치), 과중첩 방지
-        final_boost_scale = max(base_boost, start_boost_scale)
+        # 중복 과증폭 방지: max 합성 (원하면 곱+상한 방식으로 변경 가능)
+        final_boost_scale = max(base_boost, start_boost_scale, ui_boost_scale)
 
-        # 강한 부스트/런치 시 상한 복원 (절대 상한 병행)
+        # 강한 부스트/런치 시 상한 복원(소프트 상한 내) + 저크 하한 재보장
         pos_cap_restored = 0
         if (final_boost_scale > 1.10) or launch_boost_on:
-            new_cap = min(2.0, a_max * 1.20)
+            headroom_gain = 1.25 if ui_boost_scale > 1.10 else 1.20
+            new_cap = min(2.00, a_max_soft * headroom_gain)  # 절대 +2.00 넘지 않음
             if new_cap > a_pos_max + 1e-6:
-                a_pos_max = new_cap
+                a_pos_max = new_cap;
                 pos_cap_restored = 1
 
-        # ---------- [FINAL BOOST & CAP] ----------
+            # UI 부스트가 크거나 런치/언더스피드일 때, 기본 저크 하한을 다시 한 번 보장
+            if (ui_boost_scale > 1.10) or self._launch_active or self._under_asst_on:
+                jerk_pos_eff = max(jerk_pos_eff,
+                                   (LAUNCH_JERK_FLOOR if self._launch_active else
+                                    (UNDER_JERK_FLOOR if self._under_asst_on else DEFAULT_JERK_FLOOR)))
+                jerk_pos_eff = min(jerk_pos_eff, JERK_POS_SOFTCAP)
+
+        # 부스트 적용(저크 준수)
         accel_boosted = accel_slewed
         if (accel_slewed > 0.0) and (final_boost_scale > 1.0):
             target = accel_slewed * final_boost_scale
-            if target >= accel_slewed:
-                accel_boosted = self._slew_limit(target, accel_slewed, jerk_pos_eff, dt)
-            else:
-                accel_boosted = self._slew_limit(target, accel_slewed, jerk_max, dt)
+            accel_boosted = _slew_limit(target, accel_slewed, jerk_pos_eff if target >= accel_slewed else jerk_max, dt)
 
+        # 소프트 상한 캡 → ISO 하드캡
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_boosted))
+        accel_capped = min(A_POS_HARD_MAX, max(-A_NEG_HARD_MAX, accel_capped))
 
-        # ---------- [UI 표시(옵션)] ----------
+        # =============== UI 표시(옵션) ===============
         try:
-            self.comma_pedal = self._to_float(getattr(self, "comma_pedal", 0.0), 0.0) * final_gain
-            if accel_capped > 0.0 and tr_error > TR_DEADBAND:
+            self.comma_pedal = _to_float(getattr(self, "comma_pedal", 0.0), 0.0) * final_gain
+            if accel_slewed > 0.0 and tr_error > TR_DEADBAND:
                 self.comma_pedal *= 0.9
-            if self._under_asst_on and user_boost_scale >= 1.0:
-                self.comma_pedal_target = min(HILL_MAX, HILL_BASE + (HILL_MAX - HILL_BASE) * max(0.0, min(1.0,
-                                                                                                          under_kph / HILL_FULL_KPH)))
-            else:
-                self.comma_pedal_target = None
         except Exception:
             pass
 
-        # ---------- [DEBUG CSV] ----------
-        try:
-            if self._eb_dbg['w'] is not None:
-                flags = 0
-                if under_spd: flags |= 1
-                if tr_ctrl_bias > 0.0: flags |= 2
-                if (accel_slewed > a_pos_max) or (accel_slewed < -a_neg_max): flags |= 4
-                if accel_slewed < scaled_accel: flags |= 8
-                if (self._v_target_cached is None) and (v_target_kph is None): flags |= 16
-                if (final_boost_scale > 1.0): flags |= 32
-                if getattr(self, "_under_asst_on", False): flags |= 64
-                lead_depart_reason = ("vRel" if vrel_go else ("dRel" if drel_go else ""))
-                self._eb_dbg['w'].writerow([
-                    now_s, v_kph, (speed_err if speed_err is not None else ""),
-                    int(engine_brake_on), eb_level,
-                    base_gain, eb_gain, soft_gain, final_gain,
-                    int(lead_present), (tr_s if tr_s is not None else ""), (v_rel if v_rel is not None else ""),
-                    (d_rel if d_rel is not None else ""), desired_tr, tr_error,
-                    raw_accel_in, after_gain, tr_ctrl_bias, after_bias,
-                    (jerk_max if isinstance(jerk_max, (int, float)) else ""), jerk_pos_eff, prev, accel_slewed,
-                    a_max, a_pos_max, a_neg_max, accel_capped,
-                    boost_pct, user_boost_scale, auto_boost_scale, hill_boost_scale,
-                    (start_boost_scale if start_boost_scale != 1.0 else 1.0),
-                    (final_boost_scale if final_boost_scale != 1.0 else 1.0),
-                    int(bool(self._launch_active and (v_kph <= START_MAX_KPH))), lead_depart_reason,
-                    int(accel_floor_used), pos_cap_restored, flags
-                ])
-        except Exception:
-            pass
-
-        # ---------- [APPLY & UPDATE] ----------
+        # =============== 적용/업데이트 ===============
         actuators.accel = accel_capped
-        self._accel_prev = self._to_float(actuators.accel, accel_capped)
+        self._accel_prev = _to_float(actuators.accel, accel_capped)
         self._eb_last_state = bool(engine_brake_on)
         self._had_lead_prev = bool(lead_present)
         self._v_prev_kph = float(v_kph)
