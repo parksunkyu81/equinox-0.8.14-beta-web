@@ -70,6 +70,7 @@ SafetyModel = car.CarParams.SafetyModel
 IGNORED_SAFETY_MODES = [SafetyModel.silent, SafetyModel.noOutput]
 CSID_MAP = {"0": EventName.roadCameraError, "1": EventName.wideRoadCameraError, "2": EventName.driverCameraError}
 
+USE_SPEED_TR_ONLY = False  # ← True면 이번 폴백 전용 경로 사용, False면 이전 경로(minTR, globalDfMod 파라메타 사용)
 
 class Controls:
 
@@ -398,7 +399,6 @@ class Controls:
         - 언더스피드/언덕 보조: 빠른 트리거 + 히스테리시스 + EB/TR 억제 + 저크/상한 보정
         - 런치/초저속 구간: EB/TR 억제 + 저크 하한 상향으로 초반 체감 보장
         - UI(표시: 108~120%)를 실제 부스트(최대 +10~15%)로 직결 매핑
-        - ISO 15622 권장 하드캡: +2.0 / -3.5 (m/s^2) 엄수
         출력:
           - actuators.accel (m/s^2)
           - self.comma_pedal (UI 표시용)
@@ -416,7 +416,6 @@ class Controls:
             base = [1.00, 1.03, 1.05, 1.08][max(0, min(3, eb_level))]
             return max(1.0, base) if v_kph <= 12.0 else base
 
-        # 레벨/속도별 소프트 상한 & 저크
         def _level_caps(eb_level: int, is_hw: bool, v_kph: float):
             if v_kph < 12.0:
                 a_max = 1.90
@@ -509,7 +508,7 @@ class Controls:
                 if cs is not None:
                     for key in ('vCruiseKph', 'v_cruise_kph', 'vCruise', 'v_cruise'):
                         if hasattr(cs, key) and getattr(cs, key) is not None: return float(getattr(cs, key))
-                        if isinstance(cs, dict) and cs.get(key) is not None: return float(cs[key])
+                        if isinstance(cs, dict) and cs.get(key) is not None:  return float(cs[key])
             except Exception:
                 pass
             return None
@@ -542,7 +541,7 @@ class Controls:
         # =============== 기본 게인 & EB 릴리즈 감쇠 ===============
         base_gain = 1.0 if eb_level == 0 else _speed_scaled_pedal_gain(eb_level, v_kph)
         eb_gain, soft_gain = 1.0, 1.0
-        SOFT_RELEASE_S = 0.25  # 기존 0.40
+        SOFT_RELEASE_S = 0.25
 
         if engine_brake_on:
             eb_gain = 0.95
@@ -558,7 +557,7 @@ class Controls:
             base_gain = max(1.0, base_gain)
 
         if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
-            eb_gain = 1.0;
+            eb_gain = 1.0
             base_gain = max(1.0, base_gain)
 
         final_gain = max(0.70, min(1.25, base_gain * eb_gain * soft_gain))
@@ -612,14 +611,11 @@ class Controls:
         # =============== 런치/리드이탈 ===============
         LEAD_LOSS_HOLD_S = 0.60
         ACCEL_FLOOR_LOSS = 0.04
-
         LAUNCH_MAX_S = 3.50
         LAUNCH_V_EXIT_KPH = 20.0
-
         START_MIN_KPH = 1.0
         START_MAX_KPH = 20.0
-
-        START_BOOST_SCALE = 1.25  # 기존 1.20
+        START_BOOST_SCALE = 1.25
 
         had_lead_prev = bool(self._had_lead_prev)
         just_lost_lead = (had_lead_prev and not lead_present)
@@ -649,7 +645,7 @@ class Controls:
                 self._launch_active = False
 
         # =============== 언더스피드/언덕 보조 ===============
-        under_kph = max(0.0, float(v_target_kph) - float(v_kph)) if v_target_kph is not None else 0.0
+        under_kph = max(0.0, float(v_target_kph or 0.0) - float(v_kph))
         a_ego = _to_float(getattr(self, "a_ego", 0.0), 0.0)
 
         a_max_soft, jerk_max = _level_caps(max(1, eb_level), bool(is_highway), v_kph)
@@ -709,34 +705,53 @@ class Controls:
         auto_boost_scale = self._auto_boost_scale
 
         # =============== TR 타깃/바이어스 ===============
+
+        # (A) 속도 기반 폴백 (도심/고속 기본값 + 속도 항)
         def _desired_tr_fallback(v_kph_: float, is_hw: bool) -> float:
             base_city, base_hw = 1.20, 1.60
-            v_term = 0.25 * (v_kph_ / 100.0)
+            v_term = 0.25 * (v_kph_ / 100.0)  # = 0.0025 * v_kph_
             return (base_hw if is_hw else base_city) + v_term
 
-        try:
-            dfd = self.sm.get('dynamicFollowData', None)
-            desired_tr = None
-            if dfd is not None:
-                for k in ('desiredTR', 'trDesired', 'targetTR'):
-                    val = getattr(dfd, k, None) if hasattr(dfd, k) else (
-                        dfd.get(k, None) if isinstance(dfd, dict) else None)
-                    if val is not None: desired_tr = float(val); break
-        except Exception:
-            desired_tr = None
-        if desired_tr is None: desired_tr = _desired_tr_fallback(v_kph, bool(is_highway))
+        # (B) 기존 경로: dfd.desiredTR/… → 폴백 → 도시 보정 → minTR/globalDfMod 적용
+        def _desired_tr_prev_path():
+            try:
+                dfd = self.sm.get('dynamicFollowData', None)
+                desired_tr = None
+                if dfd is not None:
+                    for k in ('desiredTR', 'trDesired', 'targetTR'):
+                        val = getattr(dfd, k, None) if hasattr(dfd, k) else (
+                            dfd.get(k, None) if isinstance(dfd, dict) else None)
+                        if val is not None: desired_tr = float(val); break
+            except Exception:
+                desired_tr = None
 
-        CITY_TR_FACTOR = 0.80 if not is_highway else 1.00
-        desired_tr *= CITY_TR_FACTOR
+            if desired_tr is None:
+                desired_tr = _desired_tr_fallback(v_kph, bool(is_highway))
 
-        try:
-            PP = P if P is not None else Params()
-            _min_tr = float(PP.get("minTR", encoding="utf8") or 1.0)
-            _gdf = float(PP.get("globalDfMod", encoding="utf8") or 1.0)
-        except Exception:
-            _min_tr, _gdf = 1.0, 1.0
-        desired_tr = max(_min_tr, desired_tr * _gdf)
+            CITY_TR_FACTOR = 1.00 if is_highway else 0.80
+            desired_tr *= CITY_TR_FACTOR
 
+            try:
+                PP = P if P is not None else Params()
+                _min_tr = float(PP.get("minTR", encoding="utf8") or 1.0)
+                _gdf = float(PP.get("globalDfMod", encoding="utf8") or 1.0)
+            except Exception:
+                _min_tr, _gdf = 1.0, 1.0
+
+            desired_tr = max(_min_tr, desired_tr * _gdf)
+            return max(0.50, min(3.00, desired_tr))
+
+        # (C) 이번 폴백 전용 경로: 오직 속도 기반 + 도시 보정만 (minTR/globalDfMod 미사용)
+        def _desired_tr_speed_only():
+            base = _desired_tr_fallback(v_kph, bool(is_highway))
+            CITY_TR_FACTOR = 1.00 if is_highway else 0.80
+            desired = base * CITY_TR_FACTOR
+            return max(0.50, min(3.00, desired))
+
+        # 플래그로 최종 선택
+        desired_tr = _desired_tr_speed_only() if USE_SPEED_TR_ONLY else _desired_tr_prev_path()
+
+        # 측정 TR/리드 정보로 에러 산출
         tr_error = 0.0 if (tr_s is None or not lead_present) else float(desired_tr - tr_s)
 
         TR_DEADBAND = 0.05
@@ -772,9 +787,10 @@ class Controls:
             eff_user_scale = 1.0
         elif self._under_asst_on and eff_user_scale < 1.0:
             eff_user_scale = max(0.80, eff_user_scale)
-        if scaled_accel > 0.0 and eff_user_scale != 1.0:     scaled_accel *= eff_user_scale
+        if scaled_accel > 0.0 and eff_user_scale != 1.0:
+            scaled_accel *= eff_user_scale
 
-        LEAD_START_ACCEL_FLOOR = 0.22  # 기존 0.18
+        LEAD_START_ACCEL_FLOOR = 0.22
         accel_floor_used = 0
         if (self._launch_active and v_kph < START_MAX_KPH) and (scaled_accel < LEAD_START_ACCEL_FLOOR):
             scaled_accel = LEAD_START_ACCEL_FLOOR;
@@ -783,7 +799,8 @@ class Controls:
             if (speed_err is not None) and (speed_err > SPEED_ERR_GATE) and (scaled_accel < ACCEL_FLOOR_LOSS):
                 scaled_accel = ACCEL_FLOOR_LOSS;
                 accel_floor_used = 1
-            if self._launch_active and (scaled_accel < 0.00): scaled_accel = 0.00
+            if self._launch_active and (scaled_accel < 0.00):
+                scaled_accel = 0.00
             if getattr(self, "_lead_loss_active", False) and (scaled_accel < ACCEL_FLOOR_LOSS):
                 scaled_accel = ACCEL_FLOOR_LOSS;
                 accel_floor_used = 1
@@ -796,11 +813,10 @@ class Controls:
         if self._launch_active and (START_MIN_KPH <= v_kph <= START_MAX_KPH):
             jerk_pos_scale *= 1.55
 
-        # ----------- [기본 저크 하한: 런치/언더스피드 전역 적용] -----------
-        LAUNCH_JERK_FLOOR = 1.10  # 런치 구간 최소 양(+)저크
-        UNDER_JERK_FLOOR = 1.08  # 언더스피드 보조 구간 최소 양(+)저크
-        DEFAULT_JERK_FLOOR = 0.85  # 그 외 구간 기본
-        JERK_POS_SOFTCAP = 1.25  # 과도 방지용 소프트 상한
+        LAUNCH_JERK_FLOOR = 1.10
+        UNDER_JERK_FLOOR = 1.08
+        DEFAULT_JERK_FLOOR = 0.85
+        JERK_POS_SOFTCAP = 1.25
 
         jerk_floor = (LAUNCH_JERK_FLOOR if self._launch_active
                       else (UNDER_JERK_FLOOR if self._under_asst_on else DEFAULT_JERK_FLOOR))
@@ -843,50 +859,41 @@ class Controls:
         else:
             self.comma_pedal_target = None
 
-        # =============== UI(표시) → 실제 부스트 매핑 (직결) ===============
-        BOOST_UI_MAX = 1.15  # 실제 +15% (10% 원하면 1.10)
+        BOOST_UI_MAX = 1.15
         BOOST_UI_MIN = 1.00
-        GAMMA = 1.0  # 1.0=선형, <1 민감, >1 완만
+        GAMMA = 1.0
 
         ui_boost_scale = 1.0
         if comma_target is not None:
-            ui_prog = (comma_target - HILL_BASE) / max(1e-6, (HILL_MAX - HILL_BASE))  # 0..1
+            ui_prog = (comma_target - HILL_BASE) / max(1e-6, (HILL_MAX - HILL_BASE))
             ui_prog = max(0.0, min(1.0, ui_prog)) ** GAMMA
             ui_boost_scale = BOOST_UI_MIN + (BOOST_UI_MAX - BOOST_UI_MIN) * ui_prog
 
-        # =============== 최종 부스트 합성 ===============
         under_spd = (speed_err is not None) and (speed_err > 0.5) and (after_bias > 0.0)
         base_boost = max(self._auto_boost_scale, hill_boost_scale) if (
-                under_spd or self._under_asst_on or grade_confirm) else 1.0
+                    under_spd or self._under_asst_on or grade_confirm) else 1.0
         launch_boost_on = bool(self._launch_active) and (START_MIN_KPH <= v_kph <= START_MAX_KPH)
         start_boost_scale = START_BOOST_SCALE if launch_boost_on else 1.0
 
-        # 중복 과증폭 방지: max 합성 (원하면 곱+상한 방식으로 변경 가능)
         final_boost_scale = max(base_boost, start_boost_scale, ui_boost_scale)
 
-        # 강한 부스트/런치 시 상한 복원(소프트 상한 내) + 저크 하한 재보장
         pos_cap_restored = 0
         if (final_boost_scale > 1.10) or launch_boost_on:
             headroom_gain = 1.25 if ui_boost_scale > 1.10 else 1.20
-            new_cap = min(2.00, a_max_soft * headroom_gain)  # 절대 +2.00 넘지 않음
+            new_cap = min(2.00, a_max_soft * headroom_gain)
             if new_cap > a_pos_max + 1e-6:
                 a_pos_max = new_cap;
                 pos_cap_restored = 1
-
-            # UI 부스트가 크거나 런치/언더스피드일 때, 기본 저크 하한을 다시 한 번 보장
             if (ui_boost_scale > 1.10) or self._launch_active or self._under_asst_on:
-                jerk_pos_eff = max(jerk_pos_eff,
-                                   (LAUNCH_JERK_FLOOR if self._launch_active else
-                                    (UNDER_JERK_FLOOR if self._under_asst_on else DEFAULT_JERK_FLOOR)))
+                jerk_pos_eff = max(jerk_pos_eff, (LAUNCH_JERK_FLOOR if self._launch_active else (
+                    UNDER_JERK_FLOOR if self._under_asst_on else DEFAULT_JERK_FLOOR)))
                 jerk_pos_eff = min(jerk_pos_eff, JERK_POS_SOFTCAP)
 
-        # 부스트 적용(저크 준수)
         accel_boosted = accel_slewed
         if (accel_slewed > 0.0) and (final_boost_scale > 1.0):
             target = accel_slewed * final_boost_scale
             accel_boosted = _slew_limit(target, accel_slewed, jerk_pos_eff if target >= accel_slewed else jerk_max, dt)
 
-        # 소프트 상한 캡 → ISO 하드캡
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_boosted))
         accel_capped = min(A_POS_HARD_MAX, max(-A_NEG_HARD_MAX, accel_capped))
 

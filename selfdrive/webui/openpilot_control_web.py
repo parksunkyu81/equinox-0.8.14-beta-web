@@ -2025,22 +2025,8 @@ def decide_params_from_traffic(tr):
       - globalDfMod: "1.00" ~ "2.50"
       - accelProfile ∈ {"ECO","NORMAL","SPORT","TRAFFIC"}
       - distanceProfile ∈ {"LONG","MEDIUM","SHORT"}
-      - pedal: {
-          GlideAggressiveness, JerkLimit, AgilityBump,
-          boostSuggestedPct, boostUserPct, boostEffectivePct,
-          accelFloor, accelFloorHoldS,
-          launchBoostFixed, launchBoostPct
-        }
-      - dyntr: {
-          DynTRCap,
-          priority, applyOrder,
-          trGuard: {TR_ON, TR_OFF, TR_MIN},
-          leadGate: {
-            noLeadPositiveAccel, leadLossHoldS, gateAccelFloor,
-            ebAutoReleaseOnLeadLoss, ebReleaseHoldS,
-            releaseByCruiseDemand, cruiseErrKphThresh
-          }
-        }
+      - pedal: {...}
+      - dyntr: {...}
       - basis / applyEnabled
     """
 
@@ -2065,8 +2051,6 @@ def decide_params_from_traffic(tr):
                 pass
         # 기본값
         return dict(
-            TmapMixWtr_city=0.60, TmapMixWdf_city=0.40,   # 시내 6:4
-            TmapMixWtr_hw=0.40,   TmapMixWdf_hw=0.60,     # 고속 4:6
             TmapGdfGain=1.20, TmapMinTRShift=-0.30,
             TmapAggrBias=2,                         # -2~+2
             TmapAgileGain=1.10,                     # 0.8~1.3
@@ -2243,7 +2227,6 @@ def decide_params_from_traffic(tr):
     is_hw   = bool(get_is_highway()) or (get_road_type_text(rtyp) == "고속도로")
 
     # 구간 거리 기반 근접성 판정/가중
-    # 아주 짧은 구간이면(다음 링크 전환 임박) 과한 튜닝 반영을 줄임
     DIST_NEAR  = 120.0   # m 이하: 전환 임박
     DIST_SHORT = 250.0   # m 미만: 약화
     DIST_LONG  = 1000.0  # m 초과: 약간 강화
@@ -2331,18 +2314,17 @@ def decide_params_from_traffic(tr):
 
     if speed_ok and speed < 25.0:
         if speed < 8.0:
-            # 정지~크리핑: 바짝/민첩 바닥치기 + EB 레벨 무관 동일 런치부스트
+            # 정지~크리핑
             minTR = min(minTR, 1.30 if not is_hw else 1.50)
             df    = max(df, _agile(1.25, clip(P.get("TmapAgileGain",1.10), 0.8, 1.3)))
             dprof = "SHORT"
             if aprof in ("ECO","TRAFFIC"): aprof="NORMAL"
 
-            base_suggest = max(base_suggest, 20)  # EB 레벨 무관 동일치
+            base_suggest = max(base_suggest, 20)
             ped["GlideAggressiveness"]=f"{min(float(ped['GlideAggressiveness']),0.35):.2f}"
             ped["JerkLimit"]=f"{max(float(ped['JerkLimit']),2.80):.2f}"
             ped["AgilityBump"]=f"{max(float(ped['AgilityBump']),0.12):.2f}"
 
-            # 멍때림 방지 바닥가속(리드게이트가 허용할 때만 사용)
             ped["accelFloor"] = 0.07
             ped["accelFloorHoldS"] = 1.2
             ped["launchBoostFixed"] = True
@@ -2380,7 +2362,6 @@ def decide_params_from_traffic(tr):
         if aprof in ("SPORT","NORMAL"): aprof = "ECO" if neg>=0.7 else "NORMAL"
         if dprof=="SHORT" and neg>=0.7: dprof="MEDIUM"
         elif dprof=="MEDIUM" and neg>=0.9: dprof="LONG"
-        # 페달 힌트(완만)
         g = float(ped.get("GlideAggressiveness",0.50))
         j = float(ped.get("JerkLimit",3.00))
         a = float(ped.get("AgilityBump",0.02))
@@ -2388,18 +2369,32 @@ def decide_params_from_traffic(tr):
         ped["JerkLimit"]=f"{max(1.80, min(j, 3.00-1.10*neg)):.2f}"
         ped["AgilityBump"]=f"{min(a, max(0.01,0.03*(1.0-neg))):.2f}"
 
-    # (3) 사용자 distance advance(티맵 distance와 무관)
-    adv_pct = int(clip(P.get("DistanceAdvanceRatio",0), -20, 20))
-    adv_factor = 1.0 + (adv_pct/100.0)
-    try:
-        if adv_factor>=1.0:
-            minTR = minTR*(1.0-0.20*(adv_factor-1.0))
-            df    = 1.0 + (df-1.0)*(1.0+0.35*(adv_factor-1.0))
-        else:
-            minTR = minTR*(1.0-0.10*(adv_factor-1.0))
-            df    = 1.0 + (df-1.0)*(1.0+0.15*(adv_factor-1.0))
-    except Exception:
-        pass
+    # (3) 사용자 distance advance(티맵 distance와 무관) - 배율 보정
+    #   adv_pct: -20 ~ +20 (%)
+    #   선행 증가(+) → minTR 감소, (df-1) 증가 / 선행 감소(-) → minTR 증가, (df-1) 감소
+    adv_pct    = int(clip(P.get("DistanceAdvanceRatio", 0), -20, 20))
+    adv_ratio  = adv_pct / 100.0
+    adv_factor = 1.0 + adv_ratio
+
+    # 감도 상수 (필요 시 조절)
+    ADV_TR_GAIN_POS = 0.50   # +20% → minTR × (1 - 0.5*0.2) = ×0.90
+    ADV_TR_GAIN_NEG = 0.35   # -20% → minTR × (1 + 0.35*0.2) = ×1.07
+    ADV_DF_GAIN_POS = 1.20   # +20% → (df-1) × (1 + 1.2*0.2) = ×1.24
+    ADV_DF_GAIN_NEG = 0.60   # -20% → (df-1) × (1 - 0.6*0.2) = ×0.88
+
+    tr_scale = 1.0
+    df_scale = 1.0
+    if   adv_ratio > 0.0:
+        tr_scale = 1.0 - ADV_TR_GAIN_POS * adv_ratio
+        df_scale = 1.0 + ADV_DF_GAIN_POS * adv_ratio
+    elif adv_ratio < 0.0:
+        r = -adv_ratio
+        tr_scale = 1.0 + ADV_TR_GAIN_NEG * r
+        df_scale = 1.0 - ADV_DF_GAIN_NEG * r
+
+    # 배율 적용
+    minTR *= tr_scale
+    df     = 1.0 + (df - 1.0) * df_scale
 
     # (4) 전역 시프트/게인 + 성향
     minTR += clip(P.get("TmapMinTRShift",-0.30), -0.40, 0.40)
@@ -2425,22 +2420,19 @@ def decide_params_from_traffic(tr):
     CITY_TR_FACTOR = 0.80 if not is_hw else 1.00
     TR_ON, TR_OFF, TR_MIN = 1.20*CITY_TR_FACTOR, 1.60*CITY_TR_FACTOR, 0.50*CITY_TR_FACTOR
 
-    # 리드가 사라졌을 때: 짧게(≈0.8~1.2s) 정지 → 크루즈 수요가 충분하면 EB 자동 해제 후 정상 가속 허용
     dyn = {
         "DynTRCap": "auto" if is_hw else "city_bias",
         "priority": "EB_first_TR_adjust",
         "applyOrder": ["lead_gate","engine_brake","tr_guard","slew_caps"],
         "trGuard": {"TR_ON": round(TR_ON,2), "TR_OFF": round(TR_OFF,2), "TR_MIN": round(TR_MIN,2)},
         "leadGate": {
-            # 리드 미검출/급이탈 시 +가속 기본 차단(짧게 홀드)
             "noLeadPositiveAccel": True,
             "leadLossHoldS": 1.0,
-            "gateAccelFloor": True,  # accelFloor도 리드 없으면 차단
-            # EB stuck 방지: 홀드 이후 크루즈 수요가 크면 EB 자동 해제
+            "gateAccelFloor": True,
             "ebAutoReleaseOnLeadLoss": True,
             "ebReleaseHoldS": 1.0,
             "releaseByCruiseDemand": True,
-            "cruiseErrKphThresh": 2.0  # v_set - v_now >= 2kph 이면 해제/가속 허용
+            "cruiseErrKphThresh": 2.0
         }
     }
 
@@ -2461,7 +2453,12 @@ def decide_params_from_traffic(tr):
         "isHighway":         is_hw,
         "confidence":        confidence,
         "startNodeName":     sname, "endNodeName": ename,
-        "distanceAdvance":   {"percent": int(adv_pct), "factor": round(adv_factor,3)},
+        "distanceAdvance":   {
+            "percent": int(adv_pct),
+            "factor": round(adv_factor, 3),
+            "trScale": round(tr_scale, 3),
+            "dfScale": round(df_scale, 3),
+        },
         "personality":       {"brake_sens": DRIVER_PROFILE.get("brake_sens"),
                               "accel_sens": DRIVER_PROFILE.get("accel_sens")},
         "brakeMetrics":      {"freq_per_min": BRAKE_METRICS.get("freq_per_min"),
