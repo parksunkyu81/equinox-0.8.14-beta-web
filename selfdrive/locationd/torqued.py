@@ -111,7 +111,7 @@ class PointBuckets:
       tgt = self.buckets_min_points[(low, high)]
       status = "(ok)" if cur >= tgt else "(need)"
       lines.append(f"[{low:.2f}~{high:.2f}] cur:{cur} / tgt:{tgt} {status}")
-    return " | ".join(lines)
+    return "\n".join(lines)
 
   def add_point(self, x, y):
     for bound_min, bound_max in self.x_bounds:
