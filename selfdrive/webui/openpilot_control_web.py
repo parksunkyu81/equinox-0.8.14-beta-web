@@ -2017,7 +2017,6 @@ def decide_params_from_traffic(tr):
     2025-10-04 개선사항 반영:
       - 리드 급이탈/사라짐 시 EB가 계속 ON이라 가속이 멈추는 현상 → dyntr.leadGate와 EB auto-release 힌트 제공
       - 멍때림(가속 멈춤) 방지 → 저속/전환 구간 가속 바닥치기 + 리드게이트 해제 조건 힌트
-      - 도로별 가중: 고속도로 4:6(minTR:DF), 시내 6:4(minTR:DF)
       - 정지 출발 부스트는 EB 레벨과 무관하게 동일치
       - 코드 최적화(파라미터 1회 캐시, 거리 미참조 옵션, 연산 순서 정돈)
 
@@ -2412,13 +2411,6 @@ def decide_params_from_traffic(tr):
         minTR *= (1.0 - k)
         df = 1.0 + (df-1.0)*(1.0 + 0.15*ag)
 
-    # (5) 도로별 6:4/4:6 리밸런싱
-    if is_hw:
-        wTR, wDF = float(P.get("TmapMixWtr_hw",0.40)), float(P.get("TmapMixWdf_hw",0.60))  # 4:6
-    else:
-        wTR, wDF = float(P.get("TmapMixWtr_city",0.60)), float(P.get("TmapMixWdf_city",0.40))  # 6:4
-    minTR, df = _rebalance_mintr_df(minTR, df, w_tr=wTR, w_df=wDF)
-
     # (6) 고속 구간 과도 코스팅 방지
     if is_hw and speed_ok and speed >= 110 and cong <= 1:
         minTR = max(minTR, 1.70)
@@ -2469,7 +2461,6 @@ def decide_params_from_traffic(tr):
         "isHighway":         is_hw,
         "confidence":        confidence,
         "startNodeName":     sname, "endNodeName": ename,
-        "mixWeights":        {"wTR": round(wTR,3), "wDF": round(wDF,3)},
         "distanceAdvance":   {"percent": int(adv_pct), "factor": round(adv_factor,3)},
         "personality":       {"brake_sens": DRIVER_PROFILE.get("brake_sens"),
                               "accel_sens": DRIVER_PROFILE.get("accel_sens")},
