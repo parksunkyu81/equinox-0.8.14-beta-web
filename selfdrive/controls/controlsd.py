@@ -396,21 +396,44 @@ class Controls:
         """
         [이쿼녹스 1.6 디젤 + 콤마 페달(가속 전용), 운전자 수동 브레이크]
         - 수동 브레이크 모드: 컨트롤러가 제동 명령 회피(코스트 전용 작은 마이너스 가속)
-        - 디젤 론치 튜닝: 터보 랙 극복을 위해 저크 플로어를 높이고 스타트 부스트 강도를 높임
-        - EB(Electro-Body Boost) 완화: 가속 캡(사용자 브레이크)에 대한 EB(Electro-Body Boost) 영향 감소
-        - TR 바이어스는 가속 캡(가속 캡)만 감소시키며, 강제 제동은 하지 않음
-        - 저속/언덕길 어시스트: 트리거 속도 증가, 부스트 상한값 증가, 지연 시간 단축
-        - UI 부스트(comma_pedal_target 1.08~1.20) 유지
+        - 디젤 런치 튜닝: 터보 랙 보완(저크 플로어), 언더스피드 어시스트(가속 상한/저크 관리)
+        - EB 완화: 사용자 브레이크 상황에서 EB 영향 최소화
+        - TR 바이어스는 가속 상한만 낮추고, 강제 제동은 하지 않음
+        - 저속/언덕길 어시스트: 트리거/상한/지연 최적화
+        - UI 부스트(comma_pedal_target 1.00~1.20) 유지
+
+        ★ 안전 가드(중요):
+          1) 브레이크 중(+ 보조 신호 포함)에는 모든 부스트/런치/언더어시스트 비활성화
+          2) 브레이크 중 양(+)가속 = 0 강제, 음(-)가속은 코스트 한도만 허용
+          3) 브레이크 해제 후 짧은 Zero-hold 동안 양(+)가속 금지(급재가속 방지)
+
+        ★ 추가 요구사항:
+          - 시내(일반도로) 정지 상태에서 앞차가 출발하면 1~23 km/h 구간 부스트로 즉시 출발
+          - 고속도로에서 EB(감속) 직후 앞차가 다시 가속하면 즉시 재가속(소프트 부스트)
 
         Outputs:
           - actuators.accel (m/s^2)
           - self.comma_pedal (UI only)
-          - self.comma_pedal_target (UI target 1.08~1.20)
+          - self.comma_pedal_target (UI target 1.00~1.20)
         """
         # =================== Config / Vehicle Mode ===================
-        MANUAL_BRAKE_MODE = True  # driver brakes; controller should not brake
-        COAST_ONLY_MAX = 0.60  # max |neg accel| when coasting (m/s^2) ~0.06g
+        MANUAL_BRAKE_MODE = True  # 운전자 브레이크: 제동 명령은 하지 않음
+        COAST_ONLY_MAX = 0.60  # 코스트 시 허용 음(-)가속 한도(m/s^2) ~0.06g
         USE_SPEED_TR_ONLY = bool(getattr(self, "USE_SPEED_TR_ONLY", False))
+
+        # --- 브레이크 안전 가드 설정 ---
+        BRAKE_ZERO_HOLD_S = 0.35  # 브레이크 해제 후 재가속 금지 유예
+        if not hasattr(self, "_brake_last_t"):
+            self._brake_last_t = -1.0
+
+        # --- 추가 부스트(요청사항) 설정 ---
+        CITY_LAUNCH_MAX_KPH = 23.0  # 시내 출발 부스트 유효 속도 상한
+        HW_RESUME_MAX_KPH = 60.0  # 고속도로 재가속 부스트 유효 속도 상한
+        CITY_LAUNCH_FLOOR = 0.24  # 시내 출발 최소 가속 바닥(m/s^2)
+        HW_RESUME_FLOOR = 0.18  # 고속도로 재가속 최소 가속 바닥(m/s^2)
+        CITY_LAUNCH_JERK_FLOOR = 1.25  # 시내 출발 저크 하한
+        HW_RESUME_JERK_FLOOR = 1.10  # 고속도로 재가속 저크 하한
+        QUICK_LAUNCH_MAX_S = 2.5  # 출발/재가속 부스트 최대 지속 시간
 
         # =================== Utils ===================
         def _to_float(x, default=0.0):
@@ -418,29 +441,6 @@ class Controls:
                 return float(x)
             except Exception:
                 return float(default)
-
-        # Low-speed gain slightly higher for diesel (turbo lag compensation)
-        def _speed_scaled_pedal_gain(eb_level: int, v_kph: float) -> float:
-            base = [1.00, 1.05, 1.08, 1.12][max(0, min(3, eb_level))]
-            return max(1.08, base) if v_kph <= 12.0 else base
-
-        # Speed-tiered caps tuned for Equinox 1.6D; EB effect softened
-        def _level_caps(eb_level: int, is_hw: bool, v_kph: float):
-            if v_kph < 12.0:
-                a_max = 1.95
-            elif v_kph < 40.0:
-                a_max = 1.80
-            else:
-                a_max = 1.65 if is_hw else 1.75
-            a_max *= [1.00, 0.99, 0.96, 0.93][max(0, min(3, eb_level))]
-            # jerk: a bit higher at low speed to feel responsive on diesel
-            jerk = 1.15 if v_kph < 20.0 else (1.10 if v_kph < 60.0 else 1.00)
-            return a_max, jerk
-
-        def _slew_limit(target: float, prev: float, jerk_limit: float, dt_: float) -> float:
-            if not jerk_limit or jerk_limit <= 0.0: return target
-            max_delta = float(jerk_limit) * float(dt_)
-            return prev + max(-max_delta, min(max_delta, target - prev))
 
         def _safe_ratio(num, den, default=0.0):
             try:
@@ -450,7 +450,54 @@ class Controls:
             except Exception:
                 return float(default)
 
-        # ISO hard caps (positive slightly softer than generic, negative coast-only if manual brake)
+        def _slew_limit(target: float, prev: float, jerk_limit: float, dt_: float) -> float:
+            if not jerk_limit or jerk_limit <= 0.0:
+                return target
+            max_delta = float(jerk_limit) * float(dt_)
+            return prev + max(-max_delta, min(max_delta, target - prev))
+
+        # 브레이크 신호 통합 판단(최우선 게이트)
+        def _brake_active_now():
+            # 1) car_state 속성 우선
+            try:
+                cs = getattr(self, "car_state", None)
+                if cs is not None:
+                    for k in ("brakePressed", "brakeLights", "brake", "brakePressedRaw"):
+                        if hasattr(cs, k) and getattr(cs, k) is not None and bool(getattr(cs, k)):
+                            return True
+            except Exception:
+                pass
+            # 2) SubMaster 경로(환경별)
+            try:
+                cs = self.sm.get('carState', None)
+                if cs is not None:
+                    for k in ("brakePressed", "brakeLights"):
+                        v = getattr(cs, k, None) if hasattr(cs, k) else (
+                            cs.get(k, None) if isinstance(cs, dict) else None)
+                        if v is not None and bool(v):
+                            return True
+            except Exception:
+                pass
+            return False
+
+        # 저속 디젤 보정: 속도별 페달 게인
+        def _speed_scaled_pedal_gain(eb_level: int, v_kph: float) -> float:
+            base = [1.00, 1.05, 1.08, 1.12][max(0, min(3, eb_level))]
+            return max(1.08, base) if v_kph <= 12.0 else base
+
+        # 속도 구간별 가속 상한/저크(고속도로 여부 반영), EB 영향 약화
+        def _level_caps(eb_level: int, is_hw: bool, v_kph: float):
+            if v_kph < 12.0:
+                a_max = 1.95
+            elif v_kph < 40.0:
+                a_max = 1.80
+            else:
+                a_max = 1.65 if is_hw else 1.75
+            a_max *= [1.00, 0.99, 0.96, 0.93][max(0, min(3, eb_level))]
+            jerk = 1.15 if v_kph < 20.0 else (1.10 if v_kph < 60.0 else 1.00)
+            return a_max, jerk
+
+        # ISO 급제한(양측), 음(-)측은 수동 브레이크 모드시 코스트 한도
         A_POS_HARD_MAX = 1.90
         A_NEG_HARD_MAX = (COAST_ONLY_MAX if MANUAL_BRAKE_MODE else 3.50)
 
@@ -474,6 +521,15 @@ class Controls:
             self._grade_on_t = -1.0
             self._cap_sat_t = -1.0
 
+        # 시내 출발/고속도로 재가속 상태 변수
+        if not hasattr(self, "_city_quick_launch_active"):
+            self._city_quick_launch_active = False
+            self._city_ql_t0 = -1.0
+        if not hasattr(self, "_hw_resume_boost_active"):
+            self._hw_resume_boost_active = False
+            self._hw_resume_t0 = -1.0
+
+        # 시간 베이스
         try:
             from common.realtime import sec_since_boot
             now_s = _to_float(sec_since_boot(), 0.0)
@@ -482,7 +538,13 @@ class Controls:
             now_s = _to_float(_time.monotonic(), 0.0)
 
         # =================== Inputs / Params ===================
-        # EB signal is ignored in manual-brake mode (we won't command braking)
+        # EB raw(고속도로 재가속 판정용)
+        try:
+            engine_brake_raw = bool(self.sm['dynamicFollowData'].engineBrake)
+        except Exception:
+            engine_brake_raw = False
+
+        # EB는 수동 브레이크 모드에서 제어에는 사용하지 않음
         try:
             engine_brake_on = bool(self.sm['dynamicFollowData'].engineBrake)
         except Exception:
@@ -490,6 +552,7 @@ class Controls:
         if MANUAL_BRAKE_MODE:
             engine_brake_on = False
 
+        # EB 레벨
         try:
             from common.params import Params
             P = Params()
@@ -503,6 +566,7 @@ class Controls:
             self._eb_last_state = False
             self._eb_release_t = -1.0
 
+        # 속도/타겟 속도
         try:
             v_mps = _to_float(getattr(self.car_state, "vEgo", getattr(self, "v_ego", 0.0)), 0.0)
         except Exception:
@@ -527,13 +591,15 @@ class Controls:
             return None
 
         v_target_kph = _get_target_speed_kph()
-        if not hasattr(self, "_v_target_cached"): self._v_target_cached = None
+        if not hasattr(self, "_v_target_cached"):
+            self._v_target_cached = None
         if v_target_kph is not None:
             self._v_target_cached = float(v_target_kph)
         elif self._v_target_cached is not None:
             v_target_kph = self._v_target_cached
         speed_err = (v_target_kph - v_kph) if (v_target_kph is not None) else None
 
+        # 유저 부스트
         def _get_float_param(name, default):
             try:
                 v = P.get(name, encoding="utf8")  # type: ignore
@@ -543,7 +609,8 @@ class Controls:
 
         try:
             boost_pct = _get_float_param("AccelBoost", None)
-            if boost_pct is None: boost_pct = _get_float_param("accelBoost", 0.0)
+            if boost_pct is None:
+                boost_pct = _get_float_param("accelBoost", 0.0)
         except Exception:
             boost_pct = 0.0
         boost_pct = max(-20.0, min(20.0, float(boost_pct)))
@@ -556,7 +623,6 @@ class Controls:
         eb_gain, soft_gain = 1.0, 1.0
         SOFT_RELEASE_S = 0.20
 
-        # In manual-brake mode, don't attenuate with EB; keep positive accel responsive
         if engine_brake_on and not MANUAL_BRAKE_MODE:
             eb_gain = 0.95
 
@@ -574,7 +640,8 @@ class Controls:
             base_gain = max(1.0, base_gain)
 
         final_gain = max(0.75, min(1.28, base_gain * eb_gain * soft_gain))
-        if user_boost_scale < 1.0: final_gain = min(final_gain, 1.18)
+        if user_boost_scale < 1.0:
+            final_gain = min(final_gain, 1.18)
 
         # =================== Read TR/Lead ===================
         def _read_tr_info():
@@ -585,7 +652,9 @@ class Controls:
                     for k in ('currentTR', 'desiredTR', 'tr', 'thw', 'thwRef'):
                         val = getattr(dfd, k, None) if hasattr(dfd, k) else (
                             dfd.get(k, None) if isinstance(dfd, dict) else None)
-                        if val is not None: tr = float(val); break
+                        if val is not None:
+                            tr = float(val);
+                            break
             except Exception:
                 pass
             try:
@@ -594,14 +663,15 @@ class Controls:
                     lead = rs.leadOne if hasattr(rs, 'leadOne') else (
                         rs.get('leadOne', None) if isinstance(rs, dict) else None)
                     if lead is not None:
-                        d_rel = getattr(lead, 'dRel', None);
+                        d_rel = getattr(lead, 'dRel', None)
                         v_rel = getattr(lead, 'vRel', None)
                         if d_rel is None and isinstance(lead, dict): d_rel = lead.get('dRel', None)
                         if v_rel is None and isinstance(lead, dict): v_rel = lead.get('vRel', None)
                         d_rel = float(d_rel) if d_rel is not None else None
                         v_rel = float(v_rel) if v_rel is not None else None
                         if v_mps > 0.3 and (d_rel is not None):
-                            if tr is None: tr = max(0.0, float(d_rel) / max(1e-3, v_mps))
+                            if tr is None:
+                                tr = max(0.0, float(d_rel) / max(1e-3, v_mps))
                             lead_present = True
             except Exception:
                 pass
@@ -612,7 +682,9 @@ class Controls:
                         for k in ('hasLead', 'hasLead1', 'hasLead2', 'leadDetected', 'leadValid'):
                             val = getattr(msg, k, None) if hasattr(msg, k) else (
                                 msg.get(k, None) if isinstance(msg, dict) else None)
-                            if bool(val): lead_present = True; raise StopIteration
+                            if bool(val):
+                                lead_present = True;
+                                raise StopIteration
                 except StopIteration:
                     break
                 except Exception:
@@ -621,14 +693,23 @@ class Controls:
 
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
 
+        # d_rel/v_rel 기반 출발 힌트
+        drel_go = False
+        try:
+            if (self._lead_drel_prev is not None) and (d_rel is not None):
+                drel_go = (float(d_rel) - float(self._lead_drel_prev) > 0.30)
+        except Exception:
+            drel_go = False
+        vrel_go = (v_rel is not None) and (float(v_rel) > 0.05)
+
         # =================== Launch / Lead-loss ===================
         LEAD_LOSS_HOLD_S = 0.60
         ACCEL_FLOOR_LOSS = 0.04
         LAUNCH_MAX_S = 3.50
-        LAUNCH_V_EXIT_KPH = 22.0  # slightly higher for diesel
+        LAUNCH_V_EXIT_KPH = 22.0
         START_MIN_KPH = 1.0
         START_MAX_KPH = 22.0
-        START_BOOST_SCALE = 1.35  # stronger launch
+        START_BOOST_SCALE = 1.35
 
         had_lead_prev = bool(self._had_lead_prev)
         just_lost_lead = (had_lead_prev and not lead_present)
@@ -637,14 +718,6 @@ class Controls:
             self._lead_loss_t0 = now_s
         if self._lead_loss_active and ((now_s - self._lead_loss_t0) > LEAD_LOSS_HOLD_S):
             self._lead_loss_active = False
-
-        vrel_go = (v_rel is not None) and (float(v_rel) > 0.05)
-        drel_go = False
-        try:
-            if (self._lead_drel_prev is not None) and (d_rel is not None):
-                drel_go = (float(d_rel) - float(self._lead_drel_prev) > 0.30)
-        except Exception:
-            drel_go = False
 
         lead_departed_now = (lead_present and v_kph < 1.0 and (vrel_go or drel_go))
         just_departed = (self._v_prev_kph < 0.5 and v_kph >= 1.0)
@@ -656,6 +729,31 @@ class Controls:
         if self._launch_active:
             if (now_s - self._launch_t0 > LAUNCH_MAX_S) or (v_kph > LAUNCH_V_EXIT_KPH):
                 self._launch_active = False
+
+        # =================== 추가 트리거: 시내 출발 부스트 ===================
+        if (not is_highway):
+            standstill = (v_kph < 1.0 and self._v_prev_kph < 1.0)
+            lead_go = bool(lead_present and (vrel_go or drel_go))
+            if (standstill and lead_go) and (not self._city_quick_launch_active):
+                self._city_quick_launch_active = True
+                self._city_ql_t0 = now_s
+        # 해제 조건
+        if self._city_quick_launch_active:
+            if (now_s - self._city_ql_t0 > QUICK_LAUNCH_MAX_S) or (v_kph > CITY_LAUNCH_MAX_KPH) or (not lead_present):
+                self._city_quick_launch_active = False
+
+        # =================== 추가 트리거: 고속도로 EB 후 재가속 부스트 ===================
+        if is_highway:
+            eb_like = bool(engine_brake_raw or (_to_float(self._accel_prev, 0.0) < -0.05) or (
+                        _to_float(getattr(self, "a_ego", 0.0), 0.0) < -0.05))
+            if eb_like and lead_present and vrel_go and (v_kph < HW_RESUME_MAX_KPH) and (
+            not self._hw_resume_boost_active):
+                self._hw_resume_boost_active = True
+                self._hw_resume_t0 = now_s
+        # 해제 조건
+        if self._hw_resume_boost_active:
+            if (now_s - self._hw_resume_t0 > QUICK_LAUNCH_MAX_S) or (not lead_present) or (v_kph > HW_RESUME_MAX_KPH):
+                self._hw_resume_boost_active = False
 
         # =================== Under-speed / Grade Assist ===================
         under_kph = max(0.0, float(v_target_kph or 0.0) - float(v_kph))
@@ -689,7 +787,8 @@ class Controls:
         severe = (under_kph >= SEVERE_KPH or ratio >= SEVERE_RATIO) or (grade_confirm and under_kph >= 3.0)
 
         delay_s = 0.30 if severe else 0.50
-        if bool(is_highway) and grade_confirm: delay_s = 0.12
+        if bool(is_highway) and grade_confirm:
+            delay_s = 0.12
 
         if trigger:
             if self._under_asst_t0 < 0.0: self._under_asst_t0 = now_s
@@ -708,7 +807,7 @@ class Controls:
                 self._auto_boost_scale = 1.0
 
         if self._under_asst_on:
-            target_scale = 1.0 + min(0.050 * under_kph, 0.40)  # stronger ceiling for diesel
+            target_scale = 1.0 + min(0.050 * under_kph, 0.40)  # 디젤: 상한 넉넉
             alpha = 0.60 if severe or grade_confirm else 0.40
             self._auto_boost_scale = (1.0 - alpha) * getattr(self, "_auto_boost_scale", 1.0) + alpha * target_scale
             engine_brake_on = False
@@ -731,7 +830,9 @@ class Controls:
                     for k in ('desiredTR', 'trDesired', 'targetTR'):
                         val = getattr(dfd, k, None) if hasattr(dfd, k) else (
                             dfd.get(k, None) if isinstance(dfd, dict) else None)
-                        if val is not None: desired_tr = float(val); break
+                        if val is not None:
+                            desired_tr = float(val);
+                            break
             except Exception:
                 desired_tr = None
             if desired_tr is None:
@@ -755,7 +856,6 @@ class Controls:
             return max(0.50, min(3.00, desired))
 
         desired_tr = _desired_tr_speed_only() if USE_SPEED_TR_ONLY else _desired_tr_prev_path()
-
         tr_error = 0.0 if (tr_s is None or not lead_present) else float(desired_tr - tr_s)
 
         TR_DEADBAND = 0.05
@@ -774,20 +874,16 @@ class Controls:
         tr_ctrl_bias = 0.0
         if (tr_error > TR_DEADBAND) and (v_kph > 20.0):
             tr_ctrl_bias = max(BIAS_POS_MIN, min(BIAS_POS_MAX, Kp_tr * tr_error + self._tr_i))
-            # EB hint not needed in manual-brake mode
-
-        # If diesel under-assist active, keep bias gentle
         if self._under_asst_on and tr_ctrl_bias > 0.0:
             tr_ctrl_bias = min(tr_ctrl_bias, 0.18 if v_kph <= 40.0 else 0.12)
         if self._launch_active and (v_kph <= 12.0):
             tr_ctrl_bias = 0.0
 
-        # =================== Gain -> Bias -> Slew -> Caps ===================
+        # =================== Gain -> Bias -> Slew ===================
         after_gain = raw_accel_in * final_gain
         after_bias = after_gain - tr_ctrl_bias
         scaled_accel = after_bias
 
-        # user boost mapping; protect under-assist & launch
         eff_user_scale = user_boost_scale
         if self._launch_active and (v_kph <= START_MAX_KPH):
             eff_user_scale = 1.0
@@ -796,28 +892,30 @@ class Controls:
         if scaled_accel > 0.0 and eff_user_scale != 1.0:
             scaled_accel *= eff_user_scale
 
-        # Manual-brake guard: never command braking; allow only small coasting
+        # 수동 브레이크 모드시 음(-)가속은 코스트 한도 내에서만 허용
         if scaled_accel < 0.0 and MANUAL_BRAKE_MODE:
             scaled_accel = max(scaled_accel, -COAST_ONLY_MAX)
 
         LEAD_START_ACCEL_FLOOR = 0.22
         accel_floor_used = 0
+
+        # (기존 런치/리드로스 바닥) + 요청된 시나리오 바닥
         if (self._launch_active and v_kph < START_MAX_KPH) and (scaled_accel < LEAD_START_ACCEL_FLOOR):
             scaled_accel = LEAD_START_ACCEL_FLOOR;
             accel_floor_used = 1
-        if scaled_accel > 0.0:
-            if (speed_err is not None) and (speed_err > SPEED_ERR_GATE) and (scaled_accel < ACCEL_FLOOR_LOSS):
-                scaled_accel = ACCEL_FLOOR_LOSS;
-                accel_floor_used = 1
-            if self._launch_active and (scaled_accel < 0.00):
-                scaled_accel = 0.00
-            if getattr(self, "_lead_loss_active", False) and (scaled_accel < ACCEL_FLOOR_LOSS):
-                scaled_accel = ACCEL_FLOOR_LOSS;
-                accel_floor_used = 1
+        if self._city_quick_launch_active and (0.5 <= v_kph <= CITY_LAUNCH_MAX_KPH) and (
+                scaled_accel < CITY_LAUNCH_FLOOR):
+            scaled_accel = CITY_LAUNCH_FLOOR;
+            accel_floor_used = 1
+        if self._hw_resume_boost_active and (v_kph <= HW_RESUME_MAX_KPH) and (scaled_accel < HW_RESUME_FLOOR):
+            scaled_accel = HW_RESUME_FLOOR;
+            accel_floor_used = 1
 
+        # jerk 설정
         a_max_soft, jerk_max = _level_caps(max(1, eb_level), bool(is_highway), v_kph)
         jerk_pos_scale = 1.0
-        if (tr_error > TR_DEADBAND) and (v_kph > 40.0): jerk_pos_scale *= 0.95
+        if (tr_error > TR_DEADBAND) and (v_kph > 40.0):
+            jerk_pos_scale *= 0.95
         if self._under_asst_on:
             jerk_pos_scale *= (1.10 if user_boost_scale >= 1.0 else 0.92)
         if self._launch_active and (START_MIN_KPH <= v_kph <= START_MAX_KPH):
@@ -830,27 +928,61 @@ class Controls:
 
         jerk_floor = (LAUNCH_JERK_FLOOR if self._launch_active
                       else (UNDER_JERK_FLOOR if self._under_asst_on else DEFAULT_JERK_FLOOR))
-        jerk_pos_eff = max(jerk_floor, float(jerk_max) * float(jerk_pos_scale))
-        jerk_pos_eff = min(jerk_pos_eff, JERK_POS_SOFTCAP)
+
+        # 요청 시나리오 저크 하한 적용(더 큰 값 채택)
+        if self._city_quick_launch_active:
+            jerk_floor = max(jerk_floor, CITY_LAUNCH_JERK_FLOOR)
+        elif self._hw_resume_boost_active:
+            jerk_floor = max(jerk_floor, HW_RESUME_JERK_FLOOR)
+
+        jerk_pos_eff = min(max(jerk_floor, float(jerk_max) * float(jerk_pos_scale)), JERK_POS_SOFTCAP)
 
         prev = _to_float(self._accel_prev, 0.0)
         accel_slewed = _slew_limit(scaled_accel, prev, jerk_pos_eff if scaled_accel >= prev else jerk_max, dt)
 
-        # under-assist headroom
+        # 언더어시스트 활성 시 상한 약간 확장
         if self._under_asst_on and user_boost_scale >= 1.0:
             a_max_soft *= (1.06 if severe else 1.03)
 
         a_pos_max = a_max_soft
-        # Negative cap: coast-only in manual mode
         a_neg_max = (COAST_ONLY_MAX if MANUAL_BRAKE_MODE else a_max_soft)
 
-        # EB-on reduces pos cap slightly only if not manual-brake
+        # EB-on일 때(수동 브레이크 모드가 아니면) 양(+) 상한 약간 축소
         if (engine_brake_on and not MANUAL_BRAKE_MODE) and (v_kph > 20.0) and (not self._launch_active):
             a_pos_max *= [1.00, 0.96, 0.92, 0.88][max(0, min(3, eb_level))]
-            if tr_error > TR_DEADBAND: a_pos_max *= 0.92
+            if tr_error > TR_DEADBAND:
+                a_pos_max *= 0.92
 
         if (user_boost_scale < 1.0) and not (self._launch_active and v_kph <= START_MAX_KPH):
             a_pos_max *= max(0.85, user_boost_scale)
+
+        # 요청 시나리오 동안 상한 헤드룸(너무 세지 않게 ISO 상한 내)
+        if self._city_quick_launch_active:
+            a_pos_max = min(A_POS_HARD_MAX, a_pos_max * 1.20)  # 시내는 짧게 시원
+        if self._hw_resume_boost_active:
+            a_pos_max = min(A_POS_HARD_MAX, a_pos_max * 1.12)  # 고속도로는 부드럽게
+
+        # =================== ★ 브레이크 안전 가드(강제) ===================
+        brake_now = _brake_active_now()
+        if brake_now:
+            self._brake_last_t = now_s
+            # 브레이크 중: 모든 가속 부가 기능 즉시 OFF
+            self._launch_active = False
+            self._under_asst_on = False
+            self._auto_boost_scale = 1.0
+            self._city_quick_launch_active = False
+            self._hw_resume_boost_active = False
+            engine_brake_on = False
+            # 양(+)가속은 0으로, 음(-)가속은 코스트 한도까지만
+            accel_slewed = min(0.0, accel_slewed)
+            accel_slewed = max(-COAST_ONLY_MAX, accel_slewed)
+
+        # 브레이크 해제 후 Zero-hold: 급재가속 방지(부스트도 무효)
+        elif (self._brake_last_t >= 0.0) and ((now_s - self._brake_last_t) <= BRAKE_ZERO_HOLD_S):
+            self._city_quick_launch_active = False
+            self._hw_resume_boost_active = False
+            if accel_slewed > 0.0:
+                accel_slewed = 0.0
 
         # =================== Hill/UI Target ===================
         HILL_BASE = 1.08
@@ -886,40 +1018,36 @@ class Controls:
 
         under_spd = (speed_err is not None) and (speed_err > 0.5) and (after_bias > 0.0)
         base_boost = max(self._auto_boost_scale, hill_boost_scale) if (
-                under_spd or self._under_asst_on or grade_confirm) else 1.0
+                    under_spd or self._under_asst_on or grade_confirm) else 1.0
         launch_boost_on = bool(self._launch_active) and (START_MIN_KPH <= v_kph <= START_MAX_KPH)
         start_boost_scale = START_BOOST_SCALE if launch_boost_on else 1.0
 
         final_boost_scale = max(base_boost, start_boost_scale, ui_boost_scale)
 
-        pos_cap_restored = 0
-        if (final_boost_scale > 1.10) or launch_boost_on:
-            headroom_gain = 1.25 if ui_boost_scale > 1.10 else 1.20
-            new_cap = min(A_POS_HARD_MAX, a_max_soft * headroom_gain)
-            if new_cap > a_pos_max + 1e-6:
-                a_pos_max = new_cap;
-                pos_cap_restored = 1
-            if (ui_boost_scale > 1.10) or self._launch_active or self._under_asst_on:
-                jerk_pos_eff = max(jerk_pos_eff, (LAUNCH_JERK_FLOOR if self._launch_active else (
-                    UNDER_JERK_FLOOR if self._under_asst_on else DEFAULT_JERK_FLOOR)))
-                jerk_pos_eff = min(jerk_pos_eff, JERK_POS_SOFTCAP)
-
+        # =================== Caps / ISO 한계 적용 ===================
         accel_boosted = accel_slewed
-        if (accel_slewed > 0.0) and (final_boost_scale > 1.0):
-            target = accel_slewed * final_boost_scale
-            accel_boosted = _slew_limit(target, accel_slewed, jerk_pos_eff if target >= accel_slewed else jerk_max, dt)
+        a_pos_max = min(a_pos_max, A_POS_HARD_MAX)
+        a_neg_max_eff = min(a_neg_max, A_NEG_HARD_MAX)
 
-        # Caps + ISO limits + manual brake negative guard
-        accel_capped = min(a_pos_max, max(-a_neg_max, accel_boosted))
-        accel_capped = min(A_POS_HARD_MAX, max(-A_NEG_HARD_MAX, accel_capped))
-        if MANUAL_BRAKE_MODE and accel_capped < -COAST_ONLY_MAX:
+        accel_capped = min(a_pos_max, max(-a_neg_max_eff, accel_boosted))
+        # 수동 브레이크 + 브레이크 중에는 음(-)가속을 코스트 한도로 고정
+        if MANUAL_BRAKE_MODE and brake_now and accel_capped < -COAST_ONLY_MAX:
             accel_capped = -COAST_ONLY_MAX
 
-        # =================== UI (optional) ===================
+        # =================== UI(선택) ===================
         try:
             self.comma_pedal = _to_float(getattr(self, "comma_pedal", 0.0), 0.0) * final_gain
-            if accel_slewed > 0.0 and tr_error > TR_DEADBAND:
+            if brake_now:
+                # 브레이크 중 UI는 오해 방지를 위해 1.00 근처로 표시
+                self.comma_pedal = 1.00
+                self.comma_pedal_target = 1.00
+            elif accel_slewed > 0.0 and tr_error > TR_DEADBAND:
                 self.comma_pedal *= 0.9
+            # 요청 시나리오 진행률 UI로 표시(선택)
+            if self._city_quick_launch_active:
+                self.comma_pedal_target = max(1.00, min(1.15, 1.00 + (v_kph / max(1.0, CITY_LAUNCH_MAX_KPH)) * 0.15))
+            elif self._hw_resume_boost_active:
+                self.comma_pedal_target = max(1.00, min(1.10, 1.00 + (v_kph / max(1.0, HW_RESUME_MAX_KPH)) * 0.10))
         except Exception:
             pass
 
