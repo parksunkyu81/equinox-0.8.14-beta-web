@@ -394,12 +394,21 @@ class Controls:
     # ======================== EB 함수 시작 ================================== #
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
-        City tight-TR & jam→go overrides
-          - 도심에서 앞차가 있으면 minTR=0.85 강제(시스템 minTR=1.0 무시)
-          - 도심 동적 TR 더 타이트(속도 작을수록 더 가깝게)
-          - '정체→출발' 창: desired_tr=0.85 고정 + comma_pedal_target=1.20(120%)
-          - 고속 EB-Resume/도심 멍때림 가드/연속부스트는 기존 유지
+            요약(핵심 기능만):
+
+            * [도심+앞차 존재 시]: 시스템 `minTR=1.0`을 무시하고 **`minTR ≤ 0.85`로 강제 캡**.
+            * [정체→출발(런치) 창]: `desired_tr=0.85` **고정**, TR 바이어스/soft/zero-hold/EB 억제 **해제**, `comma_pedal_target=1.20`로 즉시 상향, **0.6s 동안 FF 가속 바닥 0.28** + **jerk_floor 상향(≥1.35)**.
+            * [도심 동적 TR 타이트닝]: 시내 주행 시 TR을 **0.72 배**로 축소 + **저속일수록 추가 축소**(0~35 kph에서 최대 -0.12s).
+            * [런치 판정 완화]: 정지/준정지(≤2.5 kph), 리드 출발 징후, 브레이크 해제 직후도 런치로 인지.
+            * [가속 게인 파이프라인 보정]: 런치 시 soft 감쇠(0.95) 영향 **제거**해 원하는 가속 확보.
+            * [Under-speed Assist]: 목표 속도 대비 저속 시 자동 부스트 스케일링, 이때 EB 비활성.
+            * [Slew & 캡]: 속도/모드별 `a_max`, `jerk` 한계 적용, 런치/EB-Resume/멍때림 가드 시 상향 조정.
+            * [Zero-hold 완화]: 브레이크 해제 직후 도심 ‘출발 의도’면 **소폭 +가속 허용**(캡 우회).
+            * [고속도로 EB-Resume 유지]: EB 해지 직후 **즉시 가속 바닥(0.18)** 및 jerk 하한 적용.
+            * [UI 신호]: 상황에 따라 `comma_pedal_target`(런치 1.20, EB-Resume ~1.05–1.10 등) 표시.
+
         """
+
         # ---------- [STATE INIT] ----------
         if not hasattr(self, "_eb_last_state"): self._eb_last_state = False
         if not hasattr(self, "_eb_release_t"): self._eb_release_t = -1.0
@@ -525,34 +534,6 @@ class Controls:
         if self._hw_eb_resume_active and ((now_s - self._hw_eb_resume_t0) > EB_RESUME_MAX_S or engine_brake_on):
             self._hw_eb_resume_active = False
 
-        # ---------- BASE GAINS ----------
-        def _speed_scaled_pedal_gain(eb_level_, v_kph_):
-            return 1.08 if v_kph_ <= 12.0 else 1.0
-
-        base_gain = 1.0 if eb_level == 0 else _speed_scaled_pedal_gain(eb_level, v_kph)
-        eb_gain, soft_gain = 1.0, 1.0
-        if engine_brake_on:
-            eb_gain = 0.95
-        else:
-            if getattr(self, "_eb_last_state", False) and (not engine_brake_on):
-                self._eb_release_t = now_s
-            if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= 0.80:
-                soft_gain = 0.95
-            if self._hw_eb_resume_active and is_highway:
-                soft_gain = 1.0
-
-        if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
-            eb_gain = 1.0;
-            soft_gain = 1.0;
-            base_gain = max(1.0, base_gain)
-        if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
-            eb_gain = 1.0;
-            base_gain = max(1.0, base_gain)
-
-        final_gain = max(0.70, min(1.25, base_gain * eb_gain * soft_gain))
-        if (1.0 + 0.02 * boost_pct) < 1.0:
-            final_gain = min(final_gain, 1.15)
-
         # ---------- LEAD/TR READ ----------
         def _read_tr_info():
             lead_present, tr, v_rel, d_rel = False, None, None, None
@@ -602,16 +583,47 @@ class Controls:
 
         # ---------- LAUNCH (lead jam→go) ----------
         LAUNCH_MAX_S, LAUNCH_V_EXIT_KPH = 3.5, 20.0
-        standstill = (v_kph < 2.0 and self._v_prev_kph < 2.0)
+        standstill = (v_kph < 2.5 and self._v_prev_kph < 2.5)  # 완화
         vrel_go = (v_rel is not None) and (float(v_rel) > 0.05)
         drel_go = (d_rel is not None and self._lead_drel_prev is not None and (d_rel - self._lead_drel_prev) > 0.30)
-        lead_departed_now = (lead_sticky and standstill and (vrel_go or drel_go))
         just_departed = (self._v_prev_kph < 0.5 and v_kph >= 1.0)
-        if (lead_departed_now or just_departed) and (not self._launch_active):
+        just_brake_release = (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= 0.5)
+
+        if ((lead_sticky and (vrel_go or drel_go) and (standstill or just_brake_release)) or just_departed) and (
+        not self._launch_active):
             self._launch_active = True;
             self._launch_t0 = now_s
         if self._launch_active and ((now_s - self._launch_t0) > LAUNCH_MAX_S or v_kph > LAUNCH_V_EXIT_KPH):
             self._launch_active = False
+
+        # ---------- BASE GAINS ----------
+        def _speed_scaled_pedal_gain(eb_level_, v_kph_):
+            return 1.08 if v_kph_ <= 12.0 else 1.0
+
+        base_gain = 1.0 if eb_level == 0 else _speed_scaled_pedal_gain(eb_level, v_kph)
+        eb_gain, soft_gain = 1.0, 1.0
+        if engine_brake_on:
+            eb_gain = 0.95
+        else:
+            if getattr(self, "_eb_last_state", False) and (not engine_brake_on):
+                self._eb_release_t = now_s
+            if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= 0.80:
+                soft_gain = 0.95
+            if self._hw_eb_resume_active and is_highway:
+                soft_gain = 1.0
+
+        if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
+            eb_gain = 1.0;
+            soft_gain = 1.0;
+            base_gain = max(1.0, base_gain)
+        if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
+            eb_gain = 1.0;
+            base_gain = max(1.0, base_gain)
+
+        soft_gain_pre = soft_gain
+        final_gain = max(0.70, min(1.25, base_gain * eb_gain * soft_gain))
+        if (1.0 + 0.02 * boost_pct) < 1.0:
+            final_gain = min(final_gain, 1.15)
 
         # ---------- UNDER-SPEED ----------
         if not hasattr(self, "_under_asst_on"):
@@ -644,7 +656,6 @@ class Controls:
             base_city, base_hw = 1.20, 1.60
             return (base_hw if is_hw else base_city) + 0.25 * (v_kph_ / 100.0)
 
-        # 기본 desired_tr
         desired_tr = None
         try:
             dfd = self.sm.get('dynamicFollowData', None)
@@ -659,16 +670,14 @@ class Controls:
 
         # 도시/고속 가중 + 시내 타이트닝
         if not is_highway:
-            # 기존 0.80보다 더 타이트
             CITY_TR_FACTOR_TIGHT = 0.72
             desired_tr *= CITY_TR_FACTOR_TIGHT
-            # 속도 기반 추가 축소: 0~35kph에서 최대 -0.12s
             tight_extra = 0.12 * max(0.0, 1.0 - min(v_kph, 35.0) / 35.0)
             desired_tr = max(0.0, desired_tr - tight_extra)
         else:
             desired_tr *= 1.00
 
-        # 전역 gdf 적용(시내 minTR 클램프는 뒤에서 별도 처리)
+        # gdf 적용
         try:
             PP = P if P is not None else Params()
         except:
@@ -679,18 +688,19 @@ class Controls:
             _gdf = 1.0
         desired_tr *= _gdf
 
-        # === ★ 시내에서 앞차가 있으면 minTR=0.85 강제(시스템 minTR 무시) ===
-        #     정체→출발(런치) 창은 여전히 0.85 '고정'
+        # 런치 창 판단 (도심)
         city_launch_window = (not is_highway) and self._launch_active and (v_kph <= 23.0) and lead_sticky
+
+        # === 도심 리드 있을 때 minTR=0.85 '이하'로 강제, 런치 창은 0.85 '고정' ===
         if city_launch_window:
             desired_tr = 0.85
-            tr_error = 0.0;
-            self._tr_i *= 0.8;
+            tr_error = 0.0
             tr_ctrl_bias = 0.0
+            self._tr_i *= 0.8
         else:
             if (not is_highway) and lead_sticky:
-                # 시내+리드: 하한을 0.85로 강제, 시스템 minTR(예: 1.0) 무시
-                desired_tr = max(0.85, desired_tr)
+                # ★ 시스템 minTR(1.0) 무시, 0.85 이하로 캡
+                desired_tr = min(0.85, desired_tr)
             else:
                 # 고속/리드없음: 시스템 minTR 사용
                 try:
@@ -699,15 +709,15 @@ class Controls:
                     _min_tr_sys = 1.0
                 desired_tr = max(_min_tr_sys, desired_tr)
 
-            # 평시 TR 제어(초저속은 바이어스 최소화)
+            # 평시 TR 제어(저속 억제, 적용 시작 속도 상향)
             if v_kph <= 12.0 or (not is_highway and lead_sticky and v_kph < 6.0):
                 tr_error = 0.0;
                 tr_ctrl_bias = 0.0;
                 self._tr_i *= 0.8
             else:
                 tr_error = 0.0 if (tr_s is None or not lead_sticky) else float(desired_tr - tr_s)
-                TR_DEADBAND = 0.05;
-                Kp_tr, Ki_tr, I_CLAMP = 0.38, 0.045, 0.22  # 약간 공격적으로
+                TR_DEADBAND = 0.05
+                Kp_tr, Ki_tr, I_CLAMP = 0.38, 0.045, 0.22
                 if abs(tr_error) <= TR_DEADBAND:
                     self._tr_i *= 0.8
                 else:
@@ -716,12 +726,15 @@ class Controls:
                     else:
                         self._tr_i *= 0.5
                 tr_ctrl_bias = 0.0
-                if (tr_error > TR_DEADBAND) and (v_kph > 18.0):
+                if (tr_error > TR_DEADBAND) and (v_kph > 25.0):  # 18 -> 25 로 지연
                     tr_ctrl_bias = max(0.0, min(0.42, Kp_tr * tr_error + self._tr_i))
                     if self._hw_eb_resume_active and is_highway: tr_ctrl_bias *= 0.5
 
         # ---------- PIPELINE ----------
-        after_gain = raw_accel_in * final_gain
+        # 런치 창에서 soft_gain(=0.95) 영향 제거: gain 보정
+        gain_for_pipeline = final_gain if (not city_launch_window or soft_gain_pre == 1.0) else (
+                    final_gain / max(1e-3, soft_gain_pre))
+        after_gain = raw_accel_in * gain_for_pipeline
         after_bias = after_gain - tr_ctrl_bias
         scaled_accel = after_bias
 
@@ -734,6 +747,13 @@ class Controls:
         if city_launch_window and (scaled_accel < launch_floor): scaled_accel = launch_floor
         if self._hw_eb_resume_active and is_highway and (-0.01 < scaled_accel < EB_RESUME_FLOOR):
             scaled_accel = EB_RESUME_FLOOR
+
+        # 초기 런치 킥 (feed-forward floor)
+        LAUNCH_KICK_S = 0.6
+        LAUNCH_KICK_FLOOR = 0.28
+        if city_launch_window and (now_s - self._launch_t0) <= LAUNCH_KICK_S:
+            if -0.01 < scaled_accel < LAUNCH_KICK_FLOOR:
+                scaled_accel = LAUNCH_KICK_FLOOR
 
         # ---------- Slew/Jerk & Caps ----------
         def _level_caps(eb_level_, is_hw, v_kph_):
@@ -749,9 +769,13 @@ class Controls:
 
         a_max, jerk_max = _level_caps(max(1, eb_level), bool(is_highway), v_kph)
         jerk_floor = max(0.90, (1.10 if v_kph < 20.0 else (1.00 if v_kph >= 60.0 else 1.10)) + jerk_floor_add)
-        if city_launch_window: jerk_floor = max(jerk_floor, 1.30); a_max = min(1.90, a_max * pos_cap_gain)
-        if self._hw_eb_resume_active and is_highway: jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
-        if self._city_stall_active: jerk_floor = max(jerk_floor, 1.30)
+        if city_launch_window:
+            jerk_floor = max(jerk_floor, 1.35)  # 상향
+            a_max = min(1.90, a_max * pos_cap_gain)
+        if self._hw_eb_resume_active and is_highway:
+            jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
+        if self._city_stall_active:
+            jerk_floor = max(jerk_floor, 1.30)
 
         def _slew_limit(target, prev, jerk_limit, dt_):
             if not jerk_limit or jerk_limit <= 0.0: return target
@@ -813,16 +837,14 @@ class Controls:
             accel_capped = max(-COAST_ONLY_MAX, min(0.0, accel_capped))
         else:
             self._eb_last_state = False
-            # Zero-hold 완화: 도심 '출발 의도'면 리드 없어도 소폭 +가속 허용
+            # Zero-hold 완화: 출발 의도/런치면 양(+)가속 캡 비적용
             if (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= 0.35):
-                intent_city = (not is_highway) and (
-                        (v_target_kph is not None and (
-                                    v_target_kph - v_kph) > 1.2) or self._under_asst_on or lead_sticky
-                )
-                if intent_city and accel_capped > 0.0:
-                    accel_capped = min(accel_capped, zero_hold_plus)
+                intent_go = ((v_target_kph is not None and (v_target_kph - v_kph) > 1.0) or
+                             self._under_asst_on or (lead_sticky and (vrel_go or drel_go)))
+                if (not is_highway) and (city_launch_window or intent_go):
+                    pass  # 캡 해제
                 else:
-                    if accel_capped > 0.0: accel_capped = 0.0
+                    if accel_capped > 0.0: accel_capped = min(accel_capped, zero_hold_plus)
 
         # ---------- UI ----------
         try:
