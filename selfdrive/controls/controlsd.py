@@ -394,14 +394,12 @@ class Controls:
     # ======================== EB 함수 시작 ================================== #
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
-        City stall fix + Lead jam→go launch override
-          - '앞차 정체→출발' (도심, 저속)에서만:
-            * desired_tr를 minTR/globalDfMod 이전/이후 어디에도 묶이지 않게 0.85로 강제
-            * comma_pedal_target = 1.20 (120%) 즉시 상향
-            * 초반 체감: jerk_floor≥1.30, launch_floor(가속 바닥) 가동
-          - 그 외 구간은 기존 로직 유지
+        City tight-TR & jam→go overrides
+          - 도심에서 앞차가 있으면 minTR=0.85 강제(시스템 minTR=1.0 무시)
+          - 도심 동적 TR 더 타이트(속도 작을수록 더 가깝게)
+          - '정체→출발' 창: desired_tr=0.85 고정 + comma_pedal_target=1.20(120%)
+          - 고속 EB-Resume/도심 멍때림 가드/연속부스트는 기존 유지
         """
-
         # ---------- [STATE INIT] ----------
         if not hasattr(self, "_eb_last_state"): self._eb_last_state = False
         if not hasattr(self, "_eb_release_t"): self._eb_release_t = -1.0
@@ -419,7 +417,7 @@ class Controls:
         if not hasattr(self, "_lead_drel_prev"): self._lead_drel_prev = None
         if not hasattr(self, "_lead_last_true_t"): self._lead_last_true_t = -1.0
 
-        # 고속 EB-Resume
+        # EB-Resume(HW)
         if not hasattr(self, "_hw_eb_resume_active"): self._hw_eb_resume_active = False
         if not hasattr(self, "_hw_eb_resume_t0"): self._hw_eb_resume_t0 = -1.0
         if not hasattr(self, "_eb_state_prev"): self._eb_state_prev = False
@@ -468,7 +466,7 @@ class Controls:
 
         accel_gain_coef = 1 + 0.12 * u
         jerk_floor_add = (0.20 * max(u, 0)) - (0.08 * max(-u, 0))
-        launch_floor = max(0.24, min(0.40, 0.32 + 0.06 * u))  # 런치 바닥 약간 상향
+        launch_floor = max(0.24, min(0.40, 0.32 + 0.06 * u))
         pos_cap_gain = 1 + (0.06 * max(u, 0)) - (0.04 * max(-u, 0))
         zero_hold_plus = max(0.12, min(0.28, 0.18 + 0.07 * max(u, 0) - 0.08 * max(-u, 0)))
         ui_target_gain = max(0.96, min(1.10, 1.00 + 0.10 * max(u, 0) - 0.04 * max(-u, 0)))
@@ -641,61 +639,75 @@ class Controls:
         else:
             self._auto_boost_scale = 1.0
 
-        # ---------- TR Controller ----------
+        # ---------- TR Controller (타이트 시내 세팅) ----------
         def _desired_tr_fallback(v_kph_, is_hw):
             base_city, base_hw = 1.20, 1.60
             return (base_hw if is_hw else base_city) + 0.25 * (v_kph_ / 100.0)
 
-        # 1) 기본 desired_tr
+        # 기본 desired_tr
         desired_tr = None
         try:
             dfd = self.sm.get('dynamicFollowData', None)
             if dfd is not None:
                 for k in ('desiredTR', 'trDesired', 'targetTR'):
-                    if (hasattr(dfd, k) and getattr(dfd, k) is not None) or (
-                            isinstance(dfd, dict) and dfd.get(k) is not None):
-                        desired_tr = float(getattr(dfd, k) if hasattr(dfd, k) else dfd[k]);
-                        break
+                    v = getattr(dfd, k, None) if hasattr(dfd, k) else (
+                        dfd.get(k, None) if isinstance(dfd, dict) else None)
+                    if v is not None: desired_tr = float(v); break
         except:
             desired_tr = None
         if desired_tr is None: desired_tr = _desired_tr_fallback(v_kph, bool(is_highway))
 
-        # 2) 도시/고속 가중
-        CITY_TR_FACTOR = 0.80 if not is_highway else 1.00
-        desired_tr *= CITY_TR_FACTOR
+        # 도시/고속 가중 + 시내 타이트닝
+        if not is_highway:
+            # 기존 0.80보다 더 타이트
+            CITY_TR_FACTOR_TIGHT = 0.72
+            desired_tr *= CITY_TR_FACTOR_TIGHT
+            # 속도 기반 추가 축소: 0~35kph에서 최대 -0.12s
+            tight_extra = 0.12 * max(0.0, 1.0 - min(v_kph, 35.0) / 35.0)
+            desired_tr = max(0.0, desired_tr - tight_extra)
+        else:
+            desired_tr *= 1.00
 
-        # 3) 전역 minTR/globalDfMod (기본 적용)
+        # 전역 gdf 적용(시내 minTR 클램프는 뒤에서 별도 처리)
         try:
             PP = P if P is not None else Params()
         except:
             PP = None
         try:
-            _min_tr = float(PP.get("minTR", encoding="utf8")) if PP is not None else 1.0
-        except:
-            _min_tr = 1.0
-        try:
             _gdf = float(PP.get("globalDfMod", encoding="utf8")) if PP is not None else 1.0
         except:
             _gdf = 1.0
-        desired_tr = max(_min_tr, desired_tr * _gdf)
+        desired_tr *= _gdf
 
-        # === ★ 앞차 정체→출발 창에서만 minTR 무시하고 0.85 강제 ===
+        # === ★ 시내에서 앞차가 있으면 minTR=0.85 강제(시스템 minTR 무시) ===
+        #     정체→출발(런치) 창은 여전히 0.85 '고정'
         city_launch_window = (not is_highway) and self._launch_active and (v_kph <= 23.0) and lead_sticky
         if city_launch_window:
-            desired_tr = 0.85  # <- minTR(예: 1.0)을 이 창에서만 무시하고 강제 적용
+            desired_tr = 0.85
             tr_error = 0.0;
             self._tr_i *= 0.8;
             tr_ctrl_bias = 0.0
         else:
-            # 평시 TR 제어
-            if v_kph <= 12.0:
+            if (not is_highway) and lead_sticky:
+                # 시내+리드: 하한을 0.85로 강제, 시스템 minTR(예: 1.0) 무시
+                desired_tr = max(0.85, desired_tr)
+            else:
+                # 고속/리드없음: 시스템 minTR 사용
+                try:
+                    _min_tr_sys = float(PP.get("minTR", encoding="utf8")) if PP is not None else 1.0
+                except:
+                    _min_tr_sys = 1.0
+                desired_tr = max(_min_tr_sys, desired_tr)
+
+            # 평시 TR 제어(초저속은 바이어스 최소화)
+            if v_kph <= 12.0 or (not is_highway and lead_sticky and v_kph < 6.0):
                 tr_error = 0.0;
                 tr_ctrl_bias = 0.0;
                 self._tr_i *= 0.8
             else:
                 tr_error = 0.0 if (tr_s is None or not lead_sticky) else float(desired_tr - tr_s)
                 TR_DEADBAND = 0.05;
-                Kp_tr, Ki_tr, I_CLAMP = 0.35, 0.04, 0.20
+                Kp_tr, Ki_tr, I_CLAMP = 0.38, 0.045, 0.22  # 약간 공격적으로
                 if abs(tr_error) <= TR_DEADBAND:
                     self._tr_i *= 0.8
                 else:
@@ -704,8 +716,8 @@ class Controls:
                     else:
                         self._tr_i *= 0.5
                 tr_ctrl_bias = 0.0
-                if (tr_error > TR_DEADBAND) and (v_kph > 20.0):
-                    tr_ctrl_bias = max(0.0, min(0.40, Kp_tr * tr_error + self._tr_i))
+                if (tr_error > TR_DEADBAND) and (v_kph > 18.0):
+                    tr_ctrl_bias = max(0.0, min(0.42, Kp_tr * tr_error + self._tr_i))
                     if self._hw_eb_resume_active and is_highway: tr_ctrl_bias *= 0.5
 
         # ---------- PIPELINE ----------
@@ -718,9 +730,9 @@ class Controls:
             k = 1.0 + (0.06 * max(u, 0)) if city_launch_window else 1.0
             scaled_accel *= (accel_gain_coef * k)
 
-        # 런치 바닥/EB-Resume 바닥
+        # 런치/EB-Resume 바닥
         if city_launch_window and (scaled_accel < launch_floor): scaled_accel = launch_floor
-        if self._hw_eb_resume_active and is_highway and scaled_accel < EB_RESUME_FLOOR and scaled_accel > -0.01:
+        if self._hw_eb_resume_active and is_highway and (-0.01 < scaled_accel < EB_RESUME_FLOOR):
             scaled_accel = EB_RESUME_FLOOR
 
         # ---------- Slew/Jerk & Caps ----------
@@ -816,7 +828,7 @@ class Controls:
         try:
             self.comma_pedal = _to_float(getattr(self, "comma_pedal", 0.0), 0.0) * max(1.0, base_gain)
             if city_launch_window:
-                self.comma_pedal_target = 1.20  # ★ 120% 즉시 상향
+                self.comma_pedal_target = 1.20
             elif self._hw_eb_resume_active and is_highway:
                 self.comma_pedal_target = max(1.05, min(1.10, 1.05 + 0.05 * (min(v_kph, 60.0) / 60.0)))
             elif self._city_stall_active:
