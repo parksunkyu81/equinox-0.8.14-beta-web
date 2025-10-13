@@ -413,6 +413,7 @@ class Controls:
                 - 종료 뒤 **완만 복귀(≈0.30s)** + **재진입 쿨다운(0.70s)**.
             * [UI 힌트]: 상황에 따라 `comma_pedal_target` 표기(런치 1.20, EB-Resume ~1.05–1.10 등).
             * [멍때림 원인 로깅]: near-zero 가속 발생 시 스냅샷/원인 태깅을 파일로 저장(`/data/openpilot/eb_logs/...`).
+            * [Lead-Go 사전 분석 로거]: 도심에서 앞차 정지→출발 시 세션별 별도 로그(`/data/openpilot/eb_logs/lead_go_[...]`).
 
             한 줄로 정리하면: 도심 출발·리드 추종에서 “시원함↑/답답함↓”, 대신 부드러움·오버슈트는
             속도/리드 조건부 연장 + 완만 복귀 + 쿨다운으로 관리합니다.
@@ -453,44 +454,36 @@ class Controls:
             except:
                 pass
 
-        def _tag_stall_causes(*, is_highway, city_launch_window, brake_now, engine_brake_on,
-                              zero_hold_plus, eb_release_t, now_s,
-                              after_gain, tr_ctrl_bias, after_bias,
-                              scaled_accel, accel_slewed, accel_capped,
-                              a_max, a_pos_max, a_neg_max, COAST_ONLY_MAX,
-                              jerk_floor, jerk_max, soft_gain_pre,
-                              EB_RESUME_FLOOR, launch_floor,
-                              desired_tr, tr_s, tr_error,
-                              lead_sticky, under_asst_on,
-                              boost_pct, eb_level):
-            causes = []
-            zero_hold_window = (eb_release_t >= 0.0) and ((now_s - eb_release_t) <= 0.35)
-            if brake_now:
-                causes.append("BRAKE_HELD");
-                return causes
-            if zero_hold_window and (not city_launch_window) and (accel_capped >= 0.0):
-                if accel_capped <= (zero_hold_plus + 1e-3): causes.append("ZERO_HOLD_WINDOW")
-            if tr_ctrl_bias > 0.0 and after_gain > 0.02 and after_bias <= 0.02:
-                causes.append("TR_BIAS_LIMIT")
-            if city_launch_window and (scaled_accel <= launch_floor + 1e-3):
-                causes.append("LAUNCH_FLOOR_APPLIED")
-            if (not city_launch_window) and (is_highway) and (accel_capped >= 0.0) and (
-                    accel_capped <= EB_RESUME_FLOOR + 1e-3):
-                causes.append("HW_EB_RESUME_FLOOR")
-            if accel_slewed < (scaled_accel - 1e-3):
-                causes.append("SLEW_LIMITED")
-            if engine_brake_on and (a_pos_max < a_max - 1e-3) and (accel_slewed > accel_capped + 1e-3) and (
-                    accel_capped >= 0.0):
-                causes.append("EB_ON_LIMIT")
-            if (accel_capped < 0.0) and (accel_capped >= -COAST_ONLY_MAX - 1e-3):
-                causes.append("COAST_ONLY_CAP")
-            if soft_gain_pre < 0.999:
-                causes.append("SOFT_GAIN_DAMP")
-            if not lead_sticky:
-                causes.append("NO_LEAD")
-            if under_asst_on:
-                causes.append("UNDER_SPEED_ASSIST")
-            return causes
+        # ===== [LEAD-GO PREPATCH LOGGER] =============================================
+        def _ensure_leadgo_dir(ts_hint=None):
+            if not hasattr(self, "_leadgo_dir") or not self._leadgo_dir:
+                base_dir = "/data/openpilot/eb_logs"
+                try:
+                    os.makedirs(base_dir, exist_ok=True)
+                except:
+                    self._leadgo_dir = None
+                    return None
+                try:
+                    ts = (ts_hint if ts_hint is not None else datetime.datetime.now().timestamp())
+                    dir_name = f"lead_go_[{_fmt_now_for_dir(ts)}]"
+                except:
+                    dir_name = "lead_go_[unknown_time]"
+                full_dir = os.path.join(base_dir, dir_name)
+                try:
+                    os.makedirs(full_dir, exist_ok=True)
+                    self._leadgo_dir = full_dir
+                except:
+                    self._leadgo_dir = None
+            return getattr(self, "_leadgo_dir", None)
+
+        def _leadgo_write_jsonl(fname, data: dict):
+            d = getattr(self, "_leadgo_dir", None)
+            if not d: return
+            try:
+                with open(os.path.join(d, fname), "a", encoding="utf-8") as f:
+                    f.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
+            except:
+                pass
 
         # ==========================================================================
 
@@ -537,6 +530,13 @@ class Controls:
         if not hasattr(self, "_fast_ramp_recover_active"): self._fast_ramp_recover_active = False
         if not hasattr(self, "_fast_ramp_recover_t0"):     self._fast_ramp_recover_t0 = -1.0
         if not hasattr(self, "_fast_ramp_cool_t0"):        self._fast_ramp_cool_t0 = -1.0
+
+        # Lead-Go 사전분석 로거 상태
+        if not hasattr(self, "_leadgo_active"):        self._leadgo_active = False
+        if not hasattr(self, "_leadgo_t0"):            self._leadgo_t0 = -1.0
+        if not hasattr(self, "_leadgo_dir"):           self._leadgo_dir = None
+        if not hasattr(self, "_lead_stop_t0"):         self._lead_stop_t0 = -1.0
+        if not hasattr(self, "_lead_stop_confirm"):    self._lead_stop_confirm = False
 
         # ---------- [INPUTS/UTIL] ----------
         def _to_float(x, d=0.0):
@@ -680,8 +680,25 @@ class Controls:
 
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
         if lead_present: self._lead_last_true_t = now_s
-        lead_sticky = bool(lead_present or ((not is_highway) and (self._lead_last_true_t >= 0.0) and (
-                now_s - self._lead_last_true_t <= 0.80)))
+        lead_sticky = bool(lead_present or (
+                    (not is_highway) and (self._lead_last_true_t >= 0.0) and (now_s - self._lead_last_true_t <= 0.80)))
+
+        # --- Lead 정지 확인(도심·저속에서 v_rel≈0 & d_rel 변화 거의 없음) ----------------
+        LEAD_STOP_DB_VREL = 0.03  # ±0.03 m/s ≈ ±0.1 kph
+        LEAD_STOP_DB_D = 0.03  # 3cm
+        if (not is_highway) and lead_sticky and (v_kph < 5.0):
+            cond_vrel = (v_rel is not None) and (abs(float(v_rel)) <= LEAD_STOP_DB_VREL)
+            cond_drel = (d_rel is not None) and (self._lead_drel_prev is not None) and (
+                        abs(d_rel - self._lead_drel_prev) <= LEAD_STOP_DB_D)
+            if cond_vrel and cond_drel:
+                if self._lead_stop_t0 < 0.0: self._lead_stop_t0 = now_s
+                self._lead_stop_confirm = ((now_s - self._lead_stop_t0) >= 0.80)
+            else:
+                self._lead_stop_t0 = -1.0;
+                self._lead_stop_confirm = False
+        else:
+            self._lead_stop_t0 = -1.0;
+            self._lead_stop_confirm = False
 
         # >>> GO-AFTER-LEAD (NEW) : 리드 출발 감지
         if lead_sticky:
@@ -693,7 +710,7 @@ class Controls:
                 if self._lead_drel_rise_acc >= 0.20:
                     if self._lead_go_t0 < 0.0: self._lead_go_t0 = now_s
         else:
-            self._lead_go_t0 = -1.0
+            self._lead_go_t0 = -1.0;
             self._lead_drel_rise_acc = 0.0
 
         # ---------- LAUNCH (lead jam→go) ----------
@@ -704,7 +721,7 @@ class Controls:
         just_departed = (self._v_prev_kph < 0.5 and v_kph >= 1.0)
         just_brake_release = (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= 0.5)
         if ((lead_sticky and (vrel_go or drel_go) and (standstill or just_brake_release)) or just_departed) and (
-                not self._launch_active):
+        not self._launch_active):
             self._launch_active = True;
             self._launch_t0 = now_s
         if self._launch_active and ((now_s - self._launch_t0) > LAUNCH_MAX_S or v_kph > LAUNCH_V_EXIT_KPH):
@@ -758,7 +775,7 @@ class Controls:
             self._under_asst_t0 = -1.0
             if under_kph < 0.8: self._under_asst_on = False
         if self._under_asst_on:
-            target_scale = 1.0 + min(0.03 * under_kph, 0.40)  # (기존 0.30 → 0.40)
+            target_scale = 1.0 + min(0.03 * under_kph, 0.40)
             alpha = 0.5 if severe else 0.3
             self._auto_boost_scale = (1.0 - alpha) * getattr(self, "_auto_boost_scale", 1.0) + alpha * target_scale
             engine_brake_on = False
@@ -805,9 +822,9 @@ class Controls:
 
         # === 도심 리드 있을 때 minTR=0.85 이하로, 런치 창은 0.85 고정 ===
         if city_launch_window:
-            desired_tr = 0.85
-            tr_error = 0.0
-            tr_ctrl_bias = 0.0
+            desired_tr = 0.85;
+            tr_error = 0.0;
+            tr_ctrl_bias = 0.0;
             self._tr_i *= 0.8
         else:
             if (not is_highway) and lead_sticky:
@@ -868,40 +885,49 @@ class Controls:
             engine_brake_on = False
             scaled_accel = after_bias
 
-        # >>> FAST RAMP (개선): 의도 순간 초기가속 버스트 (가변 길이 + 완만 복귀 + 쿨다운)
-        # 1) 트리거 의도
+        # --- Lead-Go 사전분석 세션 시작 ---------------------------------------------
+        lead_go_signal = (vrel_go or drel_go or go_window)
+        lead_go_start = ((not self._leadgo_active) and (not is_highway) and self._lead_stop_confirm
+                         and lead_go_signal and (v_kph <= 5.0 + 1e-3))
+        if lead_go_start:
+            self._leadgo_active = True
+            self._leadgo_t0 = now_s
+            _ensure_leadgo_dir(now_s)
+            _leadgo_write_jsonl("meta.jsonl", {
+                "event": "start",
+                "t": now_s,
+                "v_kph": float(v_kph),
+                "lead_stop_hold_s": max(0.0, now_s - (self._lead_stop_t0 if self._lead_stop_t0 >= 0 else now_s)),
+                "ctx": {"city": bool(not is_highway)}
+            })
+
+        # >>> FAST RAMP (개선): 의도 순간 초기가속 버스트
         intent_fast = (city_launch_window or go_window or self._under_asst_on or
                        ((speed_err is not None) and (speed_err > 1.5) and (raw_accel_in > 0.04)) or
                        ((scaled_accel - _to_float(self._accel_prev, 0.0)) > 0.05))
 
-        # 2) 쿨다운 (재진입 금지 구간)
         COOLDOWN_S = 0.70
         in_cooldown = (self._fast_ramp_cool_t0 >= 0.0) and ((now_s - self._fast_ramp_cool_t0) < COOLDOWN_S)
 
-        # 3) 연장 조건(0.55s): 도심 & 저속(≤20kph) & 리드 출발(lead_sticky & (v_rel>0 또는 go_window))
-        EXTENDED_OK = ((not is_highway) and (v_kph <= 20.0) and
-                       (lead_sticky and ((v_rel is not None and v_rel > 0.0) or go_window)))
+        EXTENDED_OK = ((not is_highway) and (v_kph <= 20.0) and (
+                    lead_sticky and ((v_rel is not None and v_rel > 0.0) or go_window)))
         FAST_RAMP_BASE = 0.35
         FAST_RAMP_EXT = 0.55
         FAST_RAMP_MAX_S = (FAST_RAMP_EXT if EXTENDED_OK else FAST_RAMP_BASE)
 
-        # 4) 시작/종료 관리
         if intent_fast and (scaled_accel > self._accel_prev + 1e-3) and (not self._fast_ramp_active) and (
         not in_cooldown):
             self._fast_ramp_active = True
             self._fast_ramp_t0 = now_s
-            # 복구 상태/쿨다운 초기화
             self._fast_ramp_recover_active = False
             self._fast_ramp_recover_t0 = -1.0
 
         if self._fast_ramp_active and ((now_s - self._fast_ramp_t0) > FAST_RAMP_MAX_S):
-            # 버스트 종료 → 완만 복귀 시작 + 쿨다운 시작
             self._fast_ramp_active = False
             self._fast_ramp_cool_t0 = now_s
             self._fast_ramp_recover_active = True
             self._fast_ramp_recover_t0 = now_s
 
-        # 5) 버스트 동작
         if self._fast_ramp_active:
             if soft_gain_pre < 0.999:
                 after_gain = raw_accel_in * (final_gain / max(1e-3, soft_gain_pre))
@@ -914,32 +940,25 @@ class Controls:
             if pulse_elapsed <= 0.20:
                 pulse_floor = PULSE_MAX
             else:
-                # 0.20~0.35s: 0.40→0.28 선형 감쇠, 그 이후(연장 구간)는 0.28 유지
                 pulse_floor = max(0.28, PULSE_MAX - 0.8 * (pulse_elapsed - 0.20))
             if scaled_accel < pulse_floor:
                 scaled_accel = pulse_floor
 
-        # 6) 완만 복귀(soft/TR/EB 단계적 복원)
         RECOVER_S = 0.30
         if self._fast_ramp_recover_active:
             rec_elapsed = now_s - self._fast_ramp_recover_t0
-            r = max(0.0, min(1.0, rec_elapsed / RECOVER_S))  # 0→1로 서서히
-            # soft 감쇠: 버스트 중엔 제거, 복구 동안 선형으로 되돌림
+            r = max(0.0, min(1.0, rec_elapsed / RECOVER_S))
             if soft_gain_pre < 0.999:
                 gain_unsoft = (final_gain / max(1e-3, soft_gain_pre))
-                # r=0 → 완전 제거(=gain_unsoft), r=1 → 완전 복원(=final_gain)
                 blended_gain = (1.0 - r) * gain_unsoft + r * final_gain
                 after_gain = raw_accel_in * blended_gain
             else:
                 after_gain = raw_accel_in * final_gain
-            # TR 바이어스: 50% → 100%로 선형 복귀
             tr_bias_tmp = (0.5 + 0.5 * r) * (tr_ctrl_bias if 'tr_ctrl_bias' in locals() else 0.0)
             after_bias = after_gain - tr_bias_tmp
             scaled_accel = after_bias
-            # EB: 복구 전반부(r<0.5)에는 여전히 비활성, 후반부엔 자연 복구
             if r < 0.5:
                 engine_brake_on = False
-            # 복구 완료
             if rec_elapsed >= RECOVER_S:
                 self._fast_ramp_recover_active = False
                 self._fast_ramp_recover_t0 = -1.0
@@ -976,17 +995,16 @@ class Controls:
         a_max, jerk_max = _level_caps(max(1, eb_level), bool(is_highway), v_kph)
         jerk_floor = max(0.90, (1.10 if v_kph < 20.0 else (1.00 if v_kph >= 60.0 else 1.10)) + jerk_floor_add)
         if city_launch_window:
-            jerk_floor = max(jerk_floor, 1.35)
+            jerk_floor = max(jerk_floor, 1.35);
             a_max = min(1.90, a_max * pos_cap_gain)
         if go_window:
-            jerk_floor = max(jerk_floor, 1.45)
+            jerk_floor = max(jerk_floor, 1.45);
             a_max = min(1.90, a_max * pos_cap_gain)
         if self._hw_eb_resume_active and is_highway:
             jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
         if self._city_stall_active:
             jerk_floor = max(jerk_floor, 1.30)
 
-        # 버스트 동안 a_max 소폭 상향 + 상승 jerk 상향
         if self._fast_ramp_active:
             a_max *= 1.03
         burst_jerk = None
@@ -1055,15 +1073,20 @@ class Controls:
             self._eb_last_state = True;
             self._eb_release_t = now_s
             self._launch_active = False;
-            self._hw_eb_resume_active = False;
+            self._hw_eb_resume_active = False
             self._city_stall_active = False
             self._go_after_lead_active = False;
             self._go_after_lead_t0 = -1.0
             self._fast_ramp_active = False
-            # 복구/쿨다운도 종료
             self._fast_ramp_recover_active = False;
             self._fast_ramp_recover_t0 = -1.0
             self._fast_ramp_cool_t0 = now_s
+            # Lead-Go 세션도 종료 마킹
+            if self._leadgo_active:
+                _leadgo_write_jsonl("summary.jsonl", {"event": "aborted_by_brake", "t": now_s})
+                self._leadgo_active = False;
+                self._leadgo_dir = None;
+                self._leadgo_t0 = -1.0
             accel_capped = max(-COAST_ONLY_MAX, min(0.0, accel_capped))
         else:
             self._eb_last_state = False
@@ -1126,7 +1149,6 @@ class Controls:
             "city_launch": bool(city_launch_window), "go_after_lead": bool(go_window),
             "under_asst": bool(self._under_asst_on), "zero_hold_window": bool(zero_hold_window),
             "boost_pct": float(boost_pct), "eb_level": int(eb_level),
-            # Fast-ramp 상태 기록(추가)
             "fast_ramp_active": bool(self._fast_ramp_active),
             "fast_ramp_recover": bool(self._fast_ramp_recover_active),
             "fast_ramp_in_cooldown": bool(in_cooldown),
@@ -1181,6 +1203,76 @@ class Controls:
             self._stall_active = False;
             self._stall_t0 = -1.0;
             self._stall_log_dir = None
+
+        # --- Lead-Go 사전분석: 진행 중 샘플 --------------------------------------------
+        if self._leadgo_active:
+            t_rel = now_s - self._leadgo_t0
+            zero_hold_window = (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= 0.35)
+            _leadgo_write_jsonl("samples.jsonl", {
+                "t": now_s, "t_rel": t_rel,
+                "v_kph": float(v_kph), "v_target": float(v_target_kph) if v_target_kph is not None else None,
+                "v_rel": float(v_rel) if v_rel is not None else None,
+                "d_rel": float(d_rel) if d_rel is not None else None,
+                "lead_sticky": bool(lead_sticky),
+                "flags": {
+                    "city_launch": bool(city_launch_window),
+                    "go_window": bool(go_window),
+                    "fast_ramp": bool(self._fast_ramp_active),
+                    "fast_ramp_recover": bool(getattr(self, "_fast_ramp_recover_active", False)),
+                    "under_asst": bool(self._under_asst_on),
+                    "zero_hold": bool(zero_hold_window),
+                    "EB_on": bool(engine_brake_on),
+                },
+                "tr": {
+                    "desired": float(desired_tr),
+                    "sensed": float(tr_s) if tr_s is not None else None,
+                    "error": float(tr_error) if 'tr_error' in locals() and tr_error is not None else None,
+                    "bias": float(tr_ctrl_bias) if 'tr_ctrl_bias' in locals() else 0.0
+                },
+                "accel": {
+                    "raw_in": float(raw_accel_in),
+                    "gain": float(final_gain),
+                    "soft_gain_pre": float(soft_gain_pre),
+                    "after_gain": float(after_gain),
+                    "after_bias": float(after_bias),
+                    "scaled": float(scaled_accel),
+                    "slewed": float(accel_slewed),
+                    "capped": float(accel_capped),
+                    "floors": {"go_ff": float(0.34), "launch_floor": float(launch_floor),
+                               "eb_resume_floor": float(0.18)}
+                },
+                "limits": {
+                    "a_max": float(a_max),
+                    "a_pos_max": float(a_pos_max),
+                    "a_neg_max": float(a_neg_max),
+                    "jerk_floor": float(jerk_floor),
+                    "jerk_up": float(jerk_up if 'jerk_up' in locals() else jerk_floor),
+                },
+                "boost": {"user_pct": float(boost_pct), "auto_scale": float(getattr(self, "_auto_boost_scale", 1.0))}
+            })
+
+            # 종료 조건 & 요약
+            done = False
+            if (now_s - self._leadgo_t0) > 4.0: done = True
+            if v_kph > 25.0: done = True
+            if not lead_sticky: done = True
+            if brake_now: done = True
+            if done:
+                self._leadgo_active = False
+                dur = max(0.0, now_s - (self._leadgo_t0 if self._leadgo_t0 >= 0 else now_s))
+                _leadgo_write_jsonl("summary.jsonl", {
+                    "event": "end", "t": now_s, "dur_s": dur,
+                    "last": {
+                        "v_kph": float(v_kph),
+                        "v_rel": float(v_rel) if v_rel is not None else None,
+                        "d_rel": float(d_rel) if d_rel is not None else None,
+                        "accel_capped": float(accel_capped),
+                        "flags": {"go_window": bool(go_window), "fast_ramp": bool(self._fast_ramp_active),
+                                  "city_launch": bool(city_launch_window)}
+                    }
+                })
+                self._leadgo_dir = None;
+                self._leadgo_t0 = -1.0
 
         # ---------- APPLY & UPDATE ----------
         actuators.accel = accel_capped
@@ -1268,7 +1360,8 @@ class Controls:
         # min_curve_speed = 0.
         # if float((CS.vEgo * 3.6) > 10.):
         #    min_curve_speed = float((CS.vEgo * 3.6) - 10.)  # km 변환
-        self.cal_curve_speed(sm, vEgo, frame)
+
+        """self.cal_curve_speed(sm, vEgo, frame)
         if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
             max_speed_clu = min(self.v_cruise_kph * CV.KPH_TO_MS, self.curve_speed_ms) * self.speed_conv_to_clu
             curv_limit = int(max_speed_clu)
@@ -1279,6 +1372,28 @@ class Controls:
             camSpeedFactor = clip(road_speed_limiter.roadLimitSpeed.camSpeedFactor, 1.0, 1.1)
             self.over_speed_limit = road_speed_limiter.roadLimitSpeed.camLimitSpeedLeftDist > 0 and \
                                     0 < road_limit_speed * camSpeedFactor < vEgo + 2
+        else:
+            self.over_speed_limit = False """
+
+        self.cal_curve_speed(sm, vEgo, frame)
+        if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
+            # 커브 구간: 현재 속도(kph)에서 -10 km/h로 크루즈 셋팅 (PSK)
+            cur_kph    = vEgo * CV.MS_TO_KPH
+            target_kph = max(cur_kph - 10.0, 0.0)
+            # (옵션) 곡률 안전속도 상한을 넘지 않도록 하려면 아래 한 줄을 사용하세요.
+            # target_kph = min(target_kph, self.curve_speed_ms * CV.MS_TO_KPH)
+            max_speed_clu = self.kph_to_clu(target_kph)
+            curv_limit = int(max_speed_clu)
+        else:
+            max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
+
+        rl = road_speed_limiter.roadLimitSpeed
+        if rl is not None:
+            camSpeedFactor = clip(rl.camSpeedFactor, 1.0, 1.1)
+            # camLimitSpeed는 kph 가정, 비교는 m/s 로 통일
+            rl_ms = rl.camLimitSpeed * CV.KPH_TO_MS
+            self.over_speed_limit = (rl.camLimitSpeedLeftDist > 0) and \
+                                    (0 < rl_ms * camSpeedFactor < (vEgo + 2.0))
         else:
             self.over_speed_limit = False
 
