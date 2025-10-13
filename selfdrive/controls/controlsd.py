@@ -1375,7 +1375,7 @@ class Controls:
         else:
             self.over_speed_limit = False """
 
-        # ==================== 커브 속도 계산 START ====================== #
+        # ==================== 커브 속도 계산 [START] ====================== #
         self.cal_curve_speed(sm, vEgo, frame)
         if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
             # 커브 구간: 현재 속도(kph)에서 -10 km/h로 크루즈 셋팅 (PSK)
@@ -1397,7 +1397,7 @@ class Controls:
                                     (0 < rl_ms * camSpeedFactor < (vEgo + 2.0))
         else:
             self.over_speed_limit = False
-        # ==================== 커브 속도 계산 END ====================== #
+        # ==================== 커브 속도 계산 [END] ====================== #
 
         max_speed_log = ""
 
