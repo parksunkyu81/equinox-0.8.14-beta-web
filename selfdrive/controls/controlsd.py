@@ -219,6 +219,7 @@ class Controls:
         self.desired_curvature = 0.0
         self.desired_curvature_rate = 0.0
         self.comma_pedal = 0.0
+        self.comma_pedal_target = 0.0
 
         # scc smoother
         self.is_cruise_enabled = False
@@ -396,16 +397,21 @@ class Controls:
         """
             요약(핵심 기능만):
 
-            * [도심+앞차 존재 시]: 시스템 `minTR=1.0`을 무시하고 **`minTR ≤ 0.85`로 강제 캡**.
-            * [정체→출발(런치) 창]: `desired_tr=0.85` **고정**, TR 바이어스/soft/zero-hold/EB 억제 **해제**, `comma_pedal_target=1.20`로 즉시 상향, **0.6s 동안 FF 가속 바닥 0.28** + **jerk_floor 상향(≥1.35)**.
-            * [도심 동적 TR 타이트닝]: 시내 주행 시 TR을 **0.72 배**로 축소 + **저속일수록 추가 축소**(0~35 kph에서 최대 -0.12s).
-            * [런치 판정 완화]: 정지/준정지(≤2.5 kph), 리드 출발 징후, 브레이크 해제 직후도 런치로 인지.
-            * [가속 게인 파이프라인 보정]: 런치 시 soft 감쇠(0.95) 영향 **제거**해 원하는 가속 확보.
-            * [Under-speed Assist]: 목표 속도 대비 저속 시 자동 부스트 스케일링, 이때 EB 비활성.
-            * [Slew & 캡]: 속도/모드별 `a_max`, `jerk` 한계 적용, 런치/EB-Resume/멍때림 가드 시 상향 조정.
-            * [Zero-hold 완화]: 브레이크 해제 직후 도심 ‘출발 의도’면 **소폭 +가속 허용**(캡 우회).
-            * [고속도로 EB-Resume 유지]: EB 해지 직후 **즉시 가속 바닥(0.18)** 및 jerk 하한 적용.
-            * [UI 신호]: 상황에 따라 `comma_pedal_target`(런치 1.20, EB-Resume ~1.05–1.10 등) 표시.
+            * [도심 TR 강제 타이트]: 앞차 있을 때 시스템 `minTR` 무시하고 **≤ 0.85**로 캡.
+            * [런치(정체→출발) 전용 로직]: 런치 창엔 `desired_tr=0.85` 고정, TR 바이어스/soft/제로홀드/EB 영향 제거, **가속 바닥(0.28)** + **jerk 하한(≥1.35)** 적용.
+            * [동적 TR 축소(도심)]: 시내 주행 시 TR을 **0.72×**로 줄이고 저속일수록 추가 축소(최대 **-0.12s**).
+            * [런치 판정 완화]: 정지/준정지(≤2.5kph), 리드 이탈/가속 징후, 브레이크 해제 직후도 런치로 인정.
+            * [가속 게인 보정]: 런치/출발 의도 시 soft 감쇠(0.95) **무력화**해 원하는 가속 확보.
+            * [언더스피드 어시스트]: 설정속도 대비 느릴 때 자동 부스트 스케일, 이 구간엔 **EB 비활성**.
+            * [Slew/캡 안전한계]: 속도·모드별 `a_max`/`jerk` 제한 적용, 런치·EB-Resume·멍때림 가드 시 상향.
+            * [제로홀드 완화]: 브레이크 해제 직후 도심에서 ‘출발 의도’면 **소폭 +가속 허용**.
+            * [고속도로 EB-Resume]: EB 해지 직후 **가속 바닥(0.18)** + jerk 하한으로 즉시 복원.
+            * [GO-AFTER-LEAD]: 앞차가 움직이기 시작하면 짧게 FF 바닥(≈0.34) 주고 EB 영향 제거.
+            * [FAST RAMP]: 출발/추월 의도 순간 **0.35s 이내 초기가속 펄스(0.40→0.28)**, 상승 jerk 일시 상향.
+            * [UI 힌트]: 상황에 따라 `comma_pedal_target` 표기(런치 1.20, EB-Resume ~1.05–1.10 등).
+            * [멍때림 원인 로깅]: near-zero 가속 발생 시 스냅샷/원인 태깅을 파일로 저장(`/data/openpilot/eb_logs/...`).
+
+            한 줄로 정리하면: 도심 출발/추월 응답성을 높이되(TR·게인·버스트), 안전 한계와 EB/제로홀드 영향은 필요 시 자동 해제·완화하고, 이상 상황은 파일로 추적**하는 함수예요.
 
             + 멍때림(near-zero accel) 원인분석 파일 로깅:
               - /data/openpilot/eb_logs/accel_zero_[yyyy-mm-dd hh:mm:ss]/
@@ -554,6 +560,10 @@ class Controls:
         if not hasattr(self, "_go_after_lead_t0"):    self._go_after_lead_t0 = -1.0
         if not hasattr(self, "_lead_go_t0"):          self._lead_go_t0 = -1.0
         if not hasattr(self, "_lead_drel_rise_acc"):  self._lead_drel_rise_acc = 0.0
+
+        # >>> FAST RAMP (NEW) : 상태 변수
+        if not hasattr(self, "_fast_ramp_active"): self._fast_ramp_active = False
+        if not hasattr(self, "_fast_ramp_t0"):     self._fast_ramp_t0 = -1.0
 
         # ---------- [INPUTS/UTIL] ----------
         def _to_float(x, d=0.0):
@@ -898,6 +908,41 @@ class Controls:
             engine_brake_on = False
             scaled_accel = after_bias
 
+        # >>> FAST RAMP (NEW): 의도 순간 초기가속 버스트
+        intent_fast = (
+                city_launch_window or go_window or self._under_asst_on or
+                ((speed_err is not None) and (speed_err > 1.5) and (raw_accel_in > 0.04)) or
+                ((scaled_accel - _to_float(self._accel_prev, 0.0)) > 0.05)
+        )
+        FAST_RAMP_MAX_S = 0.35
+
+        if intent_fast and (scaled_accel > self._accel_prev + 1e-3) and (not self._fast_ramp_active):
+            self._fast_ramp_active = True
+            self._fast_ramp_t0 = now_s
+        if self._fast_ramp_active and ((now_s - self._fast_ramp_t0) > FAST_RAMP_MAX_S):
+            self._fast_ramp_active = False
+            self._fast_ramp_t0 = -1.0
+
+        if self._fast_ramp_active:
+            # soft 감쇠 제거 + TR 바이어스 50%만 적용
+            if soft_gain_pre < 0.999:
+                after_gain = raw_accel_in * (final_gain / max(1e-3, soft_gain_pre))
+                tr_bias_tmp = 0.5 * (tr_ctrl_bias if 'tr_ctrl_bias' in locals() else 0.0)
+                after_bias = after_gain - tr_bias_tmp
+                scaled_accel = after_bias
+            # EB 영향 제거 (양가속 상한 축소 방지)
+            engine_brake_on = False
+            # FF 펄스 바닥 (발끝 킥)
+            PULSE_MAX = 0.40
+            pulse_elapsed = now_s - self._fast_ramp_t0
+            if pulse_elapsed <= 0.20:
+                pulse_floor = PULSE_MAX
+            else:
+                # 0.20~0.35s: 0.40→0.28 선형 감쇠(최저 0.28)
+                pulse_floor = max(0.28, PULSE_MAX - 0.8 * (pulse_elapsed - 0.20))
+            if scaled_accel < pulse_floor:
+                scaled_accel = pulse_floor
+
         # +가속 부스트
         if scaled_accel > 0.0 and accel_gain_coef != 1.0 and scaled_accel >= 0.02:
             k = 1.0 + (0.06 * max(u, 0)) if (city_launch_window or go_window) else 1.0
@@ -940,13 +985,31 @@ class Controls:
         if self._city_stall_active:
             jerk_floor = max(jerk_floor, 1.30)
 
+        # >>> FAST RAMP (NEW): 버스트 동안 a_max 소폭 상향
+        if self._fast_ramp_active:
+            a_max *= 1.03
+
         def _slew_limit(target, prev, jerk_limit, dt_):
             if not jerk_limit or jerk_limit <= 0.0: return target
             max_delta = float(jerk_limit) * float(dt_)
             return prev + max(-max_delta, min(max_delta, target - prev))
 
+        # >>> FAST RAMP (NEW): 상승 jerk 상향 테이블 적용
+        burst_jerk = None
+        if self._fast_ramp_active:
+            if v_kph < 20.0:
+                burst_jerk = 4.0
+            elif v_kph < 40.0:
+                burst_jerk = 3.0
+            elif v_kph < 60.0:
+                burst_jerk = 2.2
+            else:
+                burst_jerk = 1.6
+
+        jerk_up = (burst_jerk if (burst_jerk is not None) else jerk_floor)
+
         prev = _to_float(self._accel_prev, 0.0)
-        accel_slewed = _slew_limit(scaled_accel, prev, (jerk_floor if scaled_accel >= prev else jerk_max), dt)
+        accel_slewed = _slew_limit(scaled_accel, prev, (jerk_up if scaled_accel >= prev else jerk_max), dt)
 
         if self._under_asst_on and (1.0 + 0.02 * boost_pct) >= 1.0:
             a_max *= 1.03
@@ -957,8 +1020,8 @@ class Controls:
         if engine_brake_on and not (self._hw_eb_resume_active and is_highway):
             pos_scale_tbl = [1.00, 0.95, 0.90, 0.85]
             a_pos_max = a_max if (v_kph <= 20.0 or city_launch_window or go_window) else a_max * pos_scale_tbl[eb_level]
-            if (not city_launch_window) and (not go_window) and (
-                    'tr_error' in locals() and tr_error > 0.05): a_pos_max *= 0.90
+            if (not city_launch_window) and (not go_window) and ('tr_error' in locals() and tr_error > 0.05):
+                a_pos_max *= 0.90
             a_neg_max = a_max
         else:
             a_pos_max, a_neg_max = a_max, a_max
@@ -1012,7 +1075,12 @@ class Controls:
                 if (not is_highway) and (city_launch_window or intent_go):
                     pass
                 else:
-                    if accel_capped > 0.0: accel_capped = min(accel_capped, zero_hold_plus)
+                    if accel_capped > 0.0:
+                        cap = zero_hold_plus
+                        # >>> FAST RAMP (NEW): 브레이크 해제 직후 캡 소폭 상향
+                        if self._fast_ramp_active:
+                            cap = max(cap, zero_hold_plus + 0.06)
+                        accel_capped = min(accel_capped, cap)
 
         # ---------- UI ----------
         try:
@@ -2085,7 +2153,7 @@ class Controls:
 
 
         # comma pedal degree (20250826)
-        controlsState.commaPedalPercent = float(self.comma_pedal)
+        controlsState.commaPedalPercent = float(self.comma_pedal_target)
         #print(f"comma_pedal={self.comma_pedal:.2f}")
 
         # is highway check (20250909)
