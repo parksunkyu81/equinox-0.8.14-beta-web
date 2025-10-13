@@ -577,10 +577,6 @@ class Controls:
             dt = datetime.datetime.fromtimestamp(ts) if ts is not None else datetime.datetime.now()
             return dt.strftime("%Y-%m-%d")
 
-        def _time_for_session(ts=None):
-            dt = datetime.datetime.fromtimestamp(ts) if ts is not None else datetime.datetime.now()
-            return dt.strftime("%H-%M-%S")  # safe for filenames
-
         def _ensure_stall_log_dir():
             """ /data/openpilot/eb_logs/YYYY-MM-DD/accel_zero_[HH-MM-SS] """
             if not hasattr(self, "_stall_log_dir") or not self._stall_log_dir:
@@ -590,7 +586,7 @@ class Controls:
                     day_dir = os.path.join(base_dir, _today_dir_name())
                     os.makedirs(day_dir, exist_ok=True)
                     # 세션 폴더(시분초)
-                    dir_name = f"accel_zero_[{_time_for_session()}]"
+                    dir_name = f"accel_zero"
                     full_dir = os.path.join(day_dir, dir_name)
                     os.makedirs(full_dir, exist_ok=True)
                     self._stall_log_dir = full_dir
@@ -615,7 +611,7 @@ class Controls:
                 try:
                     day_dir = os.path.join(base_dir, _today_dir_name(ts_hint))
                     os.makedirs(day_dir, exist_ok=True)
-                    dir_name = f"lead_go_[{_time_for_session(ts_hint)}]"
+                    dir_name = f"lead_go"
                     full_dir = os.path.join(day_dir, dir_name)
                     os.makedirs(full_dir, exist_ok=True)
                     self._leadgo_dir = full_dir
@@ -640,7 +636,7 @@ class Controls:
                 try:
                     day_dir = os.path.join(base_dir, _today_dir_name(ts_hint))
                     os.makedirs(day_dir, exist_ok=True)
-                    dir_name = f"under_asst_[{_time_for_session(ts_hint)}]"
+                    dir_name = f"under_asst"
                     full_dir = os.path.join(day_dir, dir_name)
                     os.makedirs(full_dir, exist_ok=True)
                     self._under_log_dir = full_dir
@@ -1424,7 +1420,7 @@ class Controls:
                 base_dir = "/data/openpilot/eb_logs"
                 day_dir = os.path.join(base_dir, _today_dir_name())
                 os.makedirs(day_dir, exist_ok=True)
-                dir_name = f"accel_zero_[{_time_for_session()}]"
+                dir_name = f"accel_zero"
                 self._stall_log_dir = os.path.join(day_dir, dir_name)
                 os.makedirs(self._stall_log_dir, exist_ok=True)
             except Exception:
