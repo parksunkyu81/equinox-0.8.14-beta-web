@@ -707,75 +707,110 @@ class Controls:
 
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
         if lead_present: self._lead_last_true_t = now_s
+        # 과거에 앞차가 한 번이라도 잡힌 적이 있고 그게 0.8초 이내면 -> 스티키(hold) 규칙
+        # lead_present : 지금도 앞차가 잡혔거나
         lead_sticky = bool(lead_present or ((not is_highway) and (self._lead_last_true_t >= 0.0) and (
                 now_s - self._lead_last_true_t <= 0.80)))
 
         # >>> GO-AFTER-LEAD (NEW) : 리드 출발 감지
         if lead_sticky:
+            # v_rel > 0.05 (앞차가 우리보다 조금이라도 더 빠르게 움직임, 약 0.18 kph 이상)
             if (v_rel is not None) and (v_rel > 0.05):  # ~0.18 kph 이상
                 if self._lead_go_t0 < 0.0: self._lead_go_t0 = now_s
             if (d_rel is not None) and (self._lead_drel_prev is not None):
+                # 누적 증가가 0.20 m(20 cm) 이상이면 “앞차가 벌어지며 출발 중”으로 판단
                 inc = max(0.0, d_rel - self._lead_drel_prev)
                 self._lead_drel_rise_acc = max(0.0, self._lead_drel_rise_acc + inc)
-                if self._lead_drel_rise_acc >= 0.20:  # 20cm 이상 벌어지면 '리드가 가는 중'
+                # 20cm 이상 벌어지면 '리드가 가는 중'
+                if self._lead_drel_rise_acc >= 0.20:
                     if self._lead_go_t0 < 0.0: self._lead_go_t0 = now_s
         else:
             self._lead_go_t0 = -1.0
             self._lead_drel_rise_acc = 0.0
 
         # ---------- LAUNCH (lead jam→go) ----------
+        # 런치(정체→출발) 모드를 언제 켜고, 언제 끌지를 정하는 규칙
+        # LAUNCH_MAX_S = 3.5초: 런치 모드는 최대 3.5초까지만 유지
+        # LAUNCH_V_EXIT_KPH = 20.0kph: 속도가 20km/h 초과하면 런치 모드 종료
         LAUNCH_MAX_S, LAUNCH_V_EXIT_KPH = 3.5, 20.0
+        # 지금 속도와 직전 속도 모두 2.5km/h 미만 → 거의 정지 상태.
         standstill = (v_kph < 2.5 and self._v_prev_kph < 2.5)  # 완화
+        # 앞차가 우리보다 조금이라도 빨라짐(출발 기미)
         vrel_go = (v_rel is not None) and (float(v_rel) > 0.05)
+        # 앞차와 거리 d_rel이 직전보다 0.30m 이상 증가 → 실제로 앞차가 벌어짐(출발 확실)
         drel_go = (d_rel is not None and self._lead_drel_prev is not None and (d_rel - self._lead_drel_prev) > 0.30)
+        # 방금 정지(0.5km/h 미만)에서 1km/h 이상으로 올라옴 → 우리 차가 막 출발
         just_departed = (self._v_prev_kph < 0.5 and v_kph >= 1.0)
+        # 브레이크를 최근 0.5초 이내에 뗌 → 출발 의도 강함
         just_brake_release = (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= 0.5)
 
+        # 현재 런치가 꺼져 있으면 켭니다.
+        # **앞차가 출발(vrel_go 또는 drel_go)**했고, 동시에 우리는 정지 상태(standstill)거나 브레이크 막 뗌
+        # [just_departed] 우리 차가 방금 움직이기 시작
         if ((lead_sticky and (vrel_go or drel_go) and (standstill or just_brake_release)) or just_departed) and (
                 not self._launch_active):
             self._launch_active = True;
             self._launch_t0 = now_s
+        # 시작 후 3.5초 초과하거나, 속도가 20km/h 초과하면 종료.
         if self._launch_active and ((now_s - self._launch_t0) > LAUNCH_MAX_S or v_kph > LAUNCH_V_EXIT_KPH):
             self._launch_active = False
 
         # ---------- BASE GAINS ----------
+        # 가속 페달에 곱해줄 최종 게인(final_gain)을 상황에 따라 똑똑하게 조절
         def _speed_scaled_pedal_gain(eb_level_, v_kph_):
+            # 저속(≤12km/h) 에서는 페달 반응을 +8% 강화(1.08), 그 외 속도는 기본(1.0).
             return 1.08 if v_kph_ <= 12.0 else 1.0
 
+        # EB(엔진브레이크) 레벨 0이면 1.0, 아니면 위 함수 결과(저속이면 1.08, 아니면 1.0)
         base_gain = 1.0 if eb_level == 0 else _speed_scaled_pedal_gain(eb_level, v_kph)
         eb_gain, soft_gain = 1.0, 1.0
+
+        # EB가 켜져 있으면 0.95로 살짝 감쇠(보수적으로 가속).
         if engine_brake_on:
             eb_gain = 0.95
         else:
             if getattr(self, "_eb_last_state", False) and (not engine_brake_on):
                 self._eb_release_t = now_s
+            # 브레이크 막 해제 후 0.80초 동안 0.95(초반 튀는 가속 억제)
             if self._eb_release_t >= 0.0 and (now_s - self._eb_release_t) <= 0.80:
                 soft_gain = 0.95
+            # 고속도로 EB-Resume 상태면 soft_gain = 1.0으로 감쇠 해제
             if self._hw_eb_resume_active and is_highway:
                 soft_gain = 1.0
 
+        # 목표속도 대비 1km/h 이상 부족이고 **가속 의사(raw_accel_in > 0)**가 있으면
         if (speed_err is not None) and (speed_err > 1.0) and (raw_accel_in > 0.0):
+            # eb_gain = 1.0, soft_gain = 1.0 (억제 없이 바로 내고 싶은 힘을 냄)
             eb_gain = 1.0;
             soft_gain = 1.0;
             base_gain = max(1.0, base_gain)
+        # 저속(≤20km/h) 이거나 런치 중이면 -> eb_gain = 1.0 (EB로 가속 줄이지 않음)
         if (v_kph <= 20.0) or getattr(self, "_launch_active", False):
             eb_gain = 1.0;
             base_gain = max(1.0, base_gain)
 
         soft_gain_pre = soft_gain
+        # 너무 약/과한 반응을 방지.
         final_gain = max(0.70, min(1.25, base_gain * eb_gain * soft_gain))
+
+        # 마이너스 부스트(감산) 넣었을 땐, final_gain을 최대 1.15로 상한(너무 둔해지는 것 방지).
         if (1.0 + 0.02 * boost_pct) < 1.0:
             final_gain = min(final_gain, 1.15)
 
         # ---------- UNDER-SPEED ----------
+        # Under-speed Assist (목표보다 느릴 때 자동 부스트)
         if not hasattr(self, "_under_asst_on"):
             self._under_asst_on = False;
             self._under_asst_t0 = -1.0;
             self._auto_boost_scale = 1.0
+        # under_kph = (목표속도 − 현재속도)
         under_kph = max(0.0, float(v_target_kph or 0.0) - float(v_kph))
+        # ratio = under_kph / 목표속도
         ratio = under_kph / max(1.0, float(v_target_kph or 0.0))
         SEVERE_KPH, SEVERE_RATIO = 5.0, 0.12
+        # 트리거 조건(둘 다 충족 시 후보):
         MILD_KPH, MILD_RATIO = 2.0, 0.06
+        # 지연(딜레이) 후 켜짐: SEVERE면 0.7s, 아니면 1.2s 지연 뒤 self._under_asst_on = True
         trigger = (under_kph >= MILD_KPH) and (ratio >= MILD_RATIO)
         severe = (under_kph >= SEVERE_KPH) or (ratio >= SEVERE_RATIO)
         delay_s = 0.7 if severe else 1.2
@@ -785,16 +820,23 @@ class Controls:
         else:
             self._under_asst_t0 = -1.0
             if under_kph < 0.8: self._under_asst_on = False
-        if self._under_asst_on:
-            target_scale = 1.0 + min(0.03 * under_kph, 0.30)
+        if self._under_asst_on: # 겨진 동안
+            # 부족한 속도만큼 자동 스케일 (최대 **+30%**까지 보태 줌) --> 40% 증가 (PSK)
+            target_scale = 1.0 + min(0.03 * under_kph, 0.40)
+            # alpha(블렌딩)로 부드럽게 올림(심하면 0.5, 덜 심하면 0.3)
             alpha = 0.5 if severe else 0.3
             self._auto_boost_scale = (1.0 - alpha) * getattr(self, "_auto_boost_scale", 1.0) + alpha * target_scale
+            # 이때는 EB 비활성화
             engine_brake_on = False
         else:
+            # 충분히 따라잡으면(under_kph < 0.8km/h 등) 자동 해제되고 스케일 1.0으로 복귀.
             self._auto_boost_scale = 1.0
 
         # ---------- TR Controller (타이트 시내 세팅) ----------
+        # 원하는 차간 시간(TR)을 가져오되, 없으면 속도·도로타입으로 “예상값”을 만들어 쓰는 코드
         def _desired_tr_fallback(v_kph_, is_hw):
+            # 도심: 1.20초 + (속도(km/h) × 0.0025)
+            # 고속: 1.60초 + (속도(km/h) × 0.0025) -> 속도가 높을수록 TR을 살짝 늘려 안전 여유 확보.
             base_city, base_hw = 1.20, 1.60
             return (base_hw if is_hw else base_city) + 0.25 * (v_kph_ / 100.0)
 
@@ -812,8 +854,9 @@ class Controls:
 
         # 도시/고속 가중 + 시내 타이트닝
         if not is_highway:
-            CITY_TR_FACTOR_TIGHT = 0.72
+            CITY_TR_FACTOR_TIGHT = 0.70  # 전체를 0.72배로 줄임(≈ DEF : 28% 타이트 -> 0.72)
             desired_tr *= CITY_TR_FACTOR_TIGHT
+            # 저속 보정: 0~35km/h 구간에서 추가로 최대 0.12초 더 줄이기(정지 시 -0.12초, 35km/h에서 0초가 되도록 선형으로 줄어듦)
             tight_extra = 0.12 * max(0.0, 1.0 - min(v_kph, 35.0) / 35.0)
             desired_tr = max(0.0, desired_tr - tight_extra)
         else:
@@ -825,26 +868,32 @@ class Controls:
         except:
             PP = None
         try:
-            _gdf = float(PP.get("globalDfMod", encoding="utf8")) if PP is not None else 1.0
+            # 마지막으로 **글로벌 스케일러(globalDfMod)**를 곱해 전체 TR을 일괄 확대/축소(기본 1.0).
+            #_gdf = float(PP.get("globalDfMod", encoding="utf8")) if PP is not None else 1.0
+            _gdf = 1.0
         except:
             _gdf = 1.0
         desired_tr *= _gdf
 
         # 런치 창 판단 (도심)
+        # 리드 드랍 후 0.8s 이내 재감지 → lead_sticky 여전히 True
         city_launch_window = (not is_highway) and self._launch_active and (v_kph <= 23.0) and lead_sticky
 
         # === 도심 리드 있을 때 minTR=0.85 '이하'로 강제, 런치 창은 0.85 '고정' ===
         if city_launch_window:
-            desired_tr = 0.85
+            desired_tr = 0.85   # 원하는 차간시간(TR)을 0.85초로 고정
             tr_error = 0.0
             tr_ctrl_bias = 0.0
-            self._tr_i *= 0.8
+            self._tr_i *= 0.8   # TR 제어 영향 제거 모드
         else:
             if (not is_highway) and lead_sticky:
-                desired_tr = min(0.85, desired_tr)  # 시스템 minTR 무시
+                # 도심 + 앞차 있으면 결과 TR을 0.85초 이하로 캡(시스템 minTR 무시)
+                desired_tr = min(0.85, desired_tr)
             else:
+                # 고속도로나 앞차 없음 등
                 try:
-                    _min_tr_sys = float(PP.get("minTR", encoding="utf8")) if PP is not None else 1.0
+                    #_min_tr_sys = float(PP.get("minTR", encoding="utf8")) if PP is not None else 1.0
+                    _min_tr_sys = 1.0
                 except:
                     _min_tr_sys = 1.0
                 desired_tr = max(_min_tr_sys, desired_tr)
@@ -854,7 +903,9 @@ class Controls:
                 tr_ctrl_bias = 0.0;
                 self._tr_i *= 0.8
             else:
+                # tr_error = desired_tr - tr_s (앞차가 있을 때만 계산)
                 tr_error = 0.0 if (tr_s is None or not lead_sticky) else float(desired_tr - tr_s)
+                # 0.05초 이내 오차는 무시(적분도 서서히 줄임)
                 TR_DEADBAND = 0.05
                 Kp_tr, Ki_tr, I_CLAMP = 0.38, 0.045, 0.22
                 if abs(tr_error) <= TR_DEADBAND:
@@ -931,6 +982,7 @@ class Controls:
                 after_bias = after_gain - tr_bias_tmp
                 scaled_accel = after_bias
             # EB 영향 제거 (양가속 상한 축소 방지)
+            # 앞차가 먼저 움직이면, 우리도 가속을 빠르게 전달해 ‘답답함’ 없이 따라 나가게 하는 부스트 창.
             engine_brake_on = False
             # FF 펄스 바닥 (발끝 킥)
             PULSE_MAX = 0.40
