@@ -1542,7 +1542,7 @@ class Controls:
         self._lead_drel_prev = float(d_rel) if d_rel is not None else self._lead_drel_prev
         self._eb_state_prev = bool(engine_brake_on)
 
-    # ====================================== EB 함수 종료 ============================================ #
+    # =========================== EB 함수 종료 ================================= #
 
     def reset(self):
         self.max_speed_clu = 0.

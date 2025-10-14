@@ -1,3 +1,22 @@
+[로그 폴더 경로]
+
+/data/openpilot/eb_logs/
+└── 2025-10-14/
+    ├── accel_zero/
+    │   ├── accel_zero_snapshots.jsonl
+    │   ├── accel_zero_causes.jsonl
+    │   └── accel_zero_stall_end.jsonl
+    ├── lead_go/
+    │   ├── lead_go_meta.jsonl
+    │   ├── lead_go_samples.jsonl
+    │   ├── lead_go_summary.jsonl
+    │   └── summary.jsonl            # 브레이크 중단 시에만
+    └── under_asst/
+        ├── under_asst_meta.jsonl
+        ├── under_asst_samples.jsonl
+        └── under_asst_summary.jsonl
+
+
 [2025-10-14]
 - TEST1
 - TEST2
