@@ -32,5 +32,5 @@
   룰로만 움직이게 한다.
 - [openpilot_control_web.py] : SNG 제거, 12~35km/h 스플 하한 강제 삭제
                                if speed_ok and speed < 15.0 이하의 저속/정체 가속/런치/jerk 보정 블록 전부 삭제
-                               페달 부스트 값 항상 0
+                               페달 부스트 값 항상 0 -> 페달 영향 전혀 없음
 - longcontrol.py 원복 (파라메타 안 받는 것)
