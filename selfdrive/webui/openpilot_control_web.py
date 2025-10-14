@@ -2998,64 +2998,6 @@ def _accel_scale_from_pct(pct: int) -> float:
     p = max(-20, min(20, p))
     return 1.0 + (p / 20.0) * 0.25
 
-
-def _apply_user_boost_to_pedal(ped: dict, user_boost_pct: int) -> dict:
-    """
-    사용자 부스트(–20..+20)를 Glide/Jerk/Agility 및 AccelScale에 반영.
-    - 음수: Glide ↑, Jerk ↓, Agility ↓, AccelScale < 1.0
-    - 양수: Glide ↓, Jerk ↑, Agility ↑, AccelScale > 1.0
-    """
-    out = dict(ped or {})
-    t = max(-20, min(20, int(user_boost_pct))) / 20.0  # –1..+1
-
-    # 현재 값
-    try: base_glide = float(out.get("GlideAggressiveness", 0.50))
-    except Exception: base_glide = 0.50
-    try: base_jerk = float(out.get("JerkLimit", 2.50))
-    except Exception: base_jerk = 2.50
-    try: base_ag = float(out.get("AgilityBump", 0.02))
-    except Exception: base_ag = 0.02
-
-    # 튜닝 델타
-    glide_new = max(0.00, min(1.00, base_glide - 0.25 * t))  # t<0 => +, t>0 => -
-    jerk_new  = max(1.20, min(4.00,  base_jerk  + 0.80 * t))
-    ag_new    = max(0.00, min(0.10,  base_ag    + 0.06 * t))
-
-    out["GlideAggressiveness"] = f"{glide_new:.2f}"
-    out["JerkLimit"]           = f"{jerk_new:.2f}"
-    out["AgilityBump"]         = f"{ag_new:.2f}"
-
-    # 가속 스케일 (컨트롤러가 곱해 쓰는 값)
-    acc_scale = _accel_scale_from_pct(int(user_boost_pct))
-    out["AccelScale"]    = f"{acc_scale:.3f}"
-    out["AccelScalePct"] = int(round((acc_scale - 1.0) * 100))  # 보기용
-    return out
-
-# --------- 운전자 성향 + 브레이크 빈도 → DynTR/TTC/THW/ΔTR 캡 ---------
-def _compute_dyntr_overrides(is_hw: bool):
-    bs = _clamp01(DRIVER_PROFILE.get("brake_sens", 0.5))
-    brake_freq_score = _clamp01(BRAKE_METRICS["score"])
-    eff = max(bs, brake_freq_score)  # 더 보수적으로
-
-    # 사용자가 요청한 권장 범위에 맞춤
-    # - 고속도로 ΔTR 캡: 1.2~1.4
-    # - 도심 ΔTR 캡: 0.8~1.0
-    max_delta_hw    = _lerp(1.20, 1.40, eff)
-    max_delta_urban = _lerp(0.80, 1.00, eff)
-
-    # 브레이크 자주 밟음 → TTC 게이트/게인 상향
-    ttc_gate_s = _lerp(3.50, 4.00, eff)          # 3.5 ~ 4.0
-    thw_gain   = 1.00 + _lerp(0.10, 0.20, eff)   # +0.10 ~ +0.20
-    ttc_gain   = 1.00 + _lerp(0.10, 0.20, eff)   # +0.10 ~ +0.20
-
-    return {
-        "TTCGateS": round(ttc_gate_s, 2),
-        "THWGain":  round(thw_gain, 2),
-        "TTCGain":  round(ttc_gain, 2),
-        "MaxDeltaHW": round(max_delta_hw, 2),
-        "MaxDeltaUrban": round(max_delta_urban, 2),
-    }
-
 # ------------------ Flask Endpoints ------------------
 def get_congestion_text(congestion):
     return {0:"자료없음",1:"원활",2:"서행",3:"지체",4:"정체"}.get(congestion,"-")
