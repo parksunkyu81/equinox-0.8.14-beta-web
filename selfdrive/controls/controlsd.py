@@ -392,7 +392,8 @@ class Controls:
         # 0 km/h → lo (강하게), 120 km/h → hi (약하게)
         return self._lerp(vk, 0.0, 120.0, lo, hi)
 
-    # ===== [STALL CAUSE TAGGER] ====================================================
+    # ======================== EB 함수 시작 ================================== #
+
     def _tag_stall_causes(**kw) -> dict:
         """
         near-zero 가속(stall) 순간의 원인 후보에 대해 간단한 휴리스틱 태깅을 수행.
@@ -541,9 +542,6 @@ class Controls:
             }
         }
 
-    # ===============================================================================
-
-    # ======================== EB 함수 시작 ================================== #
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
             요약(핵심 기능만):
@@ -1544,7 +1542,7 @@ class Controls:
         self._lead_drel_prev = float(d_rel) if d_rel is not None else self._lead_drel_prev
         self._eb_state_prev = bool(engine_brake_on)
 
-    # ================== EB 함수 종료 ======================================== #
+    # ====================================== EB 함수 종료 ============================================ #
 
     def reset(self):
         self.max_speed_clu = 0.
