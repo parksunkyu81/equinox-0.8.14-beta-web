@@ -70,8 +70,6 @@ SafetyModel = car.CarParams.SafetyModel
 IGNORED_SAFETY_MODES = [SafetyModel.silent, SafetyModel.noOutput]
 CSID_MAP = {"0": EventName.roadCameraError, "1": EventName.wideRoadCameraError, "2": EventName.driverCameraError}
 
-USE_SPEED_TR_ONLY = False  # ← True면 이번 폴백 전용 경로 사용, False면 이전 경로(minTR, globalDfMod 파라메타 사용)
-
 class Controls:
 
     def kph_to_clu(self, kph):
@@ -814,7 +812,7 @@ class Controls:
             try:
                 dfd = self.sm.get('dynamicFollowData', None)
                 if dfd is not None:
-                    for k in ('currentTR', 'desiredTR', 'tr', 'thw', 'thwRef'):
+                    for k in ('mpcTR'):
                         if isinstance(dfd, dict) and dfd.get(k) is not None: tr = float(dfd[k]); break
                         if hasattr(dfd, k) and getattr(dfd, k) is not None: tr = float(getattr(dfd, k)); break
             except:
@@ -974,15 +972,18 @@ class Controls:
             })
 
         # ---------- TR Controller (타이트 시내 세팅) ----------
+        # 도심: TR = 1.20 + 0.0025 × 속도(kph)
+        # 고속: TR = 1.60 + 0.0025 × 속도(kph)
         def _desired_tr_fallback(v_kph_, is_hw):
             base_city, base_hw = 1.20, 1.60
             return (base_hw if is_hw else base_city) + 0.25 * (v_kph_ / 100.0)
 
         desired_tr = None
         try:
+            # 우선 dynamicFollowData의 desiredTR가 있으면 사용, 없으면 속도 기반 폴백으로 계산.
             dfd = self.sm.get('dynamicFollowData', None)
             if dfd is not None:
-                for k in ('desiredTR', 'trDesired', 'targetTR'):
+                for k in ('mpcTR'):
                     v = getattr(dfd, k, None) if hasattr(dfd, k) else (
                         dfd.get(k, None) if isinstance(dfd, dict) else None)
                     if v is not None: desired_tr = float(v); break
@@ -990,9 +991,9 @@ class Controls:
             desired_tr = None
         if desired_tr is None: desired_tr = _desired_tr_fallback(v_kph, bool(is_highway))
 
-        if not is_highway:
-            CITY_TR_FACTOR_TIGHT = 0.72
-            desired_tr *= CITY_TR_FACTOR_TIGHT
+        if not is_highway:  # 서울처럼 막히는 도심에선 반응성↑(간격↓)
+            CITY_TR_FACTOR_TIGHT = 0.72  # 기본 TR에 0.72배를 곱해 전 구간에서 더 촘촘하게
+            desired_tr *= CITY_TR_FACTOR_TIGHT  # 추가로 저속일수록 더 줄임: 0~35kph 사이에서 최대 0.12초까지 추가 감산.(35kph 이상이면 추가 감산 0)
             tight_extra = 0.12 * max(0.0, 1.0 - min(v_kph, 35.0) / 35.0)
             desired_tr = max(0.0, desired_tr - tight_extra)
         else:
@@ -1047,7 +1048,8 @@ class Controls:
                     tr_ctrl_bias = max(0.0, min(0.42, Kp_tr * tr_error + self._tr_i))
                     if self._hw_eb_resume_active and is_highway: tr_ctrl_bias *= 0.5
 
-        # ---------- PIPELINE ----------
+        # ---------- PIPELINE ---------- #
+        # 런치 창에서 소프트 감쇠(soft_gain_pre) 영향을 무력화해 원하는 가속이 그대로 반영되도록 보정.
         gain_for_pipeline = final_gain if (not city_launch_window or soft_gain_pre == 1.0) \
             else (final_gain / max(1e-3, soft_gain_pre))
         after_gain = raw_accel_in * gain_for_pipeline
@@ -1074,7 +1076,7 @@ class Controls:
             GO_FF_FLOOR = 0.34
             if after_bias < GO_FF_FLOOR: after_bias = GO_FF_FLOOR
             engine_brake_on = False
-            scaled_accel = after_bias
+            scaled_accel = after_bias   # 이후 slew/캡 제한 등 다음 단계로 전달되는 가속 명령
 
         # --- Lead-Go 사전분석 세션 시작 ---------------------------------------------
         lead_go_signal = (vrel_go or drel_go or go_window)
