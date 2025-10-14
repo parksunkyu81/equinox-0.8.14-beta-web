@@ -555,9 +555,6 @@ class Controls:
             * [제로홀드 완화]: 브레이크 해제 직후 도심에서 ‘출발 의도’면 **소폭 +가속 허용**.
             * [고속도로 EB-Resume]: EB 해지 직후 **가속 바닥(0.18)** + jerk 하한으로 즉시 복원.
             * [GO-AFTER-LEAD]: 앞차가 움직이면 짧게 FF 바닥(≈0.34) 주고 EB 영향 제거.
-            * [FAST RAMP(개선)]: 출발/추월 의도 시 **초기가속 펄스(0.40→0.28)**.
-                - 기본 **0.35s**, 단 **도심 & 저속(≤20kph) & 리드 출발 조건**이면 **0.55s**로 연장.
-                - 종료 뒤 **완만 복귀(≈0.30s)** + **재진입 쿨다운(0.70s)**.
             * [UI 힌트]: 상황에 따라 `comma_pedal_target` 표기(런치 1.20, EB-Resume ~1.05–1.10 등).
             * [멍때림 원인 로깅]: near-zero 가속 발생 시 스냅샷/원인 태깅을 파일로 저장(`/data/openpilot/eb_logs/...`).
             * [Lead-Go 사전 분석 로거]: 도심에서 앞차 정지→출발 시 세션별 별도 로그(`/data/openpilot/eb_logs/lead_go_[...]`).
@@ -687,14 +684,6 @@ class Controls:
         if not hasattr(self, "_lead_go_t0"):          self._lead_go_t0 = -1.0
         if not hasattr(self, "_lead_drel_rise_acc"):  self._lead_drel_rise_acc = 0.0
 
-        # >>> FAST RAMP (NEW)
-        if not hasattr(self, "_fast_ramp_active"):       self._fast_ramp_active = False
-        if not hasattr(self, "_fast_ramp_t0"):           self._fast_ramp_t0 = -1.0
-        # 추가: 완만 복귀 + 쿨다운 상태
-        if not hasattr(self, "_fast_ramp_recover_active"): self._fast_ramp_recover_active = False
-        if not hasattr(self, "_fast_ramp_recover_t0"):     self._fast_ramp_recover_t0 = -1.0
-        if not hasattr(self, "_fast_ramp_cool_t0"):        self._fast_ramp_cool_t0 = -1.0
-
         # Lead-Go 사전분석 로거 상태
         if not hasattr(self, "_leadgo_active"):        self._leadgo_active = False
         if not hasattr(self, "_leadgo_t0"):            self._leadgo_t0 = -1.0
@@ -745,12 +734,13 @@ class Controls:
         boost_pct = max(-20.0, min(20.0, float(boost_pct)))
         u = boost_pct / 20.0
 
-        accel_gain_coef = 1 + 0.12 * u
-        jerk_floor_add = (0.20 * max(u, 0)) - (0.08 * max(-u, 0))
-        launch_floor = max(0.24, min(0.40, 0.32 + 0.06 * u))
-        pos_cap_gain = 1 + (0.06 * max(u, 0)) - (0.04 * max(-u, 0))
-        zero_hold_plus = max(0.12, min(0.28, 0.18 + 0.07 * max(u, 0) - 0.08 * max(-u, 0)))
-        ui_target_gain = max(0.96, min(1.10, 1.00 + 0.10 * max(u, 0) - 0.04 * max(-u, 0)))
+        accel_gain_coef = 1 + 0.12 * u  # 가속 게인(스케일)
+        jerk_floor_add = (0.20 * max(u, 0)) - (0.08 * max(-u, 0))  # 최소 저크(가속 상승 하한) 보정
+        launch_floor = max(0.24, min(0.40, 0.32 + 0.06 * u))  # 런치(도심 출발 창) 최소 가속 바닥
+        pos_cap_gain = 1 + (0.06 * max(u, 0)) - (0.04 * max(-u, 0))  # 양(+)가속 상한 보정(특정 창에서 a_max 완화/보수)
+        zero_hold_plus = max(0.12,
+                             min(0.28, 0.18 + 0.07 * max(u, 0) - 0.08 * max(-u, 0)))  # 제로홀드 완화 상한(브레이크 해제 직후 +가속 캡)
+        ui_target_gain = max(0.96, min(1.10, 1.00 + 0.10 * max(u, 0) - 0.04 * max(-u, 0)))  # UI 타겟(언더스피드 어시스트 시 페달 표기)
 
         # ego 속도
         try:
@@ -851,7 +841,7 @@ class Controls:
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
         if lead_present: self._lead_last_true_t = now_s
         lead_sticky = bool(lead_present or (
-                    (not is_highway) and (self._lead_last_true_t >= 0.0) and (now_s - self._lead_last_true_t <= 0.80)))
+                (not is_highway) and (self._lead_last_true_t >= 0.0) and (now_s - self._lead_last_true_t <= 0.80)))
 
         # --- Lead 정지 확인(도심·저속에서 v_rel≈0 & d_rel 변화 거의 없음) ----------------
         LEAD_STOP_DB_VREL = 0.03  # ±0.03 m/s ≈ ±0.1 kph
@@ -859,7 +849,7 @@ class Controls:
         if (not is_highway) and lead_sticky and (v_kph < 5.0):
             cond_vrel = (v_rel is not None) and (abs(float(v_rel)) <= LEAD_STOP_DB_VREL)
             cond_drel = (d_rel is not None) and (self._lead_drel_prev is not None) and (
-                        abs(d_rel - self._lead_drel_prev) <= LEAD_STOP_DB_D)
+                    abs(d_rel - self._lead_drel_prev) <= LEAD_STOP_DB_D)
             if cond_vrel and cond_drel:
                 if self._lead_stop_t0 < 0.0: self._lead_stop_t0 = now_s
                 self._lead_stop_confirm = ((now_s - self._lead_stop_t0) >= 0.80)
@@ -891,7 +881,7 @@ class Controls:
         just_departed = (self._v_prev_kph < 0.5 and v_kph >= 1.0)
         just_brake_release = (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= 0.5)
         if ((lead_sticky and (vrel_go or drel_go) and (standstill or just_brake_release)) or just_departed) and (
-        not self._launch_active):
+                not self._launch_active):
             self._launch_active = True;
             self._launch_t0 = now_s
         if self._launch_active and ((now_s - self._launch_t0) > LAUNCH_MAX_S or v_kph > LAUNCH_V_EXIT_KPH):
@@ -1076,7 +1066,7 @@ class Controls:
             GO_FF_FLOOR = 0.34
             if after_bias < GO_FF_FLOOR: after_bias = GO_FF_FLOOR
             engine_brake_on = False
-            scaled_accel = after_bias   # 이후 slew/캡 제한 등 다음 단계로 전달되는 가속 명령
+            scaled_accel = after_bias  # 이후 slew/캡 제한 등 다음 단계로 전달되는 가속 명령
 
         # --- Lead-Go 사전분석 세션 시작 ---------------------------------------------
         lead_go_signal = (vrel_go or drel_go or go_window)
@@ -1093,68 +1083,6 @@ class Controls:
                 "lead_stop_hold_s": max(0.0, now_s - (self._lead_stop_t0 if self._lead_stop_t0 >= 0 else now_s)),
                 "ctx": {"city": bool(not is_highway)}
             })
-
-        # >>> FAST RAMP (개선): 의도 순간 초기가속 버스트
-        intent_fast = (city_launch_window or go_window or self._under_asst_on or
-                       ((speed_err is not None) and (speed_err > 1.5) and (raw_accel_in > 0.04)) or
-                       ((scaled_accel - _to_float(self._accel_prev, 0.0)) > 0.05))
-
-        COOLDOWN_S = 0.70
-        in_cooldown = (self._fast_ramp_cool_t0 >= 0.0) and ((now_s - self._fast_ramp_cool_t0) < COOLDOWN_S)
-
-        EXTENDED_OK = ((not is_highway) and (v_kph <= 20.0) and (
-                    lead_sticky and ((v_rel is not None and v_rel > 0.0) or go_window)))
-        FAST_RAMP_BASE = 0.35
-        FAST_RAMP_EXT = 0.55
-        FAST_RAMP_MAX_S = (FAST_RAMP_EXT if EXTENDED_OK else FAST_RAMP_BASE)
-
-        if intent_fast and (scaled_accel > self._accel_prev + 1e-3) and (not self._fast_ramp_active) and (
-        not in_cooldown):
-            self._fast_ramp_active = True
-            self._fast_ramp_t0 = now_s
-            self._fast_ramp_recover_active = False
-            self._fast_ramp_recover_t0 = -1.0
-
-        if self._fast_ramp_active and ((now_s - self._fast_ramp_t0) > FAST_RAMP_MAX_S):
-            self._fast_ramp_active = False
-            self._fast_ramp_cool_t0 = now_s
-            self._fast_ramp_recover_active = True
-            self._fast_ramp_recover_t0 = now_s
-
-        if self._fast_ramp_active:
-            if soft_gain_pre < 0.999:
-                after_gain = raw_accel_in * (final_gain / max(1e-3, soft_gain_pre))
-                tr_bias_tmp = 0.5 * (tr_ctrl_bias if 'tr_ctrl_bias' in locals() else 0.0)
-                after_bias = after_gain - tr_bias_tmp
-                scaled_accel = after_bias
-            engine_brake_on = False
-            PULSE_MAX = 0.40
-            pulse_elapsed = now_s - self._fast_ramp_t0
-            if pulse_elapsed <= 0.20:
-                pulse_floor = PULSE_MAX
-            else:
-                pulse_floor = max(0.28, PULSE_MAX - 0.8 * (pulse_elapsed - 0.20))
-            if scaled_accel < pulse_floor:
-                scaled_accel = pulse_floor
-
-        RECOVER_S = 0.30
-        if self._fast_ramp_recover_active:
-            rec_elapsed = now_s - self._fast_ramp_recover_t0
-            r = max(0.0, min(1.0, rec_elapsed / RECOVER_S))
-            if soft_gain_pre < 0.999:
-                gain_unsoft = (final_gain / max(1e-3, soft_gain_pre))
-                blended_gain = (1.0 - r) * gain_unsoft + r * final_gain
-                after_gain = raw_accel_in * blended_gain
-            else:
-                after_gain = raw_accel_in * final_gain
-            tr_bias_tmp = (0.5 + 0.5 * r) * (tr_ctrl_bias if 'tr_ctrl_bias' in locals() else 0.0)
-            after_bias = after_gain - tr_bias_tmp
-            scaled_accel = after_bias
-            if r < 0.5:
-                engine_brake_on = False
-            if rec_elapsed >= RECOVER_S:
-                self._fast_ramp_recover_active = False
-                self._fast_ramp_recover_t0 = -1.0
 
         # +가속 부스트
         if scaled_accel > 0.0 and accel_gain_coef != 1.0 and scaled_accel >= 0.02:
@@ -1198,24 +1126,27 @@ class Controls:
         if self._city_stall_active:
             jerk_floor = max(jerk_floor, 1.30)
 
-        if self._fast_ramp_active:
-            a_max *= 1.03
-        burst_jerk = None
-        if self._fast_ramp_active:
-            if v_kph < 20.0:
-                burst_jerk = 4.0
-            elif v_kph < 40.0:
-                burst_jerk = 3.0
-            elif v_kph < 60.0:
-                burst_jerk = 2.2
-            else:
-                burst_jerk = 1.6
-        jerk_up = (burst_jerk if (burst_jerk is not None) else jerk_floor)
+        # FAST RAMP 제거: burst_jerk/활성화 가산 없음, 상향 저크는 기본 하한으로 사용
+        jerk_up = jerk_floor
 
         prev = _to_float(self._accel_prev, 0.0)
-        accel_slewed = prev + max(-float(jerk_max) * dt, min(float(jerk_up) * dt, scaled_accel - prev)) \
+
+        # --- 슬루 가속화 계수(권장 범위: 상향 1.3~1.8, 하향 1.1~1.4)
+        JERK_UP_GAIN = 1.6  # 가속을 올릴 때 더 빠르게
+        JERK_DN_GAIN = 1.2  # 가속을 내릴 때도 약간 빠르게
+
+        jerk_up *= JERK_UP_GAIN
+        jerk_max_dn = jerk_max * JERK_DN_GAIN
+
+        # accel_slewed = prev + max(-float(jerk_max) * dt, min(float(jerk_up) * dt, scaled_accel - prev)) \
+        #    if (scaled_accel >= prev) else \
+        #    prev + max(-float(jerk_max) * dt, min(float(jerk_max) * dt, scaled_accel - prev))
+
+        # 상향을 더 키우면 초반 치고 나감이 빨라진다.
+        # 하향도 너무 크게 키우면 제동/가속 전환 시 튀는 그낌이 날 수 있으니 상황보다 낮게 권장
+        accel_slewed = prev + max(-float(jerk_max_dn) * dt, min(float(jerk_up) * dt, scaled_accel - prev)) \
             if (scaled_accel >= prev) else \
-            prev + max(-float(jerk_max) * dt, min(float(jerk_max) * dt, scaled_accel - prev))
+            prev + max(-float(jerk_max_dn) * dt, min(float(jerk_max_dn) * dt, scaled_accel - prev))
 
         if self._under_asst_on and (1.0 + 0.02 * boost_pct) >= 1.0:
             a_max *= 1.03
@@ -1233,7 +1164,7 @@ class Controls:
             a_pos_max, a_neg_max = a_max, a_max
 
         if ((1.0 + 0.02 * boost_pct) < 1.0) and (not city_launch_window) and (not self._city_stall_active) and (
-        not go_window):
+                not go_window):
             a_pos_max *= max(0.80, (1.0 + 0.02 * boost_pct))
 
         A_POS_HARD_MAX, COAST_ONLY_MAX = 1.90, 0.60
@@ -1337,10 +1268,6 @@ class Controls:
             self._city_stall_active = False
             self._go_after_lead_active = False;
             self._go_after_lead_t0 = -1.0
-            self._fast_ramp_active = False
-            self._fast_ramp_recover_active = False;
-            self._fast_ramp_recover_t0 = -1.0
-            self._fast_ramp_cool_t0 = now_s
             # Lead-Go 세션도 종료 마킹
             if self._leadgo_active:
                 _leadgo_write_jsonl("summary.jsonl", {"event": "aborted_by_brake", "t": now_s})
@@ -1358,8 +1285,6 @@ class Controls:
                 else:
                     if accel_capped > 0.0:
                         cap = zero_hold_plus
-                        if self._fast_ramp_active:
-                            cap = max(cap, zero_hold_plus + 0.06)
                         accel_capped = min(accel_capped, cap)
 
         # ---------- UI ---------- #
@@ -1408,10 +1333,7 @@ class Controls:
             "A_POS_HARD_MAX": float(1.90), "COAST_ONLY_MAX": float(0.60),
             "city_launch": bool(city_launch_window), "go_after_lead": bool(go_window),
             "under_asst": bool(self._under_asst_on), "zero_hold_window": bool(zero_hold_window),
-            "boost_pct": float(boost_pct), "eb_level": int(eb_level),
-            "fast_ramp_active": bool(self._fast_ramp_active),
-            "fast_ramp_recover": bool(self._fast_ramp_recover_active),
-            "fast_ramp_in_cooldown": bool(in_cooldown),
+            "boost_pct": float(boost_pct), "eb_level": int(eb_level)
         }
 
         # 세션 시작 시에만 생성
@@ -1479,8 +1401,6 @@ class Controls:
                 "flags": {
                     "city_launch": bool(city_launch_window),
                     "go_window": bool(go_window),
-                    "fast_ramp": bool(self._fast_ramp_active),
-                    "fast_ramp_recover": bool(getattr(self, "_fast_ramp_recover_active", False)),
                     "under_asst": bool(self._under_asst_on),
                     "zero_hold": bool(zero_hold_window),
                     "EB_on": bool(engine_brake_on),
@@ -1529,7 +1449,7 @@ class Controls:
                         "v_rel": float(v_rel) if v_rel is not None else None,
                         "d_rel": float(d_rel) if d_rel is not None else None,
                         "accel_capped": float(accel_capped),
-                        "flags": {"go_window": bool(go_window), "fast_ramp": bool(self._fast_ramp_active),
+                        "flags": {"go_window": bool(go_window),
                                   "city_launch": bool(city_launch_window)}
                     }
                 })
