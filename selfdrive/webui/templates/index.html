@@ -453,24 +453,29 @@ const GLOBAL_DF_OPTIONS = [
   "2.0","2.1","2.2","2.3","2.4","2.5"
 ];
 
+// 2) 디젤용 프로파일(페달-온리+수동제동 기준, EB 과민 억제/재가속 민첩 밸런스)
 const PROFILES = {
-  city_heavy:    { distanceProfile:"MEDIUM", accelProfile:"TRAFFIC", minTR:"1.4", globalDfMod:"1.4" },
-  city_free:     { distanceProfile:"MEDIUM", accelProfile:"NORMAL",  minTR:"1.2", globalDfMod:"1.1" },
-  auto_city:     { distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.4", globalDfMod:"1.6" },
+  // 시내
+  city_heavy:    { distanceProfile:"MEDIUM", accelProfile:"TRAFFIC", minTR:"1.5", globalDfMod:"1.6" },
+  city_free:     { distanceProfile:"MEDIUM", accelProfile:"NORMAL",  minTR:"1.3", globalDfMod:"1.2" },
+  auto_city:     { distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.5", globalDfMod:"1.6" },
 
-  highway_heavy: { distanceProfile:"LONG",   accelProfile:"ECO",     minTR:"1.7", globalDfMod:"1.6" },
-  highway_free:  { distanceProfile:"LONG",   accelProfile:"SPORT",   minTR:"1.8", globalDfMod:"1.2" },
-  auto_highway:  { distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.6", globalDfMod:"1.4" },
+  // 고속
+  highway_heavy: { distanceProfile:"LONG",   accelProfile:"ECO",     minTR:"1.8", globalDfMod:"1.7" },
+  // ※ 기존 1.8은 과보수였음 → 디젤은 래그 보정 들어가므로 원활 구간에선 1.5가 체감 좋음
+  highway_free:  { distanceProfile:"LONG",   accelProfile:"SPORT",   minTR:"1.5", globalDfMod:"1.2" },
+  auto_highway:  { distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.6", globalDfMod:"1.5" },
 
-  // T맵 권고를 기본값으로 쓸 때는 AUTO가 더 자연스럽습니다.
+  // 교통 자동
   tmap:          { distanceProfile:"AUTO",   accelProfile:"AUTO",    minTR:"1.3", globalDfMod:"1.2" }
 };
 
+// === [드롭인 교체] Equinox 1.6D 전용 가속 필터 ===
 const ACCEL_TUNING_MAP = {
-  ECO:     { AgilityBump:"0.02", GlideAggressiveness:"0.75", JerkLimit:"2.00" },
-  NORMAL:  { AgilityBump:"0.04", GlideAggressiveness:"0.50", JerkLimit:"3.00" },
-  SPORT:   { AgilityBump:"0.08", GlideAggressiveness:"0.25", JerkLimit:"4.00" },
-  TRAFFIC: { AgilityBump:"0.06", GlideAggressiveness:"0.25", JerkLimit:"2.50" },
+  ECO:     { AgilityBump:"0.04", GlideAggressiveness:"0.55", JerkLimit:"2.10" },
+  NORMAL:  { AgilityBump:"0.06", GlideAggressiveness:"0.40", JerkLimit:"2.70" },
+  SPORT:   { AgilityBump:"0.10", GlideAggressiveness:"0.22", JerkLimit:"3.90" },
+  TRAFFIC: { AgilityBump:"0.08", GlideAggressiveness:"0.22", JerkLimit:"2.30" },
 };
 
 const PROFILE_NAMES = {
@@ -1155,7 +1160,47 @@ function createSelect(selectId, options, selectedValue){
   selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
 }
 
-function applyProfile(name, categoryHint=null){
+// === 없으면 추가 ===
+function computeAutoParamsForEquinox(gps = latestGpsData) {
+  const spd  = (gps && typeof gps.speed === 'number') ? gps.speed : null; // km/h
+  const hwy  = !!(gps && gps.isHighway);
+  const cong = getCongCode(); // 1~4 | null
+
+  // 기본값(여유로운 시내)
+  let accel = 'NORMAL', dist = 'MEDIUM', minTR = '1.3', gdf = '1.2';
+
+  if (hwy) {
+    // 고속 정체/서행
+    if ((spd != null && spd <= 45) || (cong != null && cong >= 3)) {
+      accel = 'TRAFFIC'; dist = 'MEDIUM'; minTR = '1.7'; gdf = '1.6';
+    }
+    // 고속 원활
+    else if ((spd != null && spd >= 95) && (cong == null || cong <= 2)) {
+      accel = 'SPORT';   dist = 'LONG';   minTR = '1.5'; gdf = '1.4';
+    }
+    // 고속 보통
+    else {
+      accel = 'NORMAL';  dist = 'LONG';   minTR = '1.6'; gdf = '1.5';
+    }
+  } else {
+    // 시내 정체/서행
+    if ((spd != null && spd < 22) || (cong != null && cong >= 3)) {
+      accel = 'TRAFFIC'; dist = 'MEDIUM'; minTR = '1.5'; gdf = '1.6';
+    }
+    // 시내 원활
+    else if ((spd != null && spd > 60) && (cong == null || cong <= 2)) {
+      accel = 'SPORT';   dist = 'LONG';   minTR = '1.4'; gdf = '1.2';
+    }
+    // 시내 보통
+    else {
+      accel = 'NORMAL';  dist = 'MEDIUM'; minTR = '1.3'; gdf = '1.2';
+    }
+  }
+  return { accelProfile: accel, distanceProfile: dist, minTR, globalDfMod: gdf };
+}
+
+// === AUTO 통합 버전 ===
+function applyProfile(name, categoryHint = null) {
   const p = PROFILES[name];
 
   createProfileButtons(name, categoryHint ?? lastRoadCategory);
@@ -1174,21 +1219,44 @@ function applyProfile(name, categoryHint=null){
     return;
   }
 
-  createButtons("dist_buttons", DIST_OPTIONS,  p.distanceProfile);
-  createButtons("accel_buttons", ACCEL_OPTIONS, p.accelProfile);
-  createSelect("minTR_select",   MIN_TR_OPTIONS,    p.minTR);
-  createSelect("globalDF_select",GLOBAL_DF_OPTIONS, p.globalDfMod);
+  // ▼▼ Equinox 1.6D: AUTO 해석(가속/거리 중 하나라도 AUTO면 minTR/gdf도 함께 자동화) ▼▼
+  let resolved = { ...p };
+  const wantsAuto =
+    p.accelProfile === 'AUTO' ||
+    p.distanceProfile === 'AUTO' ||
+    p.minTR === 'AUTO' ||
+    p.globalDfMod === 'AUTO';
 
-  applyAccelTuningForProfile(p.accelProfile, { persist: true });
+  if (wantsAuto) {
+    const auto = computeAutoParamsForEquinox(latestGpsData);
 
-  updateProfileDetails(name, getCurrentState());
+    if (p.accelProfile === 'AUTO')    resolved.accelProfile    = auto.accelProfile;
+    if (p.distanceProfile === 'AUTO') resolved.distanceProfile = auto.distanceProfile;
+
+    // 가속/거리 중 하나라도 AUTO를 썼다면 minTR/gdf는 AUTO 결과를 우선 반영
+    resolved.minTR       = (p.minTR === 'AUTO' || p.accelProfile === 'AUTO' || p.distanceProfile === 'AUTO')
+                          ? auto.minTR : p.minTR;
+    resolved.globalDfMod = (p.globalDfMod === 'AUTO' || p.accelProfile === 'AUTO' || p.distanceProfile === 'AUTO')
+                          ? auto.globalDfMod : p.globalDfMod;
+  }
+
+  // ▼ UI 반영(해석된 값으로)
+  createButtons("dist_buttons",  DIST_OPTIONS,  resolved.distanceProfile);
+  createButtons("accel_buttons", ACCEL_OPTIONS, resolved.accelProfile);
+  createSelect ("minTR_select",   MIN_TR_OPTIONS,    String(resolved.minTR));
+  createSelect ("globalDF_select",GLOBAL_DF_OPTIONS, String(resolved.globalDfMod));
+
+  // 가속 필터(부스트 오버레이 포함)는 최종 가속 프로파일 기준
+  applyAccelTuningForProfile(resolved.accelProfile, { persist: true });
+
+  updateProfileDetails(name, getCurrentState(), latestGpsData);
   if (name === "tmap") renderRoadStatus();
 
   toggleTmapUI(name === "tmap");
 
   if (name === "tmap") {
     tryAutoApplyIfPossible('select');
-    fetchDecision({ force:true }).finally(()=>tryAutoApplyIfPossible('decision'));
+    fetchDecision({ force: true }).finally(() => tryAutoApplyIfPossible('decision'));
   } else {
     decisionApplied = false;
     setApplyButtonActive(false);
@@ -1198,6 +1266,7 @@ function applyProfile(name, categoryHint=null){
   saveCurrentState(name);
   selectionFreezeUntil = Date.now() + USER_CLICK_GRACE_MS;
 }
+
 
 // ===== distanceAdvanceRatio (DAR) =====
 const DAR_MIN = -40;
