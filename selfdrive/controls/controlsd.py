@@ -1315,7 +1315,7 @@ class Controls:
             elif self._under_asst_on and (1.0 + 0.02 * boost_pct) >= 1.0:
                 self.comma_pedal_target = ui_target_gain
             else:
-                self.comma_pedal_target = 0.0
+                self.comma_pedal_target = self.comma_pedal
             if go_window:
                 cur = self.comma_pedal_target if self.comma_pedal_target is not None else 0.0
                 self.comma_pedal_target = min(max(1.12, cur), 1.25)
@@ -2394,7 +2394,7 @@ class Controls:
 
 
         # comma pedal degree (20250826)
-        controlsState.commaPedalPercent = float(self.comma_pedal_target or 0.0)
+        controlsState.commaPedalPercent = float((self.comma_pedal_target * 100) or 0.0)
         #print(f"comma_pedal={self.comma_pedal:.2f}")
 
         # is highway check (20250909)
