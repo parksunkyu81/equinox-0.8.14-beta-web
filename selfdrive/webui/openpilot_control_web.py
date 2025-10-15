@@ -2474,18 +2474,19 @@ def decide_params_from_traffic(tr):
 
 def decide_params_from_traffic(tr):
     """
-    [완전 균일 저속 버전]
-    - SNG(출발/저속 특수처리) 전부 제거
-    - 12~35 kph 스풀 하한 제거
-    - 저속 가속/저크/런치 부스트(accelFloor/launchBoost) 제거
-    - 혼잡도/도로유형 테이블 + 신선도/거리 가중 + DistanceAdvanceRatio + 전역 시프트/게인만 적용
-
+    [Equinox 1.6D + Comma Pedal + Manual Brake] 통합 튜닝
+    - SNG/런치/가속바닥/저속저크 보정은 제거(균일 저속 철학 유지)
+    - 단, t맵 혼잡/도로유형/신선도/구간길이/DistanceAdvanceRatio/성향을 종합해
+      * minTR / globalDfMod  (거리/민첩)
+      * AgilityBump / GlideAggressiveness / JerkLimit (가속 체감)
+      을 동적으로 산출
+    - 디젤 스풀(12~35 km/h) 구간은 소폭 가중으로 응답성 보정(과민 억제)
     반환:
       - minTR: "0.50" ~ "3.00"
       - globalDfMod: "1.00" ~ "2.50"
       - accelProfile: {"ECO","NORMAL","SPORT","TRAFFIC"}
       - distanceProfile: {"LONG","MEDIUM","SHORT"}
-      - pedal: {...}   # 부스트/바닥치기 없음(0)
+      - pedal: {"GlideAggressiveness","JerkLimit","AgilityBump", ...}
       - dyntr: {...}
       - basis / applyEnabled
     """
@@ -2507,7 +2508,7 @@ def decide_params_from_traffic(tr):
                 if isinstance(got, dict): return got
             except Exception:
                 pass
-        # 기본값 (저속 특수처리 제거 버전에서도 그대로 사용 가능)
+        # 기본
         return dict(
             TmapGdfGain=1.18,
             TmapMinTRShift=-0.25,
@@ -2519,14 +2520,6 @@ def decide_params_from_traffic(tr):
     def get_is_highway():
         fn = globals().get("get_is_highway")
         return bool(_safe_call(fn, False))
-
-    def _compute_pedal_overrides():
-        # 균일 저속: 특수 가속/런치 제거 → 보수적 기본값만 유지
-        ped = {}
-        ped.setdefault("GlideAggressiveness", "0.50")
-        ped.setdefault("JerkLimit", "3.00")
-        ped.setdefault("AgilityBump", "0.02")
-        return ped
 
     def _compute_dyntr_overrides(is_hw):
         fn = globals().get("_compute_dyntr_overrides")
@@ -2620,32 +2613,24 @@ def decide_params_from_traffic(tr):
         except Exception:
             return "-"
 
-    # 공격성 매핑(리밸런싱용)
+    # 공격성 매핑(리밸런싱/지표화)
     def _aggr_from_mintr(mintr): return clip((2.2 - float(mintr)) / 1.2, 0.0, 1.0)
     def _aggr_from_df(df):       return clip((float(df) - 1.0) / 0.8, 0.0, 1.0)
     def _mintr_from_aggr(a):     return clip(2.2 - 1.2*clip(a,0.0,1.0), ABS_MINTR_MIN, ABS_MINTR_MAX)
     def _df_from_aggr(a):        return clip(1.0 + 0.8*clip(a,0.0,1.0), ABS_GDF_MIN,   ABS_GDF_MAX)
 
-    def _rebalance_mintr_df(minTR, df, w_tr, w_df):
-        s = float(w_tr) + float(w_df)
-        w_tr, w_df = (w_tr/s, w_df/s) if s>0 else (0.5, 0.5)
-        A = 0.5*(_aggr_from_mintr(minTR) + _aggr_from_df(df))
-        denom = max(1e-6, (w_tr*w_tr + w_df*w_df) ** 0.5)
-        T = clip(A * w_tr / denom, 0.0, 1.0)
-        D = clip(A * w_df / denom, 0.0, 1.0)
-        return _mintr_from_aggr(T), _df_from_aggr(D)
-
-    def _agile(x, gain):
+    def _agile(x, gain):  # 민첩 스케일(>1: 공격적)
         return 1.0 + gain*(float(x)-1.0)
 
     # -------------------- 입력 가드 --------------------
     if not tr or not tr.get("features"):
-        ped = _compute_pedal_overrides()
-        ped.update({"boostSuggestedPct":0,"boostUserPct":0,"boostEffectivePct":0})
         dyn = _compute_dyntr_overrides(bool(get_is_highway()))
+        # 보수적 기본(수동 브레이크/콤마 페달 전제)
+        ped = {"GlideAggressiveness":"0.50","JerkLimit":"2.20","AgilityBump":"0.06",
+               "boostSuggestedPct":0,"boostUserPct":0,"boostEffectivePct":0}
         return {
             "minTR":"1.3",
-            "globalDfMod":"1.0",
+            "globalDfMod":"1.1",
             "accelProfile":"NORMAL","distanceProfile":"MEDIUM",
             "pedal": ped,
             "dyntr": dyn,
@@ -2677,6 +2662,7 @@ def decide_params_from_traffic(tr):
     has_tmap_speed = isinstance(spd, (int, float))
     speed   = float(spd) if has_tmap_speed else gps_speed
     speed_ok = isinstance(speed, (int, float))
+    v_kph   = float(speed) if speed_ok else 0.0
 
     age_s   = _secs_since_update(ts)
     is_hw   = bool(get_is_highway()) or (get_road_type_text(rtyp) == "고속도로")
@@ -2747,14 +2733,11 @@ def decide_params_from_traffic(tr):
         w_seg = 1.0
     w_eff = max(0.35, min(1.20, w_time * w_seg))
 
-    # 균일 저속: 속도대 특수 하한/부스트 없이 그대로 가중만 적용
+    # 균일 저속: 속도대 특수 하한/부스트 없이 가중만 적용
     minTR = base_min + (minTR - base_min) * w_eff
     df    = 1.00 + (df - 1.00) * w_eff
 
-    # --- (제거됨) 12~35kph 스풀 하한 강제 없음 ---
-    # --- (제거됨) speed<25kph 저속 가속/런치/jerk 보정 및 accelFloor/launchBoost 없음 ---
-
-    # 구간 길이 기반 distanceProfile 보정 (유지)
+    # 구간 길이 기반 distanceProfile 보정
     if isinstance(seg_m, (int, float)):
         if seg_m < 80:
             dprof = "SHORT" if (speed_ok and speed < 25.0 or cong >= 3) else "MEDIUM"
@@ -2762,13 +2745,6 @@ def decide_params_from_traffic(tr):
             dprof = "MEDIUM"
         elif seg_m > 1200 and dprof == "MEDIUM":
             dprof = "LONG"
-
-    # 페달(부스트 0 고정)
-    ped = _compute_pedal_overrides()
-    ped["boostSuggestedPct"]  = 0
-    ped["boostUserPct"]       = 0
-    ped["boostEffectivePct"]  = 0
-    # accelFloor/launchBoost 같은 저속 특수 필드는 설정하지 않음
 
     # (3) DistanceAdvanceRatio 배율 보정
     adv_pct    = int(clip(P.get("DistanceAdvanceRatio", 0), -40, 40))
@@ -2798,15 +2774,67 @@ def decide_params_from_traffic(tr):
         minTR *= (1.0 - k)
         df = 1.0 + (df-1.0)*(1.0 + 0.15*ag)
 
-    # (6) 고속 구간 과도 코스팅 방지(그대로 유지)
+    # (5) 고속 구간 과도 코스팅 방지
     if is_hw and speed_ok and speed >= 110 and cong <= 1:
         minTR = max(minTR, 1.70)
         dprof = "LONG"; aprof="SPORT"
         df = min(df, _agile(1.65, clip(P.get("TmapAgileGain",1.12), 0.8, 1.3)))
 
-    # (7) 안전 클램프
+    # (6) 안전 클램프
     minTR = clip(minTR, ABS_MINTR_MIN, ABS_MINTR_MAX)
     df    = clip(df,    ABS_GDF_MIN,   ABS_GDF_MAX)
+
+    # -------------------- 페달(Agility/Glide/Jerk) 동적 산출 --------------------
+    # 공격성 지표(0..1): df(민첩)가중 0.6 + minTR(거리)역가중 0.4
+    aggr_idx_df   = _aggr_from_df(df)        # df↑ → 공격성↑
+    aggr_idx_tr   = _aggr_from_mintr(minTR)  # minTR↓ → 공격성↑
+    aggr_idx      = clip(0.6*aggr_idx_df + 0.4*aggr_idx_tr, 0.0, 1.0)
+
+    # 1) GlideAggressiveness: 도심 혼잡↑일수록 ↓, 고속 원활일수록 ↑ (수동브레이크 전제)
+    if is_hw:
+        glide_base = {1:0.60, 2:0.55, 3:0.50, 4:0.48}.get(int(cong), 0.55)
+    else:
+        glide_base = {1:0.55, 2:0.50, 3:0.45, 4:0.40}.get(int(cong), 0.50)
+    # 신선/근접 가중치 w_eff(0.35~1.20)를 ±0.05 범위로 반영
+    glide = glide_base + (w_eff-1.0)*0.08
+    # DistanceAdvanceRatio(선행 확대=양수) → 더 공격적으로: Glide 살짝 감소
+    glide += -0.05*adv_ratio
+    glide = clip(glide, 0.35, 0.70)
+
+    # 2) JerkLimit: 도심 혼잡↑일수록 ↑, 고속 원활일수록 ↓ (수동브레이크 승차감 고려)
+    if is_hw:
+        jerk_base = {1:1.90, 2:2.10, 3:2.20, 4:2.30}.get(int(cong), 2.10)
+    else:
+        jerk_base = {1:2.20, 2:2.30, 3:2.40, 4:2.50}.get(int(cong), 2.30)
+    # w_eff 반영(신뢰 높을수록 약간↑), DistanceAdvanceRatio(양수)도 약간↑
+    jerk = jerk_base * (1.0 + 0.08*(w_eff-1.0) + 0.20*adv_ratio)
+    # 디젤 스풀(12~35kph) 구간은 소폭 가중(응답성 보정, 과민 방지)
+    if 12.0 <= v_kph <= 35.0:
+        jerk *= 1.06
+    elif v_kph < 12.0 and not is_hw:
+        jerk *= 1.03
+    jerk = clip(jerk, 1.60, 3.20)
+
+    # 3) AgilityBump: 공격성 지표/선행/신뢰도를 반영
+    #    기본 0.02~0.15, aggr_idx(0..1)를 0.10 스팬으로 매핑, adv_ratio/w_eff 보정
+    agility = 0.04 + 0.10*aggr_idx + 0.03*max(0.0, adv_ratio) + 0.02*max(0.0, w_eff-1.0)
+    # 고속 원활(리드 적고 정속)에서는 과민 억제
+    if is_hw and cong <= 1:
+        agility -= 0.02
+    # 도심 정체에서 글라이드가 낮을 때(코스팅 억제 강함) 과민 방지로 소폭 완화
+    if (not is_hw) and cong >= 3 and glide <= 0.45:
+        agility -= 0.01
+    agility = clip(agility, 0.02, 0.15)
+
+    # 문자열 포맷(일부 UI/저장 호환)
+    ped = {
+        "GlideAggressiveness": f"{glide:.2f}",
+        "JerkLimit":           f"{jerk:.2f}",
+        "AgilityBump":         f"{agility:.2f}",
+        "boostSuggestedPct":   0,
+        "boostUserPct":        0,
+        "boostEffectivePct":   0
+    }
 
     # -------------------- dyntr --------------------
     CITY_TR_FACTOR = 0.80 if not is_hw else 1.00
@@ -2853,6 +2881,14 @@ def decide_params_from_traffic(tr):
                               "accel_sens": DRIVER_PROFILE.get("accel_sens")},
         "brakeMetrics":      {"freq_per_min": BRAKE_METRICS.get("freq_per_min"),
                               "score": BRAKE_METRICS.get("score")},
+        "pedalCalc":         {
+            "aggrIdx_df": round(aggr_idx_df,3),
+            "aggrIdx_tr": round(aggr_idx_tr,3),
+            "aggrIdx":    round(aggr_idx,3),
+            "glideBase":  round(glide_base,2) if 'glide_base' in locals() else None,
+            "jerkBase":   round(jerk_base,2)  if 'jerk_base' in locals() else None,
+            "spoolAdj":   (12.0 <= v_kph <= 35.0),
+        },
         "boost":             {"suggestedPct": 0, "userPct": 0, "effectivePct": 0}
     }
 
@@ -2870,7 +2906,7 @@ def decide_params_from_traffic(tr):
         "dyntr":           dyn,
         "basis":           basis,
         "applyEnabled":    apply_enabled,
-        "profile":         "tmap_uniform_low_speed",
+        "profile":         "tmap_uniform_low_speed+pedal_adaptive",
     }
 
 
