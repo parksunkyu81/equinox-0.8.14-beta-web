@@ -602,7 +602,7 @@ class Controls:
             if not hasattr(self, "_leadgo_dir") or not self._leadgo_dir:
                 base_dir = "/data/openpilot/eb_logs"
                 try:
-                    day_dir = os.path.join(base_dir, _today_dir_name(ts_hint))
+                    day_dir = os.path.join(base_dir, _today_dir_name())
                     os.makedirs(day_dir, exist_ok=True)
                     dir_name = f"lead_go"
                     full_dir = os.path.join(day_dir, dir_name)
@@ -627,7 +627,7 @@ class Controls:
             if not hasattr(self, "_under_log_dir") or not self._under_log_dir:
                 base_dir = "/data/openpilot/eb_logs"
                 try:
-                    day_dir = os.path.join(base_dir, _today_dir_name(ts_hint))
+                    day_dir = os.path.join(base_dir, _today_dir_name())
                     os.makedirs(day_dir, exist_ok=True)
                     dir_name = f"under_asst"
                     full_dir = os.path.join(day_dir, dir_name)
@@ -1307,18 +1307,18 @@ class Controls:
         try:
             self.comma_pedal = _to_float(getattr(self, "comma_pedal", 0.0), 0.0) * max(1.0, base_gain)
             if city_launch_window:
-                self.comma_pedal_target = 1.20
+                self.comma_pedal_target = 1.20 * 100
             elif self._hw_eb_resume_active and is_highway:
-                self.comma_pedal_target = max(1.05, min(1.10, 1.05 + 0.05 * (min(v_kph, 60.0) / 60.0)))
+                self.comma_pedal_target = max(1.05, min(1.10, 1.05 + 0.05 * (min(v_kph, 60.0) / 60.0))) * 100
             elif self._city_stall_active:
-                self.comma_pedal_target = 1.06
+                self.comma_pedal_target = 1.06 * 100
             elif self._under_asst_on and (1.0 + 0.02 * boost_pct) >= 1.0:
-                self.comma_pedal_target = ui_target_gain
+                self.comma_pedal_target = ui_target_gain * 100
             else:
                 self.comma_pedal_target = self.comma_pedal
             if go_window:
                 cur = self.comma_pedal_target if self.comma_pedal_target is not None else 0.0
-                self.comma_pedal_target = min(max(1.12, cur), 1.25)
+                self.comma_pedal_target = min(max(1.12, cur), 1.25) * 100
         except:
             pass
 
@@ -2394,7 +2394,7 @@ class Controls:
 
 
         # comma pedal degree (20250826)
-        controlsState.commaPedalPercent = float((self.comma_pedal_target * 100) or 0.0)
+        controlsState.commaPedalPercent = float(self.comma_pedal_target or 0.0)
         #print(f"comma_pedal={self.comma_pedal:.2f}")
 
         # is highway check (20250909)
