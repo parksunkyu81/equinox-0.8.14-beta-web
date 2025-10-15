@@ -749,6 +749,27 @@ class Controls:
             v_mps = _to_float(getattr(self, "v_ego", 0.0), 0.0)
         v_kph = v_mps * 3.6
 
+        def _get_mpcTR(msg, default=None):
+            """dynamicFollowData에서 mpcTR만 안전하게 읽어 float로 반환."""
+            if msg is None:
+                return default
+            # capnp/객체 속성
+            try:
+                v = getattr(msg, 'mpcTR', None)
+                if v is not None:
+                    return float(v)
+            except Exception:
+                pass
+            # dict 형태
+            if isinstance(msg, dict):
+                v = msg.get('mpcTR', None)
+                if v is not None:
+                    try:
+                        return float(v)
+                    except Exception:
+                        pass
+            return default
+
         # set speed
         def _get_target_speed_kph():
             for name in ("v_cruise_kph", "vCruise_kph", "set_speed_kph", "cruise_set_speed_kph"):
@@ -802,9 +823,7 @@ class Controls:
             try:
                 dfd = self.sm.get('dynamicFollowData', None)
                 if dfd is not None:
-                    for k in ('mpcTR'):
-                        if isinstance(dfd, dict) and dfd.get(k) is not None: tr = float(dfd[k]); break
-                        if hasattr(dfd, k) and getattr(dfd, k) is not None: tr = float(getattr(dfd, k)); break
+                    tr = _get_mpcTR(dfd, default=None)
             except:
                 pass
             try:
@@ -973,10 +992,7 @@ class Controls:
             # 우선 dynamicFollowData의 desiredTR가 있으면 사용, 없으면 속도 기반 폴백으로 계산.
             dfd = self.sm.get('dynamicFollowData', None)
             if dfd is not None:
-                for k in ('mpcTR'):
-                    v = getattr(dfd, k, None) if hasattr(dfd, k) else (
-                        dfd.get(k, None) if isinstance(dfd, dict) else None)
-                    if v is not None: desired_tr = float(v); break
+                desired_tr = _get_mpcTR(dfd, default=None)
         except:
             desired_tr = None
         if desired_tr is None: desired_tr = _desired_tr_fallback(v_kph, bool(is_highway))

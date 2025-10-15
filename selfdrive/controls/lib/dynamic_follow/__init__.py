@@ -37,7 +37,11 @@ EB_LOG_DIR = "/data/openpilot/eb_logs"  # ★ 추가
 
 # ==========================
 # 속도-TR 매핑 테이블
-# ==========================
+# =========================
+
+"""
+
+"""
 
 X_VEL = [0,
          10/3.6, 20/3.6, 30/3.6, 40/3.6, 50/3.6, 60/3.6,
@@ -833,13 +837,11 @@ class DynamicFollow:
     # =================================== [EB 시작] ==================================== #
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None, eb_level=None):
         """
-        EB(=force_accel_zero) Distance-Commit 튜닝
-        - decide_params_from_traffic()의 '민첩 +20%' 정책과 궁합 맞춤
-        - df 연동: ARM 가속임계/엑셀-오프 dwell/조기해제 임계 자동 보정
-        - '먼거리 EB 과민 진입' 억제를 위해 df-연동 커밋 거리 축소(agile일수록 closer)
-        - eb_city_dist_scale 미사용(=1.0 고정)
-        - EB_START / EB_END JSON 라인 로깅
-        - L0: 완전 비활성(바로 TR_target 반환)
+        Equinox 1.6D + '콤마 페달만, 브레이크는 운전자' 기준으로 최적화:
+        - EB(=force_accel_zero) 진입 과민 억제(특히 시내)
+        - 리드 오프닝/가속 의도 시 해제 더 빠르게
+        - EB 해제 직후 재가속 '펀치' 강화(디젤·시내에서 약간 더 강함)
+        - 기존 인터페이스/로그/게이트 유지 (drop-in 교체 가능)
         """
         import os, time, json, math
         from datetime import datetime
@@ -847,6 +849,10 @@ class DynamicFollow:
             from common.realtime import sec_since_boot
         except Exception:
             sec_since_boot = None
+
+        # ========================= 사용자/차량 전제 =========================
+        PEDAL_ONLY = bool(getattr(self, "pedal_only_mode", True))  # 콤마 페달만 사용
+        IS_DIESEL = bool(getattr(self, "is_diesel", True))         # 디젤 차량
 
         # ========================= 로깅 유틸 =========================
         EB_LOG_DIR = getattr(self, "eb_log_dir", "/data/openpilot/eb_logs")
@@ -899,8 +905,6 @@ class DynamicFollow:
             except:
                 pass
 
-        # ============================================================
-
         # ========================= 레벨 스케일 ======================
         # L0=off, L1=보수, L2=밸런스, L3=액티브
         SCALE = {
@@ -921,7 +925,15 @@ class DynamicFollow:
         except:
             eb_level = 1
         eb_level = max(0, min(3, eb_level))
-        S = SCALE[eb_level]
+
+        # 복사본으로 수정(원본 SCALE 보존)
+        S = dict(SCALE[eb_level])
+
+        # 콤마 페달 전제: 유지시간↓, 재커밋 쿨다운↑, ARM 프레임↑ (과민 억제)
+        if PEDAL_ONLY:
+            S['hold'] *= 0.85
+            S['cooldown'] *= 1.10
+            S['arm'] *= 1.05
 
         # ==================== 레벨별 프리셋 + 오버라이드 ==============
         LEVEL_PRESET = {
@@ -971,11 +983,13 @@ class DynamicFollow:
         ACCEL_SCALE = _clip(1.0 + 0.25 * (df_mod - 1.0), 0.80, 1.35)  # ARM 가속임계
         DWELL_SCALE = _clip(1.0 - 0.22 * (df_mod - 1.0), 0.75, 1.25)  # 엑셀-오프 dwell
         RELEASE_SCALE = _clip(1.0 + 0.38 * (df_mod - 1.0), 0.85, 1.55)  # 조기해제 임계
+        if PEDAL_ONLY:
+            # 가속 의도 감지 시 더 빨리 풀어주도록 완화
+            RELEASE_SCALE *= 0.90
 
         # df: 민첩할수록(↓) 커밋거리 축소, near 더 타이트
         COMMIT_DIST_SCALE = _clip(1.0 + 0.25 * (df_mod - 1.40), 0.85, 1.15)
         NEAR_MULT_SCALE = _clip(1.0 + 0.15 * (df_mod - 1.40), 0.88, 1.12)
-        # ================================================================
 
         # ======================== 입력/상태 =========================
         v_ego = float(getattr(self.car_data, "v_ego", 0.0))  # m/s
@@ -1069,7 +1083,7 @@ class DynamicFollow:
         vlead_drop = (self._v_lead_hist[0][1] - self._v_lead_hist[-1][1]) if len(self._v_lead_hist) >= 2 else 0.0
         vlead_rise = -vlead_drop
 
-        # 보간 유틸
+        # 유틸
         v_pts = (0.0, 40.0, 80.0, 130.0)
 
         def lin(x, xp, fp):
@@ -1087,11 +1101,7 @@ class DynamicFollow:
         TR_gain = lin(v_kph, v_pts, (0.98, 1.03, 1.08, 1.12))
         TR_min = lin(v_kph, v_pts, (0.60, 0.70, 0.80, 1.00))
 
-        # 거리 임계(리드 신뢰 상한)
-        EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (100.0, 140.0, 190.0, 240.0)) \
-                           * EB_LEAD_CONF * S['lead_dist'] * COMMIT_DIST_SCALE
-
-        # ===== 기본(기존) 베이스 — 이후 권장치로 오버라이드 예정 =====
+        # ===== 환경별 베이스 =====
         if is_hw:
             FZ_base_m, FZ_gain_s = lin(v_kph, v_pts, (22.0, 32.0, 46.0, 58.0)), lin(v_kph, v_pts, (1.2, 1.6, 1.9, 2.2))
             REL_CLOSE_E, TTC_TH_E, A_LEAD_TH_E = 1.0, 7.0, -0.25
@@ -1101,18 +1111,15 @@ class DynamicFollow:
             REL_CLOSE_E, TTC_TH_E, A_LEAD_TH_E = 0.6, 5.0, -0.22
             NEAR_MULT = 1.35
 
+        # 1차 임계
         fz_trigger_dist = (FZ_base_m + v_ego * FZ_gain_s) * FZ_DIST_SCALE * EB_ENV_DIST * S['dist']
         REL_CLOSE = REL_CLOSE_E * S['rel_close']
         TTC_TH = TTC_TH_E * S['ttc']
         A_LEAD_TH = A_LEAD_TH_E + S['a_lead_off']
 
-        # df 영향: near 판단의 배수 강화/완화(기본값)
-        NEAR_MULT = NEAR_MULT * NEAR_MULT_SCALE
-
         # =========================
         # ===[ RECO DIST TABLE ]===
         # =========================
-        # speed anchors: 30, 60, 100 kph
         RECO = {
             "CITY": {
                 1: {"pre": (13.8, 27.5, 45.8), "eb": (11.9, 23.8, 39.7)},
@@ -1127,7 +1134,6 @@ class DynamicFollow:
         }
 
         def _interp_three(v_kph, a30, a60, a100):
-            # 0~45→30, 45~80→60, 80~∞→100 근사 보간
             if v_kph <= 45.0:
                 return a30
             elif v_kph <= 80.0:
@@ -1146,30 +1152,35 @@ class DynamicFollow:
             eb = _interp_three(v_kph, eb30, eb60, eb100)
             return max(0.0, pre), max(0.0, eb)
 
-        # ===============================
-        # ===[ APPLY RECO DIST ]=========
-        # ===============================
-        # 권장거리 적용: EB START를 fz_trigger_dist로, 프리-EB를 NEAR_MULT로 반영
+        # 권장거리 → 트리거/near 반영
         pre_rec_base, eb_rec_base = _pick_reco(is_hw, max(1, min(3, eb_level)), v_kph)
-
-        # df 연동: EB START는 커밋거리 스케일, 프리-EB는 near 스케일 적용
         eb_rec = eb_rec_base * COMMIT_DIST_SCALE
         pre_rec = pre_rec_base * NEAR_MULT_SCALE
+        eb_rec = max(6.0, eb_rec)
+        pre_rec = max(eb_rec * 1.05, pre_rec)
 
-        # 안전/일관성 가드
-        eb_rec = max(6.0, eb_rec)  # 너무 짧지 않게
-        pre_rec = max(eb_rec * 1.05, pre_rec)  # 프리-EB는 EB보다 항상 조금 앞
-
-        # 적용: EB START → fz_trigger_dist, 프리-EB → NEAR_MULT 비율로 변환
         fz_trigger_dist = eb_rec
         NEAR_MULT = max(1.02, pre_rec / max(1e-3, eb_rec))
 
-        # ========================= 나머지 로직은 기존과 동일 =========================
+        # 콤마 페달 전제: 시내 과민 더 줄이기 / 고속은 캐릭터 유지
+        if PEDAL_ONLY:
+            if is_city:
+                fz_trigger_dist *= 0.96  # EB 시작 살짝 늦춤
+                NEAR_MULT = max(1.02, NEAR_MULT * 0.94)
+            else:
+                NEAR_MULT = max(1.02, NEAR_MULT * 0.98)
 
+        # 거리 임계(리드 신뢰 상한) - 컨텍스트 반영 후 보정
+        EB_LEAD_MAX_DIST = lin(v_kph, v_pts, (100.0, 140.0, 190.0, 240.0)) \
+                           * EB_LEAD_CONF * S['lead_dist'] * COMMIT_DIST_SCALE
+        if PEDAL_ONLY and is_city:
+            EB_LEAD_MAX_DIST *= 0.90
+
+        # ========================= 나머지 로직 =========================
         # TTC
         ttc = (x_lead / (-v_rel)) if (v_rel < -1e-3) else math.inf
 
-        # 예측 모델
+        # 예측 모델 (coast 감속 추정)
         def est_coast_decel_mag(v_kph, a_ego):
             base = lin(v_kph, v_pts, (0.12, 0.22, 0.30, 0.38))
             extra = max(0.0, -a_ego) * 0.4
@@ -1210,20 +1221,24 @@ class DynamicFollow:
         far_close = (v_rel < -(REL_CLOSE * 1.25)) and (x_lead < fz_trigger_dist * 1.80)
 
         accel_gate = driver_wants_coast or accel_gate_arm
-        near_enough = (x_lead < fz_trigger_dist * NEAR_MULT)  # ← 프리-EB 권장거리 기반
+        near_enough = (x_lead < fz_trigger_dist * NEAR_MULT)
         closing_low = (v_kph < 55.0) and (flags_any >= 1)
         closing_nom = (v_rel < -REL_CLOSE) or (math.isfinite(ttc) and ttc < TTC_TH)
         closing_gate = closing_low or closing_nom or strong_closing or far_close
         brake_path = brake_pressed and lead_valid and (x_lead < fz_trigger_dist * 1.30)
         speed_gate = (v_kph >= 2.0)
 
-        # EB 진입 허용: 권장 EB START(fz_trigger_dist) + 기존 gap 조건
+        # EB 진입 허용
         commit_arm_short = gap_eng_ok and (x_lead < EB_LEAD_MAX_DIST)
         commit_arm_long = lead_valid and (predict_gap(T_SUST) >= headway_m(TR_eng)) \
                           and (x_lead < EB_LEAD_MAX_DIST * 1.20)
 
         # 민첩(df 낮음)일수록 near/closing 없으면 롱커밋 제한
         commit_near_gate = (near_enough or strong_closing or far_ttc_gate)
+        if PEDAL_ONLY and is_city:
+            # 시내: '근접' + (닫힘 or TTC) 필요 → 불필요 EB 감소
+            commit_near_gate = near_enough and (closing_gate or far_ttc_gate)
+
         if df_mod <= 1.35:
             commit_arm = (commit_arm_short and commit_near_gate) or (commit_arm_long and commit_near_gate)
         else:
@@ -1236,8 +1251,7 @@ class DynamicFollow:
                 (accel_gate and near_enough and (closing_gate or far_ttc_gate) and speed_gate)
         )
 
-        # 이하 래치/해제/보호 로직 동일 (생략 없이 원문 유지)
-        # ----------------------------------------------------------------
+        # ---------------- 래치/해제/보호 ----------------
         arm_frames_need = max(1, int(0.06 * S['arm'] * loop_hz))
         base_hold_s = (0.55 if v_kph < 30.0 else 0.70) * S['hold']
         hold_xgain = 0.0
@@ -1295,7 +1309,6 @@ class DynamicFollow:
                         "NEAR_MULT": _safe_round(NEAR_MULT, 2),
                     },
                     "go_open_frames": int(getattr(self, "_go_open_frames", 0)),
-                    # 디버그: 권장거리 기록
                     "reco": {
                         "pre_rec_base": _safe_round(pre_rec_base, 2),
                         "eb_rec_base": _safe_round(eb_rec_base, 2),
@@ -1385,17 +1398,26 @@ class DynamicFollow:
                 refill = int(0.25 * loop_hz) + int(min(0.35, max(0.0, (x_lead - 30.0) * 0.006)) * loop_hz)
                 self._fz_latch_frames = max(self._fz_latch_frames, refill)
 
-            # 리드 오프닝(지속 필요)
+            # 리드 오프닝(지속 필요) 임계
             go_vrel_th = lin(v_kph, v_pts, (0.20, 0.30, 0.40, 0.45))
             go_vlead_rise_th = lin(v_kph, v_pts, (0.45, 0.60, 0.75, 0.90))
             go_alead_th = lin(v_kph, v_pts, (0.25, 0.35, 0.40, 0.45))
             go_vlead_abs_th = lin(v_kph, v_pts, (1.2, 1.5, 1.8, 2.0))
 
+            go_frames_need = max(1, int(lin(v_kph, v_pts, (0.20, 0.22, 0.24, 0.25)) * loop_hz))
+
+            if PEDAL_ONLY:
+                # '리드가 간다' 해제 감지를 10% 완화 + 유지 프레임 15% 단축
+                go_vrel_th *= 0.90
+                go_vlead_rise_th *= 0.90
+                go_alead_th *= 0.90
+                go_vlead_abs_th *= 0.90
+                go_frames_need = max(1, int(go_frames_need * 0.85))
+
             go_cond_now = (v_rel >= go_vrel_th) and (
                     (vlead_rise >= go_vlead_rise_th) or (a_lead >= go_alead_th) or (v_lead >= go_vlead_abs_th)
             )
 
-            go_frames_need = max(1, int(lin(v_kph, v_pts, (0.20, 0.22, 0.24, 0.25)) * loop_hz))
             if (now >= getattr(self, "_eb_min_release_t", 0.0)) and go_cond_now and (not gap_sustain_ok):
                 self._go_open_frames = min(go_frames_need, self._go_open_frames + 1)
             else:
@@ -1404,13 +1426,18 @@ class DynamicFollow:
             if self._go_open_frames >= go_frames_need:
                 do_release("lead_go_now", int(0.18 * loop_hz))
 
-            # 운전자 가속 → 즉시 해제 (df 연동 임계)
+            # 운전자 가속 페달 개입 → 즉시 해제(페달 only 환경)
+            if PEDAL_ONLY and gas_pressed and (now >= getattr(self, "_eb_min_release_t", 0.0)):
+                do_release("driver_gas", int(0.26 * loop_hz))
+
+            # 운전자/플래너 가속 의도 시 조기 해제 (df 연동 임계)
             rel_th_des = (0.03 if v_kph < 30.0 else 0.05) * RELEASE_SCALE
             rel_th_cmd = 0.06 * RELEASE_SCALE
             planner_wants_accel = (accel_des >= rel_th_des) or (accel_cmd_raw >= rel_th_cmd) or (a_ego > 0.10)
 
             if (not gap_sustain_ok) and (now >= getattr(self, "_eb_min_release_t", 0.0)):
-                lead_opening = (v_rel >= +0.10) or (x_lead > fz_trigger_dist * 1.025) or \
+                open_fac = 1.015 if (PEDAL_ONLY and is_city) else 1.025
+                lead_opening = (v_rel >= +0.10) or (x_lead > fz_trigger_dist * open_fac) or \
                                (math.isfinite(ttc) and ttc > TTC_TH * 1.05)
                 if self._fz_latch_frames > 0 and (planner_wants_accel or lead_opening):
                     do_release("early_release_fast", int((0.22 if v_kph < 30.0 else 0.32) * loop_hz))
@@ -1440,14 +1467,18 @@ class DynamicFollow:
         self.force_accel_zero = (getattr(self, "_fz_latch_frames", 0) > 0)
         self.engine_brake_active = self.force_accel_zero
 
-        # TR 보정
+        # TR 보정 (EB 중 살짝↑, 해제 직후 '펀치')
         tr_active_bias = 0.95 if self.engine_brake_active else 1.00
         try:
             release_age = now - getattr(self, "_eb_last_release_t", -1.0)
         except:
             release_age = None
-        tr_punch = 0.84 if (
-                    release_age is not None and 0.0 <= release_age < 0.80 and not self.engine_brake_active) else 1.00
+
+        if release_age is not None and 0.0 <= release_age < 0.80 and not self.engine_brake_active:
+            # 디젤·시내·페달only에서 재가속 펀치 더 강하게(0.82), 그 외 0.84
+            tr_punch = 0.82 if (PEDAL_ONLY and IS_DIESEL and is_city) else 0.84
+        else:
+            tr_punch = 1.00
 
         TR_cmd_base = TR_target * TR_gain * tr_active_bias * tr_punch
         TR_floor = TR_min
@@ -1462,7 +1493,6 @@ class DynamicFollow:
                                             release=RELEASE_SCALE, commit=COMMIT_DIST_SCALE)
                 self.debug.fz_trigger_dist = fz_trigger_dist
                 self.debug.near_mult = NEAR_MULT
-                # 권장거리 디버그
                 self.debug.pre_rec_base = pre_rec_base
                 self.debug.eb_rec_base = eb_rec_base
                 self.debug.pre_rec = pre_rec
