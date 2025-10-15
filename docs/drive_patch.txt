@@ -36,3 +36,4 @@
 [2025-10-15]
 - dynamicFollow 관련 이쿼녹스 2020 1.6 디젤에 맞게 engine_brake_mod 함수 기능 개선 및 최적화
 - openpilot_control_web.py : 혼잡도 기준 [Glide, Jerk, Agility] 동적 조정 (기존은 없었음)
+- index.html : 이쿼녹스 모델에 맞게 AUTO 모드 최적화 (현재 속도/도로/혼잡도로 즉시 해석되어 accel/dist/minTR/gdf가 한 번에 적용)
