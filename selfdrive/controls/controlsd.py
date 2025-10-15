@@ -392,7 +392,7 @@ class Controls:
 
     # ======================== EB 함수 시작 ================================== #
 
-    def _tag_stall_causes(**kw) -> dict:
+    def _tag_stall_causes(self, **kw) -> dict:
         """
         near-zero 가속(stall) 순간의 원인 후보에 대해 간단한 휴리스틱 태깅을 수행.
         호출부에서 모두 named-args로 넘기므로 **kw 로 받고, 누락 시 안전 기본값 사용.

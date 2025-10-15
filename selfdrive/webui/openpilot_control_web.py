@@ -665,7 +665,7 @@ DEFAULTS = {
     "DynamicTRGap":  "AUTO",
     "minTR":         "1.0",
     "globalDfMod":   "1.0",
-    "accelBoost":    0,       # 0 / 5 / 10 / 15
+    "accelBoost":    0,       # 0 / 5 / 10 / 15 / 20
     "AgilityBump":         "0.00",  # 0.00 ~ 0.10
     "GlideAggressiveness": "0.50",  # 0.00 ~ 1.00
     "JerkLimit":           "2.50",  # m/s^3, >= 0
