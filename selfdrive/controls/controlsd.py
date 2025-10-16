@@ -542,48 +542,11 @@ class Controls:
 
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
-        요약하면, 이 함수는 [콤마 페달만 쓰고 브레이크는 운전자가 직접 밟는] 환경을 전제로 가속 명령을 다듬고, EB 간섭을 최소화해
-        [도심 저속·출발/재가속 응답성]을 높이도록 짜여 있어요. 핵심 포인트만 콕 집으면:
-
-            * Under-speed 오탐 차단:
-              controlsEnabled, 유효 set-speed(0<target<190 & target≥v+2), 정차(v<2kph), 종료 후 2s 디바운스까지 모두 통과해야 동작.
-              심각도에 따라 지연(0.7/1.2s) 적용.
-
-            * Under-speed 창 가속 확보:
-              자동 부스트(가변 `_auto_boost_scale`)를 실제 가속에 반영 + 상황별 **바닥 가속
-              (under_floor/launch_floor)과 저크 하한을 올려 멍때림 방지. 이 창에서는 EB 비활성.
-
-            * 런치/GO/EB-Resume 처리:
-
-              * 런치(정체→출발)·리드 GO 구간에서는 소프트 감쇠 무력화, FF 바닥(≥0.34), 런치 킥(초기 0.28) 적용, EB 해제.
-              * 고속도로 EB-Resume 직후 가속/저크 바닥**(≥0.18/저크 하한)으로 매끄럽게 복귀.
-
-            * 도심 TR 타이트닝(간략 제어):
-              도심+리드 상황에서 desired TR을 보수적으로(≤0.85) 유지해 앞차 추종을 빠르게.
-
-            * 가속 파이프라인:
-              raw_accel → (유저 부스트/소프트 게인 반영) → 바이어스 → Slew(상승/하강 저크 한계)
-              → 가속 캡(a_max/±) → 최종 `actuators.accel`.
-
-            * EB 시 양(+)가속 캡:
-              EB 활성 중엔 레벨·속도 기반으로 양(+) 가속 상한 축소, 음(−)은 코스트 한계(−0.60)로 제한.
-
-            * 브레이크 해제 직후 제로-홀드:
-              0.35s 동안 과가속 방지용 상한(`zero_hold_plus`) 적용. 단, 도심에서 GO 의도 있으면 완화.
-
-            * UI 힌트 출력:
-              상황별 `comma_pedal_target`(런치/EB-Resume/Under-speed/GO) 갱신으로 사용자 체감 피드백 개선.
-
-            * 견고한 상태/파라미터 관리:
-              `EngineBrakeLevel`, `AccelBoost`(±20%) 반영, 다수의 내부 상태(런치/GO/Resume/Under-speed 세션 타임스탬프 등) 안전 초기화.
-
-            * 세분 로그(JSONL):
-              `under_asst_meta/samples/summary`,
-              `accel_zero_snapshots/causes/stall_end` 등 세션·샘플·요약 로그를 날짜별 디렉터리에 기록해 사후 분석 용이.
-
-            즉, 오탐 줄이고(게이트 강화), 나갈 땐 확실히 나가게(바닥·저크 하한), 불필요한 EB 간섭은 끄고,
-            안전 한계 내에서 부드럽게(slew/캡) 움직이도록 만든, 도심 친화·재가속 응답형 튠이라고 보시면 됩니다.
-
+        [통합 패치 버전]
+        - GO 감지 완화: v_rel 임계 0.05→0.02로 완화 + d_rel 상승(최근 0.25s 동안 +0.25m↑) 보조 트리거 추가, 대기 0.10s→0.05s
+        - 정지&유효 타겟에서 스톨 방지 바닥가속 적용: 플래너 가속이 0이어도 살짝 밀어줌
+        - 언더스피드 창에서 바닥→부스트 순서로 적용(0×계수=0 문제 해소)
+        - 나머지 로직/로그/게이트는 기존 유지
         """
         import os, json, datetime
 
@@ -623,6 +586,8 @@ class Controls:
                 ("_leadgo_active", False), ("_leadgo_t0", -1.0), ("_leadgo_dir", None),
                 ("_lead_stop_t0", -1.0), ("_lead_stop_confirm", False),
                 ("_go_after_lead_active", False), ("_go_after_lead_t0", -1.0),
+                # [추가] GO 보조 트리거용 리드 거리 히스토리/이전값
+                ("_lead_drel_prev", None), ("_go_drel_hist", []),
         ):
             if not hasattr(self, name):
                 setattr(self, name, default)
@@ -797,11 +762,33 @@ class Controls:
             self._lead_stop_t0 = -1.0;
             self._lead_stop_confirm = False
 
-        # GO-AFTER-LEAD 감지(간략)
-        if lead_present and (v_rel is not None) and (v_rel > 0.05):
-            if self._go_after_lead_t0 < 0.0: self._go_after_lead_t0 = now_s
+        # ======================== GO-AFTER-LEAD (완화+보조) ==============
+        # 완화 임계/보조 트리거
+        GO_VREL_TH = 0.02  # 0.05 → 0.02
+        GO_DREL_RISE = 0.25  # 최근 0.25s 동안 d_rel 증가량
+        GO_RISE_WIN = 0.25  # s
+        # d_rel 히스토리 적재/정리
+        if lead_present and (d_rel is not None):
+            hist = getattr(self, "_go_drel_hist", [])
+            hist.append((now_s, float(d_rel)))
+            # 윈도우 정리
+            hist = [(t, x) for (t, x) in hist if (now_s - t) <= GO_RISE_WIN]
+            setattr(self, "_go_drel_hist", hist)
+            drel_rise = 0.0
+            if len(hist) >= 2:
+                drel_rise = hist[-1][1] - hist[0][1]
+            vrel_ok = (v_rel is not None) and (v_rel > GO_VREL_TH)
+            drel_ok = (drel_rise > GO_DREL_RISE)
+            if vrel_ok or drel_ok:
+                if self._go_after_lead_t0 < 0.0:
+                    self._go_after_lead_t0 = now_s
+        # 이전 d_rel 갱신
+        if d_rel is not None:
+            self._lead_drel_prev = float(d_rel)
+
+        # 대기 0.10 → 0.05 로 단축
         go_trigger = ((not is_highway) and (self._go_after_lead_t0 >= 0.0) and (
-                    (now_s - self._go_after_lead_t0) >= 0.10) and (v_kph <= 5.0 + 1e-3))
+                    (now_s - self._go_after_lead_t0) >= 0.05) and (v_kph <= 5.0 + 1e-3))
         if go_trigger and (not self._go_after_lead_active):
             self._go_after_lead_active = True;
             self._go_after_lead_t0 = now_s
@@ -809,7 +796,7 @@ class Controls:
             self._go_after_lead_active = False;
             self._go_after_lead_t0 = -1.0
 
-        # 런치(정체→출발)
+        # ======================== 런치(정체→출발) =======================
         LAUNCH_MAX_S, LAUNCH_V_EXIT_KPH = 3.5, 23.0
         standstill = (v_kph < 2.5 and getattr(self, "_v_prev_kph", 0.0) < 2.5)
         just_departed = (getattr(self, "_v_prev_kph", 0.0) < 0.5 and v_kph >= 1.0)
@@ -886,14 +873,6 @@ class Controls:
             if under_kph < 0.8 or (not valid_target) or standstill_like or (not controls_enabled):
                 if self._under_asst_on: self._under_last_end_t = now_s
                 self._under_asst_on = False
-
-        if self._under_asst_on:
-            target_scale = 1.0 + min(0.03 * under_kph, 0.40)
-            alpha = 0.5 if severe else 0.3
-            self._auto_boost_scale = (1.0 - alpha) * getattr(self, "_auto_boost_scale", 1.0) + alpha * target_scale
-            engine_brake_on = False
-        else:
-            self._auto_boost_scale = 1.0
 
         # 언더스피드 로깅
         def _ensure_under_dir(ts_hint=None):
@@ -983,15 +962,27 @@ class Controls:
             scaled_accel *= (accel_gain_coef * k)
 
         # ======================== Under-speed 창: 실가속 확보 ===========
-        # 1) 자동부스트를 실가속에 반영(안전: 아래 a_pos_max로 캡핑)
-        # 2) 바닥 가속 + 저크 하한 상향
+        # [순서 변경] 바닥 → 자동부스트 (0×계수 문제 해소)
         if self._under_asst_on:
+            engine_brake_on = False
+            # 바닥 가속 우선
+            under_floor = max(0.10, min(launch_floor * 0.90, 0.06 + 0.01 * max(0.0, (v_target_kph or 0) - v_kph)))
+            if scaled_accel < under_floor:
+                scaled_accel = under_floor
+            # 그 다음 자동부스트 반영(안전: 아래 a_pos_max로 캡핑)
             if scaled_accel > 0.0:
                 scaled_accel *= float(getattr(self, "_auto_boost_scale", 1.0))
-            if not engine_brake_on:
-                under_floor = max(0.10, min(launch_floor * 0.90, 0.06 + 0.01 * max(0.0, (v_target_kph or 0) - v_kph)))
-                if scaled_accel < under_floor:
-                    scaled_accel = under_floor
+            # 자동부스트 스케일 갱신(원래 로직 유지)
+            target_scale = 1.0 + min(0.03 * under_kph, 0.40)
+            alpha = 0.5 if severe else 0.3
+            self._auto_boost_scale = (1.0 - alpha) * getattr(self, "_auto_boost_scale", 1.0) + alpha * target_scale
+        else:
+            self._auto_boost_scale = 1.0
+
+        # ======================== 정지 스톨 방지 바닥(신규) ==============
+        # 플래너 가속이 0이어도, 정지+유효 타겟+EB off면 살짝 밀어줌
+        if (v_kph < 2.0) and valid_target and (not engine_brake_on):
+            scaled_accel = max(scaled_accel, max(0.16, launch_floor * 0.75))
 
         # 런치/EB-Resume 바닥
         if city_launch_window and (scaled_accel < launch_floor): scaled_accel = launch_floor
@@ -1090,20 +1081,39 @@ class Controls:
                     if accel_capped > 0.0: accel_capped = min(accel_capped, zero_hold_plus)
 
         # ======================== UI 힌트 ===============================
+
+        #문제의 핵심은 UI가 comma_pedal_target를 0.0~1.0(=0~100%)로 해석/클램프하는데,
+        # 현재 코드가 상태별(런치/GO/EB-Resume/언더스피드)에서 **직접 ×100을 곱하거나 112~125 같은 “퍼센트값”**을 써서
+        # 넘겨주고 있다는 거예요.
+        # 그 결과 UI 쪽에서 min(1.0, value) 같은 정규화가 들어가면 항상 1.0(=100%)로 포화되어,
+        # go_window/city_launch_window가 제대로 “표시”되지 않습니다. (로직은 동작해도 UI가 100으로 잘라 보여서 체감이 안 됨)
+
         try:
-            self.comma_pedal = _to_float(getattr(self, "comma_pedal", 0.0), 0.0)
+            # 현재 실제 페달(정규화 0~1 가정)
+            pedal_now = _to_float(getattr(self, "comma_pedal", 0.0), 0.0)
+
+            # 기본 타깃은 현 페달값
+            target_norm = pedal_now  # 0.0 ~ 1.0+
+
+            # 런치/EB-Resume/언더스피드: 정규화 값으로만 세팅 (×100 금지)
             if city_launch_window:
-                self.comma_pedal_target = 1.20 * 100
+                target_norm = max(target_norm, 1.20)  # 120% 의도
             elif self._hw_eb_resume_active and is_highway:
-                self.comma_pedal_target = max(1.05, min(1.10, 1.05 + 0.05 * (min(v_kph, 60.0) / 60.0))) * 100
+                # 1.05 ~ 1.10
+                target_norm = max(target_norm, max(1.05, min(1.10, 1.05 + 0.05 * (min(v_kph, 60.0) / 60.0))))
             elif self._under_asst_on and (1.0 + 0.02 * boost_pct) >= 1.0:
-                self.comma_pedal_target = ui_target_gain * 100
-            else:
-                self.comma_pedal_target = self.comma_pedal
-            if go_window:
-                cur = self.comma_pedal_target if self.comma_pedal_target is not None else 0.0
-                self.comma_pedal_target = min(max(112.0, cur), 125.0)
-        except:
+                # ui_target_gain: 이미 0.96~1.10 범위의 정규화 값
+                target_norm = max(target_norm, ui_target_gain)
+
+            # GO 윈도우: 1.12~1.25
+            if bool(self._go_after_lead_active):
+                target_norm = max(target_norm, 1.12)
+                target_norm = min(target_norm, 1.25)
+
+            # 최종 대입: 정규화 값(0~1.xx)
+            self.comma_pedal_target = float(target_norm)
+
+        except Exception:
             pass
 
         # ======================== 멍때림 로거 ==========================
