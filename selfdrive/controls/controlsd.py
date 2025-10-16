@@ -542,11 +542,48 @@ class Controls:
 
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
-        PEDAL-ONLY(콤마 페달만) + 운전자 브레이크 환경 최적화 버전
-          - Under-speed 오탐 차단(controlsEnabled/유효 set-speed/정차/디바운스)
-          - Under-speed 창에서 실가속 확보(자동부스트 적용 + 바닥 가속 + 저크 하한)
-          - 멍때림(intent) 판정 개선(under_asst_on 단독 제외)
-          - 런치/GO/EB-Resume/슬루·캡·UI/파일 로깅 기존 흐름 유지
+        요약하면, 이 함수는 [콤마 페달만 쓰고 브레이크는 운전자가 직접 밟는] 환경을 전제로 가속 명령을 다듬고, EB 간섭을 최소화해
+        [도심 저속·출발/재가속 응답성]을 높이도록 짜여 있어요. 핵심 포인트만 콕 집으면:
+
+            * Under-speed 오탐 차단:
+              controlsEnabled, 유효 set-speed(0<target<190 & target≥v+2), 정차(v<2kph), 종료 후 2s 디바운스까지 모두 통과해야 동작.
+              심각도에 따라 지연(0.7/1.2s) 적용.
+
+            * Under-speed 창 가속 확보:
+              자동 부스트(가변 `_auto_boost_scale`)를 실제 가속에 반영 + 상황별 **바닥 가속
+              (under_floor/launch_floor)과 저크 하한을 올려 멍때림 방지. 이 창에서는 EB 비활성.
+
+            * 런치/GO/EB-Resume 처리:
+
+              * 런치(정체→출발)·리드 GO 구간에서는 소프트 감쇠 무력화, FF 바닥(≥0.34), 런치 킥(초기 0.28) 적용, EB 해제.
+              * 고속도로 EB-Resume 직후 가속/저크 바닥**(≥0.18/저크 하한)으로 매끄럽게 복귀.
+
+            * 도심 TR 타이트닝(간략 제어):
+              도심+리드 상황에서 desired TR을 보수적으로(≤0.85) 유지해 앞차 추종을 빠르게.
+
+            * 가속 파이프라인:
+              raw_accel → (유저 부스트/소프트 게인 반영) → 바이어스 → Slew(상승/하강 저크 한계)
+              → 가속 캡(a_max/±) → 최종 `actuators.accel`.
+
+            * EB 시 양(+)가속 캡:
+              EB 활성 중엔 레벨·속도 기반으로 양(+) 가속 상한 축소, 음(−)은 코스트 한계(−0.60)로 제한.
+
+            * 브레이크 해제 직후 제로-홀드:
+              0.35s 동안 과가속 방지용 상한(`zero_hold_plus`) 적용. 단, 도심에서 GO 의도 있으면 완화.
+
+            * UI 힌트 출력:
+              상황별 `comma_pedal_target`(런치/EB-Resume/Under-speed/GO) 갱신으로 사용자 체감 피드백 개선.
+
+            * 견고한 상태/파라미터 관리:
+              `EngineBrakeLevel`, `AccelBoost`(±20%) 반영, 다수의 내부 상태(런치/GO/Resume/Under-speed 세션 타임스탬프 등) 안전 초기화.
+
+            * 세분 로그(JSONL):
+              `under_asst_meta/samples/summary`,
+              `accel_zero_snapshots/causes/stall_end` 등 세션·샘플·요약 로그를 날짜별 디렉터리에 기록해 사후 분석 용이.
+
+            즉, 오탐 줄이고(게이트 강화), 나갈 땐 확실히 나가게(바닥·저크 하한), 불필요한 EB 간섭은 끄고,
+            안전 한계 내에서 부드럽게(slew/캡) 움직이도록 만든, 도심 친화·재가속 응답형 튠이라고 보시면 됩니다.
+
         """
         import os, json, datetime
 
