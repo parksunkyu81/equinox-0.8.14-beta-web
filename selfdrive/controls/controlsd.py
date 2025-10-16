@@ -1099,7 +1099,7 @@ class Controls:
             elif self._under_asst_on and (1.0 + 0.02 * boost_pct) >= 1.0:
                 self.comma_pedal_target = ui_target_gain * 100
             else:
-                self.comma_pedal_target = self.comma_pedal * 100.0
+                self.comma_pedal_target = self.comma_pedal
             if go_window:
                 cur = self.comma_pedal_target if self.comma_pedal_target is not None else 0.0
                 self.comma_pedal_target = min(max(112.0, cur), 125.0)
