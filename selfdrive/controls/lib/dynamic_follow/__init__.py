@@ -835,6 +835,9 @@ class DynamicFollow:
             pass
 
     # =================================== [EB 시작] ==================================== #
+    # 개선사항(오프닝 차단, 해제 가드 완화, 래치 연장 보수화, 저속/도심 Time-cap 보강, 도심 RECO 저속 구간 속도의존 복원, 채터링 적응형 억제)
+    # 도심에서 불필요한 EB 진입이 줄고, 리드가 움직이거나 내가 가속 의도를 보이면 더 빨리 풀며, 해제 후에는 답답함을 줄이는 펀치가 들어갑니다.
+    # 로그도 그 방향으로 나와요(조기 해제 비중↑, 짧은 래치).
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None, eb_level=None):
         """
         Equinox 1.6D + '콤마 페달만, 브레이크는 운전자' 기준으로 최적화:
@@ -849,10 +852,15 @@ class DynamicFollow:
             from common.realtime import sec_since_boot
         except Exception:
             sec_since_boot = None
+        try:
+            # KST가 있으면 로그 타임스탬프에 사용
+            from selfdrive.webui.openpilot_control_web import KST as _KST
+        except Exception:
+            _KST = None
 
         # ========================= 사용자/차량 전제 =========================
         PEDAL_ONLY = bool(getattr(self, "pedal_only_mode", True))  # 콤마 페달만 사용
-        IS_DIESEL = bool(getattr(self, "is_diesel", True))         # 디젤 차량
+        IS_DIESEL = bool(getattr(self, "is_diesel", True))  # 디젤 차량
 
         # ========================= 로깅 유틸 =========================
         EB_LOG_DIR = getattr(self, "eb_log_dir", "/data/openpilot/eb_logs")
@@ -891,8 +899,10 @@ class DynamicFollow:
         def _eb_log(event: str, now_boot: float, ctx: dict, payload: dict):
             try:
                 path = _ensure_eb_logpath()
+                ts = datetime.fromtimestamp(time.time(), _KST).isoformat() if _KST else datetime.fromtimestamp(
+                    time.time()).isoformat()
                 rec = {
-                    "ts": datetime.fromtimestamp(time.time()).isoformat(),
+                    "ts": ts,
                     "boot_ts": float(now_boot),
                     "event": str(event),
                     "is_highway": bool(ctx.get("is_highway", False)),
@@ -1133,14 +1143,15 @@ class DynamicFollow:
             }
         }
 
+        # 저속(≤30)·중저속(30~60)·중고속(≥60) 선형 보간으로 속도의존 복원
         def _interp_three(v_kph, a30, a60, a100):
-            if v_kph <= 45.0:
+            if v_kph <= 30.0:
                 return a30
-            elif v_kph <= 80.0:
-                t = (v_kph - 45.0) / 35.0
+            elif v_kph <= 60.0:
+                t = (v_kph - 30.0) / 30.0
                 return a30 + t * (a60 - a30)
             else:
-                t = min(1.0, (v_kph - 80.0) / 30.0)
+                t = min(1.0, (v_kph - 60.0) / 40.0)
                 return a60 + t * (a100 - a60)
 
         def _pick_reco(is_highway: bool, level: int, v_kph: float):
@@ -1228,10 +1239,10 @@ class DynamicFollow:
         brake_path = brake_pressed and lead_valid and (x_lead < fz_trigger_dist * 1.30)
         speed_gate = (v_kph >= 2.0)
 
-        # EB 진입 허용
+        # EB 진입 허용 (원본 + 오프닝 차단 게이트)
         commit_arm_short = gap_eng_ok and (x_lead < EB_LEAD_MAX_DIST)
-        commit_arm_long = lead_valid and (predict_gap(T_SUST) >= headway_m(TR_eng)) \
-                          and (x_lead < EB_LEAD_MAX_DIST * 1.20)
+        commit_arm_long = lead_valid and (predict_gap(T_SUST) >= headway_m(TR_eng)) and (
+                    x_lead < EB_LEAD_MAX_DIST * 1.20)
 
         # 민첩(df 낮음)일수록 near/closing 없으면 롱커밋 제한
         commit_near_gate = (near_enough or strong_closing or far_ttc_gate)
@@ -1243,6 +1254,13 @@ class DynamicFollow:
             commit_arm = (commit_arm_short and commit_near_gate) or (commit_arm_long and commit_near_gate)
         else:
             commit_arm = commit_arm_short or commit_arm_long
+
+        # ★ 오프닝/비위협 상황 차단: 충분히 닫히지 않으면 커밋 금지
+        closing_hard = (v_rel < -max(REL_CLOSE, 0.2)) or (math.isfinite(ttc) and ttc < TTC_TH) or (a_lead <= -0.2)
+        if not closing_hard:
+            commit_arm_short = False
+            commit_arm_long = False
+            commit_arm = False
 
         should_coast_raw = (
                 brake_path or
@@ -1266,6 +1284,21 @@ class DynamicFollow:
         cooldown_frames = max(1, int(cooldown_s * loop_hz))
         min_hold_guard = max(1, int(min_hold_guard_s * loop_hz))
 
+        # ==== 적응형 채터링 억제: 최근 2s 내 빠른 해제 누적 시 임계 가중 ====
+        if not hasattr(self, "_eb_fast_end_hist"):
+            self._eb_fast_end_hist = []
+        # 2초 윈도우 유지
+        self._eb_fast_end_hist = [t for t in self._eb_fast_end_hist if now - t <= 2.0]
+        chatter_n = len(self._eb_fast_end_hist)  # 0,1,2...
+        # 채터링이 2회 이상이면 가중
+        adapt_arm = 1.0 + 0.25 * max(0, chatter_n - 1)
+        adapt_arm = min(adapt_arm, 1.5)
+        arm_frames_need = max(1, int(arm_frames_need * adapt_arm))
+        # 트리거 거리는 미세 상향(최대 +10%)
+        fz_trigger_dist *= (1.0 + min(0.05 * max(0, chatter_n - 1), 0.10))
+        # 쿨다운 프레임도 가중
+        cooldown_frames = max(1, int(cooldown_frames * adapt_arm))
+
         if not hasattr(self, "_fz_latch_frames"):    self._fz_latch_frames = 0
         if not hasattr(self, "_fz_cooldown_frames"): self._fz_cooldown_frames = 0
         if not hasattr(self, "_fz_arm_frames"):      self._fz_arm_frames = 0
@@ -1273,6 +1306,9 @@ class DynamicFollow:
         if not hasattr(self, "_go_open_frames"):     self._go_open_frames = 0
 
         self._lead_lost_frames = (self._lead_lost_frames + 1) if (not lead_valid) else 0
+
+        # refill/해제에 공통으로 쓰일 '안전' 판정(중복 계산 방지)
+        safe_gap = (x_lead > max(7.0, fz_trigger_dist * 0.82)) or (math.isfinite(ttc) and ttc > 2.3)
 
         def do_release(reason: str, cd_frames: int):
             try:
@@ -1316,6 +1352,13 @@ class DynamicFollow:
                         "eb_rec": _safe_round(eb_rec, 2),
                     }
                 })
+            except:
+                pass
+
+            # 채터링 카운트(빠른 해제 종류만 적재)
+            try:
+                if reason in ("early_release_fast", "lead_go_now", "watchdog_no_threat_fast"):
+                    self._eb_fast_end_hist.append(now)
             except:
                 pass
 
@@ -1393,8 +1436,9 @@ class DynamicFollow:
         if latched:
             self._fz_latch_frames = max(0, self._fz_latch_frames - 1)
 
-            # 가능거리 유지면 래치 연장
-            if gap_hold_ok or gap_sustain_ok:
+            # 가능거리 유지면 래치 연장 (닫히는 중일 때만, 그리고 충분히 안전하지 않을 때만)
+            can_refill = (gap_hold_ok or gap_sustain_ok) and (v_rel < -0.05) and (not safe_gap)
+            if can_refill:
                 refill = int(0.25 * loop_hz) + int(min(0.35, max(0.0, (x_lead - 30.0) * 0.006)) * loop_hz)
                 self._fz_latch_frames = max(self._fz_latch_frames, refill)
 
@@ -1405,6 +1449,9 @@ class DynamicFollow:
             go_vlead_abs_th = lin(v_kph, v_pts, (1.2, 1.5, 1.8, 2.0))
 
             go_frames_need = max(1, int(lin(v_kph, v_pts, (0.20, 0.22, 0.24, 0.25)) * loop_hz))
+            if is_city:
+                # sustain 가드 제거에 대한 보상: 도시에서 약간 상향
+                go_frames_need = max(1, int(go_frames_need * 1.10))
 
             if PEDAL_ONLY:
                 # '리드가 간다' 해제 감지를 10% 완화 + 유지 프레임 15% 단축
@@ -1418,7 +1465,8 @@ class DynamicFollow:
                     (vlead_rise >= go_vlead_rise_th) or (a_lead >= go_alead_th) or (v_lead >= go_vlead_abs_th)
             )
 
-            if (now >= getattr(self, "_eb_min_release_t", 0.0)) and go_cond_now and (not gap_sustain_ok):
+            # ★ sustain_ok 가드 제거 → 오프닝이면 해제 가능
+            if (now >= getattr(self, "_eb_min_release_t", 0.0)) and go_cond_now:
                 self._go_open_frames = min(go_frames_need, self._go_open_frames + 1)
             else:
                 self._go_open_frames = 0
@@ -1435,28 +1483,37 @@ class DynamicFollow:
             rel_th_cmd = 0.06 * RELEASE_SCALE
             planner_wants_accel = (accel_des >= rel_th_des) or (accel_cmd_raw >= rel_th_cmd) or (a_ego > 0.10)
 
-            if (not gap_sustain_ok) and (now >= getattr(self, "_eb_min_release_t", 0.0)):
+            # ★ sustain_ok 가드 제거 → 안전+가속 의도/오프닝이면 조기 해제
+            if (now >= getattr(self, "_eb_min_release_t", 0.0)):
                 open_fac = 1.015 if (PEDAL_ONLY and is_city) else 1.025
                 lead_opening = (v_rel >= +0.10) or (x_lead > fz_trigger_dist * open_fac) or \
                                (math.isfinite(ttc) and ttc > TTC_TH * 1.05)
                 if self._fz_latch_frames > 0 and (planner_wants_accel or lead_opening):
                     do_release("early_release_fast", int((0.22 if v_kph < 30.0 else 0.32) * loop_hz))
 
-            # 워치독
+            # 워치독 (sustain_ok 가드 제거)
             closing_now = (v_rel < -REL_CLOSE) or (math.isfinite(ttc) and ttc < TTC_TH * 0.92) or (vlead_drop >= 0.55)
-            safe_gap = (x_lead > max(7.0, fz_trigger_dist * 0.82)) or (math.isfinite(ttc) and ttc > 2.3)
-            if (self._fz_latch_frames > 0) and (not closing_now) and safe_gap \
-                    and (now >= getattr(self, "_eb_min_release_t", 0.0)) and (not gap_sustain_ok):
+            if (self._fz_latch_frames > 0) and (not closing_now) and safe_gap and (
+                    now >= getattr(self, "_eb_min_release_t", 0.0)):
                 do_release("watchdog_no_threat_fast", int(0.26 * loop_hz))
 
             # 리드 상실
-            if self._fz_latch_frames > 0 and getattr(self, "_lead_lost_frames", 0) >= 3 \
-                    and (now >= getattr(self, "_eb_min_release_t", 0.0)):
+            if self._fz_latch_frames > 0 and getattr(self, "_lead_lost_frames", 0) >= 3 and (
+                    now >= getattr(self, "_eb_min_release_t", 0.0)):
                 do_release("lead_lost", int(0.22 * loop_hz))
 
-            # 하드캡
+            # ★ 도심 저속 자동 조기 해제(장기 래치 방지)
+            if self._fz_latch_frames > 0 and is_city and v_kph < 25.0 and (
+                    now >= getattr(self, "_eb_min_release_t", 0.0)):
+                if (math.isfinite(ttc) and ttc > max(6.0, 0.25 * v_kph)) and (v_rel > -0.10):
+                    do_release("city_lo_speed_safe", int(0.30 * loop_hz))
+
+            # 하드캡 (도심은 더 짧게)
             latch_age = (now - getattr(self, "_eb_latch_start_t", now))
-            if self._fz_latch_frames > 0 and latch_age >= (1.4 if v_kph < 40.0 else 2.2) and \
+            time_cap = (1.4 if v_kph < 40.0 else 2.2)
+            if is_city:
+                time_cap *= 0.65  # 도심에서 하드캡 약 35% 단축
+            if self._fz_latch_frames > 0 and latch_age >= time_cap and \
                     ((not lead_valid) or (math.isfinite(ttc) and ttc > 2.8) or (x_lead > 10.0) or (v_rel >= -0.4)):
                 do_release("failsafe_time_cap", int(0.38 * loop_hz))
 
