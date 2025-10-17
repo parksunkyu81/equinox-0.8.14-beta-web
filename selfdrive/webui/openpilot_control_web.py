@@ -3314,6 +3314,7 @@ def gps_status():
         response = last_gps_status.copy()
         response["isHighway"] = get_is_highway()
         response["isEngineBrake"] = get_is_engineBrake()
+        response["commaPedalStatus"] = get_commaPedalStatus()
         return jsonify(response)
     return jsonify({"error":"No GPS data"}),503
 

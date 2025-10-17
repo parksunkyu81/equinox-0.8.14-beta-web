@@ -1617,6 +1617,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     if (typeof gpsData.speed === "number" && isFinite(gpsData.speed)) {
       speedText = `${Math.round(gpsData.speed)} km/h`;
     }
+    commaPedalStatus = gpsData.commaPedalStatus;
   }
 
   detailsDiv.innerHTML = `
