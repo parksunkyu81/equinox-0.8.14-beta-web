@@ -272,6 +272,7 @@ class Controls:
         # controlsd is driven by can recv, expected at 100Hz
         self.rk = Ratekeeper(100, print_delay_threshold=None)
         self.prof = Profiler(False)  # off by default
+        self.commaPedalStatus = ""
 
     # ================== EB 함수 시작 ======================== #
     # 레벨별 엔진브레이크 통합 처리
@@ -1180,13 +1181,17 @@ class Controls:
             target_norm = pedal_now
             if city_launch_window:
                 target_norm = max(target_norm, 1.20)
+                self.commaPedalStatus = "city_launch_window"
             elif self._hw_eb_resume_active and is_highway:
                 target_norm = max(target_norm, max(1.05, min(1.10, 1.05 + 0.05 * (min(v_kph, 60.0) / 60.0))))
+                self.commaPedalStatus = "hw_eb_resume_active"
             elif self._under_asst_on and (1.0 + 0.02 * boost_pct) >= 1.0:
                 target_norm = max(target_norm, ui_target_gain)
+                self.commaPedalStatus = "under_asst_on"
             if bool(self._go_after_lead_active):
-                target_norm = max(target_norm, 1.12);
+                target_norm = max(target_norm, 1.12)
                 target_norm = min(target_norm, 1.25)
+                self.commaPedalStatus = "go_after_lead_active"
             self.comma_pedal_target = float(target_norm)
         except Exception:
             pass
@@ -2186,12 +2191,11 @@ class Controls:
 
         # is highway check (20250909)
         controlsState.isHighway = bool(self.sm['roadLimitSpeed'].isHighway)
-
         #  accel force zero (20250914)
         controlsState.forceAccelZero = bool(self.sm['dynamicFollowData'].forceAccelZero)
-
         controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
-
+        # comma pedal status (20251017)
+        controlsState.commaPedalStatus = self.commaPedalStatus
         controlsState.totalCameraOffset = totalCameraOffset
 
         lat_tuning = self.CP.lateralTuning.which()
