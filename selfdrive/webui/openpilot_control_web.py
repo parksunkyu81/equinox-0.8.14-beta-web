@@ -935,7 +935,7 @@ def sm_updater():
                 try:
                     _latest_is_highway = bool(getattr(sm['controlsState'], 'isHighway', False))
                     _latest_is_engineBrake = bool(getattr(sm['controlsState'], 'engineBrake', False))
-                    _latest_commaPedalStatus = getattr(sm['controlsState'], 'commaPedalStatus', "No DATA")
+                    _latest_commaPedalStatus = getattr(sm['controlsState'], 'commaPedalStatus', "")
                 except Exception:
                     _latest_is_highway = False
                     _latest_is_engineBrake = False
