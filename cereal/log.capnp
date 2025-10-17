@@ -636,7 +636,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   accelBias @95 :Float32;
   accelProfile @96 :Text;
   isHighway @97 :Bool;
-  forceAccelZero @98 :Text;
+  forceAccelZero @98 :Bool;
   engineBrakeLevel @99 :UInt32;
   commaPedalStatus @100 :Text;
 
