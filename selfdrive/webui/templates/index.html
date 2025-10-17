@@ -1607,6 +1607,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
   let gpsText = gpsErrorMsg || "NO DATA";
   let roadTypeText = "-";
   let speedText = "-";
+  let commaPedalStatus = "";
 
   if (gpsData && gpsData.lat != null && gpsData.lon != null) {
     const lat = Number(gpsData.lat);
@@ -1632,6 +1633,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
       <span id="profile_jerk"    style="color:#fff;">Jerk ${jerkVal}</span><br>
     <strong style="color:orange;">GPS:</strong> <span id="profile_gps" style="color:#fff;">${gpsText}</span> &nbsp;
     <strong style="color:orange;">도로 :</strong> <span id="profile_roadtype" style="color:#fff;">${roadTypeText}</span><br>
+    <strong style="color:orange;">콤마 페달 상태 :</strong> <span id="profile_speed" style="color:#fff;">${commaPedalStatus}</span><br>
     <strong style="color:orange;">현재 속도 :</strong> <span id="profile_speed" style="color:#fff;">${speedText}</span>
   `;
 
