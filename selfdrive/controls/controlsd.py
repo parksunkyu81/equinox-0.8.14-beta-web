@@ -272,7 +272,7 @@ class Controls:
         # controlsd is driven by can recv, expected at 100Hz
         self.rk = Ratekeeper(100, print_delay_threshold=None)
         self.prof = Profiler(False)  # off by default
-        self.commaPedalStatus = ""
+        self.commaPedalStatus = "Default"
 
     # ================== EB 함수 시작 ======================== #
     # 레벨별 엔진브레이크 통합 처리
