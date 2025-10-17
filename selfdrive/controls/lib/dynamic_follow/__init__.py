@@ -1486,18 +1486,6 @@ class DynamicFollow:
         TR_cmd = max(TR_cmd_base, TR_floor)
         TR_new = 0.25 * TR_cmd + 0.75 * TR_target
 
-        # 디버그 노출(선택)
-        try:
-            if getattr(self, "debug", None) is not None:
-                self.debug.globalDfMod = df_mod
-                self.debug.fz_trigger_dist = fz_trigger_dist
-                self.debug.near_mult = NEAR_MULT
-                self.debug.pre_rec_base = pre_rec_base
-                self.debug.eb_rec_base = eb_rec_base
-                self.debug.pre_rec = pre_rec
-                self.debug.eb_rec = eb_rec
-        except:
-            pass
 
         return TR_new
 

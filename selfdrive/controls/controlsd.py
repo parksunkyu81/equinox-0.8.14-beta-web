@@ -390,8 +390,6 @@ class Controls:
         # 0 km/h → lo (강하게), 120 km/h → hi (약하게)
         return self._lerp(vk, 0.0, 120.0, lo, hi)
 
-    # ======================== EB 함수 시작 ================================== #
-
     def _tag_stall_causes(self, **kw) -> dict:
         """
         near-zero 가속(stall) 순간의 원인 후보에 대해 간단한 휴리스틱 태깅을 수행.
@@ -539,29 +537,51 @@ class Controls:
                 "boost_pct": boost_pct, "eb_level": eb_level
             }
         }
+    # ======================== EB 함수 시작 ================================== #
 
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
-        [통합 패치 버전]
-        - GO 감지 완화: v_rel 임계 0.05→0.02로 완화 + d_rel 상승(최근 0.25s 동안 +0.25m↑) 보조 트리거 추가, 대기 0.10s→0.05s
-        - 정지&유효 타겟에서 스톨 방지 바닥가속 적용: 플래너 가속이 0이어도 살짝 밀어줌
-        - 언더스피드 창에서 바닥→부스트 순서로 적용(0×계수=0 문제 해소)
-        - 나머지 로직/로그/게이트는 기존 유지
+
+        - 앞차 출발(GO) 감지 완화: v_rel>0.02 또는 최근 0.25s 동안 d_rel이 +0.25m 이상 증가하면 GO 후보로 잡고, 대기시간을 0.05s로 단축.
+        - 런치/재가속 창 제어: 정체→출발(런치), 하이웨이 EB-Resume 창에서 최소 가속 바닥·저크 상향 등으로 초기 응답성 확보, 이 구간에선 EB 해제.
+        - 언더스피드 보정: 목표 속도 대비 부족하면 오탐 게이트(controlsEnabled/유효 target/디바운스) 통과 시 진입 → 바닥 가속 후 자동부스트 순으로 적용(0×계수 문제 해결).
+        - 정지 스톨 방지: 정지+유효 타겟+EB off면 플래너 가속 0이어도 소량의 바닥 가속을 강제.
+        - 가속 한계/저크 제한: 속도·도로 유형·상태별 a_max/저크/슬루 제한으로 부드럽고 안전한 가속 캡핑.
+        - 사용자 부스트 반영: AccelBoost(-20~+20%)로 게인/저크/바닥치·양(+)가속 계수 미세 튜닝.
+        - UI 힌트: comma_pedal_target를 0~1.xx 정규화 값으로 세팅해 런치/GO/언더스피드 의도를 UI에 표시.
+        - EB 상태 전이 완화: 브레이크 해제 직후에는 zero_hold_plus로 과한 양(+)가속을 잠시 캡.
+        - 리드/시간간격(TR) 처리: 레이더/동적팔로우 정보 기반으로 TR 추정·완화(도심에서 더 짧게).
+        - 세부 로깅(날짜별 폴더): /data/openpilot/eb_logs/[YYYY-MM-DD]/에 JSONL로 기록. 토글 변수로 저장 여부 제어.
+        - 언더스피드: under_asst_meta/samples/summary.jsonl
+        - 앞차 출발: lead_go_start/my_depart/lead_go_samples/lead_go_summary.jsonl(부스트 사용여부·내 출발 지연·가속 피크 포함)
+        - Accel Zero(의도는 가속인데 거의 0): accel_zero_snapshots/causes/stall_end.jsonl
+        - 토글 변수: LOG_UNDER_ASST, LOG_ACCEL_ZERO, LOG_LEAD_GO로 각 로그 On/Off 제어(동일 이름의 self._log_enable_* 필드도 유지).
+        - 상태 유지: 여러 타이머·플래그(런치/GO창/EB-Resume/언더스피드 등)를 self에 캐시해 프레임 간 일관성 보장.
+
+        [통합 패치 + Lead-GO 로깅 토글 버전]
+        - GO 감지 완화: v_rel 임계 0.05→0.02 + d_rel 상승(최근 0.25s 동안 +0.25m↑) 보조 트리거, 대기 0.10s→0.05s
+        - 정지&유효 타겟에서 스톨 방지 바닥가속 적용
+        - 언더스피드 창: 바닥→부스트 순서 적용(0×계수=0 문제 해소)
+        - 추가: 앞차 정지→출발 시 부스트 사용여부/지연/가속프로파일 로깅
+        - 추가: 언더스피드/Accel Zero/Lead-GO 로깅 On/Off 토글 변수 지원
+        - 변경: 모든 로그를 /data/openpilot/eb_logs/[YYYY-MM-DD]/ 에 저장(서브폴더 없이 파일명으로 구분)
         """
         import os, json, datetime
 
-        # ======================== 간단 로깅 유틸 ========================
-        def _today_dir_name(ts=None):
-            dt = datetime.datetime.fromtimestamp(ts) if ts is not None else datetime.datetime.now()
-            return dt.strftime("%Y-%m-%d")
+        # ------------------------ 로깅 토글 ------------------------
+        LOG_UNDER_ASST = True
+        LOG_ACCEL_ZERO = True
+        LOG_LEAD_GO = True
 
-        def _ensure_dir(base, sub):
+        # ======================== 로깅 유틸 ========================
+        def _today_dir_name():
+            return datetime.datetime.now().strftime("%Y-%m-%d")
+
+        def _ensure_day_dir(base="/data/openpilot/eb_logs"):
             try:
                 day = os.path.join(base, _today_dir_name())
                 os.makedirs(day, exist_ok=True)
-                full = os.path.join(day, sub)
-                os.makedirs(full, exist_ok=True)
-                return full
+                return day
             except Exception:
                 return None
 
@@ -573,7 +593,14 @@ class Controls:
             except Exception:
                 pass
 
-        # ======================== 상태 초기화 ===========================
+        # ======================== 상태/토글 =========================
+        for name, default in (
+                ("_log_enable_under_asst", True),
+                ("_log_enable_accel_zero", True),
+                ("_log_enable_lead_go", True),
+        ):
+            if not hasattr(self, name): setattr(self, name, default)
+
         for name, default in (
                 ("_eb_last_state", False), ("_eb_release_t", -1.0),
                 ("_accel_prev", float(getattr(actuators, "accel", 0.0))),
@@ -581,18 +608,19 @@ class Controls:
                 ("_hw_eb_resume_active", False), ("_hw_eb_resume_t0", -1.0), ("_eb_state_prev", False),
                 ("_under_asst_on", False), ("_under_asst_t0", -1.0), ("_auto_boost_scale", 1.0),
                 ("_under_log_dir", None), ("_under_log_last_t", -1.0), ("_under_session_t0", -1.0),
-                ("_under_auto_peak", 1.0),
-                ("_under_last_end_t", -10.0),  # 종료 후 재시작 디바운스
+                ("_under_auto_peak", 1.0), ("_under_last_end_t", -10.0),
                 ("_leadgo_active", False), ("_leadgo_t0", -1.0), ("_leadgo_dir", None),
                 ("_lead_stop_t0", -1.0), ("_lead_stop_confirm", False),
                 ("_go_after_lead_active", False), ("_go_after_lead_t0", -1.0),
-                # [추가] GO 보조 트리거용 리드 거리 히스토리/이전값
                 ("_lead_drel_prev", None), ("_go_drel_hist", []),
+                # Lead-GO 상세 로깅 상태
+                ("_lead_go_t0", -1.0), ("_my_depart_t0", -1.0),
+                ("_leadgo_sample_last_t", -1.0), ("_leadgo_samples", 0),
+                ("_leadgo_peak_scaled", 0.0), ("_leadgo_peak_capped", 0.0),
+                ("_leadgo_peak_auto", 1.0),
         ):
-            if not hasattr(self, name):
-                setattr(self, name, default)
+            if not hasattr(self, name): setattr(self, name, default)
 
-        # ======================== 입력/환경 =============================
         def _to_float(x, d=0.0):
             try:
                 return float(x)
@@ -622,6 +650,17 @@ class Controls:
             except:
                 return default
 
+        def _get_bool_param(name, default):
+            try:
+                v = P.get(name, encoding="utf8")  # type: ignore
+                if v in (None, ""): return default
+                s = str(v).strip().lower()
+                if s in ("1", "true", "t", "y", "yes", "on"): return True
+                if s in ("0", "false", "f", "n", "no", "off"): return False
+                return default
+            except:
+                return default
+
         # 사용자 부스트
         try:
             boost_pct = _get_float_param("AccelBoost", None)
@@ -630,6 +669,11 @@ class Controls:
             boost_pct = 0.0
         boost_pct = max(-20.0, min(20.0, float(boost_pct)))
         u = boost_pct / 20.0
+
+        # 토글(Params 반영)
+        self._log_enable_under_asst = LOG_UNDER_ASST
+        self._log_enable_accel_zero = LOG_ACCEL_ZERO
+        self._log_enable_lead_go = LOG_LEAD_GO
 
         accel_gain_coef = 1 + 0.12 * u
         jerk_floor_add = (0.20 * max(u, 0)) - (0.08 * max(-u, 0))
@@ -723,12 +767,11 @@ class Controls:
                         if isinstance(lead, dict): d_rel = lead.get('dRel', d_rel); v_rel = lead.get('vRel', v_rel)
                         d_rel = float(d_rel) if d_rel is not None else None
                         v_rel = float(v_rel) if v_rel is not None else None
-                        if v_mps > 0.25 and (d_rel is not None):
+                        if (v_mps > 0.25) and (d_rel is not None):
                             if tr is None: tr = max(0.0, float(d_rel) / max(1e-3, v_mps))
                             lead_present = True
             except:
                 pass
-            # hasLead 힌트
             for topic in ('longitudinalPlan', 'dynamicFollowData'):
                 try:
                     msg = self.sm.get(topic, None)
@@ -746,15 +789,15 @@ class Controls:
 
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
 
-        # 리드 정지 확인(도심·저속)
+        # 리드 정지 확인
         LEAD_STOP_DB_VREL, LEAD_STOP_DB_D = 0.03, 0.03
         if (not is_highway) and lead_present and (v_kph < 5.0):
             cond_vrel = (v_rel is not None) and (abs(float(v_rel)) <= LEAD_STOP_DB_VREL)
             cond_drel = (d_rel is not None) and (self._lead_stop_t0 >= 0.0) and (
                         abs(d_rel - getattr(self, "_lead_drel_prev", d_rel)) <= LEAD_STOP_DB_D)
             if cond_vrel and cond_drel:
-                if self._lead_stop_t0 < 0.0: self._lead_stop_t0 = now_s
-                self._lead_stop_confirm = ((now_s - self._lead_stop_t0) >= 0.80)
+                if self._lead_stop_t0 < 0.0: self._lead_stop_t0 = datetime.datetime.now().timestamp()
+                self._lead_stop_confirm = ((datetime.datetime.now().timestamp() - self._lead_stop_t0) >= 0.80)
             else:
                 self._lead_stop_t0 = -1.0;
                 self._lead_stop_confirm = False
@@ -762,31 +805,34 @@ class Controls:
             self._lead_stop_t0 = -1.0;
             self._lead_stop_confirm = False
 
-        # ======================== GO-AFTER-LEAD (완화+보조) ==============
-        # 완화 임계/보조 트리거
-        GO_VREL_TH = 0.02  # 0.05 → 0.02
-        GO_DREL_RISE = 0.25  # 최근 0.25s 동안 d_rel 증가량
-        GO_RISE_WIN = 0.25  # s
-        # d_rel 히스토리 적재/정리
+        # ======================== GO-AFTER-LEAD =========================
+        GO_VREL_TH, GO_DREL_RISE, GO_RISE_WIN = 0.02, 0.25, 0.25
         if lead_present and (d_rel is not None):
             hist = getattr(self, "_go_drel_hist", [])
-            hist.append((now_s, float(d_rel)))
-            # 윈도우 정리
-            hist = [(t, x) for (t, x) in hist if (now_s - t) <= GO_RISE_WIN]
+            hist.append((datetime.datetime.now().timestamp(), float(d_rel)))  # 벽시계 기준(폴더 롤링과 맞춤)
+            hist = [(t, x) for (t, x) in hist if (datetime.datetime.now().timestamp() - t) <= GO_RISE_WIN]
             setattr(self, "_go_drel_hist", hist)
-            drel_rise = 0.0
-            if len(hist) >= 2:
-                drel_rise = hist[-1][1] - hist[0][1]
+            drel_rise = (hist[-1][1] - hist[0][1]) if len(hist) >= 2 else 0.0
             vrel_ok = (v_rel is not None) and (v_rel > GO_VREL_TH)
             drel_ok = (drel_rise > GO_DREL_RISE)
             if vrel_ok or drel_ok:
                 if self._go_after_lead_t0 < 0.0:
                     self._go_after_lead_t0 = now_s
-        # 이전 d_rel 갱신
+                    if LOG_LEAD_GO and (self._lead_go_t0 < 0.0):
+                        self._lead_go_t0 = now_s
+                        self._leadgo_dir = _ensure_day_dir()
+                        _write_jsonl(self._leadgo_dir, "lead_go_start.jsonl", {
+                            "event": "lead_go_start", "t": now_s,
+                            "v_kph": float(v_kph), "v_rel": float(v_rel) if v_rel is not None else None,
+                            "d_rel": float(d_rel) if d_rel is not None else None,
+                            "drel_rise_in_win": float(drel_rise),
+                            "boost_user_pct": float(boost_pct),
+                            "auto_boost_scale": float(getattr(self, "_auto_boost_scale", 1.0)),
+                            "lead_stop_confirm": bool(self._lead_stop_confirm)
+                        })
         if d_rel is not None:
             self._lead_drel_prev = float(d_rel)
 
-        # 대기 0.10 → 0.05 로 단축
         go_trigger = ((not is_highway) and (self._go_after_lead_t0 >= 0.0) and (
                     (now_s - self._go_after_lead_t0) >= 0.05) and (v_kph <= 5.0 + 1e-3))
         if go_trigger and (not self._go_after_lead_active):
@@ -796,7 +842,7 @@ class Controls:
             self._go_after_lead_active = False;
             self._go_after_lead_t0 = -1.0
 
-        # ======================== 런치(정체→출발) =======================
+        # ======================== 런치 =========================
         LAUNCH_MAX_S, LAUNCH_V_EXIT_KPH = 3.5, 23.0
         standstill = (v_kph < 2.5 and getattr(self, "_v_prev_kph", 0.0) < 2.5)
         just_departed = (getattr(self, "_v_prev_kph", 0.0) < 0.5 and v_kph >= 1.0)
@@ -808,7 +854,7 @@ class Controls:
         if self._launch_active and ((now_s - self._launch_t0) > LAUNCH_MAX_S or v_kph > LAUNCH_V_EXIT_KPH):
             self._launch_active = False
 
-        # ======================== 기본 게인/소프트 ======================
+        # ======================== 게인/소프트 ======================
         def _speed_scaled_pedal_gain(eb_level_, v_kph_):
             return 1.08 if v_kph_ <= 12.0 else 1.0
 
@@ -832,10 +878,10 @@ class Controls:
             base_gain = max(1.0, base_gain)
         soft_gain_pre = soft_gain
         final_gain = max(0.70, min(1.25, base_gain * eb_gain * soft_gain))
-        if (1.0 + 0.02 * boost_pct) < 1.0:  # 음수 부스트 시 상한
+        if (1.0 + 0.02 * boost_pct) < 1.0:
             final_gain = min(final_gain, 1.15)
 
-        # ======================== Under-speed (오탐 차단) ===============
+        # ======================== Under-speed ====================
         def _controls_enabled():
             try:
                 cs = self.sm.get('controlsState', None)
@@ -859,8 +905,6 @@ class Controls:
         trigger = (under_kph >= MILD_KPH) and (ratio >= MILD_RATIO)
         severe = (under_kph >= SEVERE_KPH) or (ratio >= SEVERE_RATIO)
         delay_s = 0.7 if severe else 1.2
-
-        # 오탐 차단 게이트
         if (not controls_enabled) or (not valid_target) or standstill_like or (not debounce_ok):
             trigger = False
 
@@ -874,25 +918,25 @@ class Controls:
                 if self._under_asst_on: self._under_last_end_t = now_s
                 self._under_asst_on = False
 
-        # 언더스피드 로깅
-        def _ensure_under_dir(ts_hint=None):
-            return _ensure_dir("/data/openpilot/eb_logs", "under_asst")
+        # 언더스피드 로깅(날짜 폴더)
+        def _ensure_under_dir():
+            return _ensure_day_dir() if LOG_UNDER_ASST else None
 
         def _under_write_jsonl(fname, data):
-            _write_jsonl(getattr(self, "_under_log_dir", None), fname, data)
+            if LOG_UNDER_ASST:
+                _write_jsonl(getattr(self, "_under_log_dir", None), fname, data)
 
-        if self._under_asst_on and (not under_prev):
-            self._under_log_dir = _ensure_under_dir(now_s)
+        if LOG_UNDER_ASST and self._under_asst_on and (not under_prev):
+            self._under_log_dir = _ensure_under_dir()
             self._under_session_t0 = now_s
             _under_write_jsonl("under_asst_meta.jsonl", {
                 "event": "start", "t": now_s,
                 "v_kph": float(v_kph), "v_target_kph": float(v_target_kph) if v_target_kph is not None else None,
                 "under_kph": float(under_kph), "ratio": float(ratio),
                 "delay_s": float(delay_s), "severe": bool(severe),
-                "controls_enabled": bool(controls_enabled), "standstill": bool(standstill_like),
                 "note": "Under-speed assist engaged; EB disabled in this window."
             })
-        if self._under_asst_on:
+        if LOG_UNDER_ASST and self._under_asst_on:
             if (self._under_log_last_t < 0.0) or ((now_s - self._under_log_last_t) >= 0.10):
                 self._under_log_last_t = now_s
                 _under_write_jsonl("under_asst_samples.jsonl", {
@@ -903,13 +947,14 @@ class Controls:
                               "auto_scale": float(getattr(self, "_auto_boost_scale", 1.0))},
                     "flags": {"EB_on": bool(engine_brake_on), "under_asst": True}
                 })
-        if (not self._under_asst_on) and under_prev:
+        if LOG_UNDER_ASST and (not self._under_asst_on) and under_prev:
             dur = max(0.0, now_s - (self._under_session_t0 if self._under_session_t0 >= 0 else now_s))
-            _under_write_jsonl("under_asst_summary.jsonl", {"event": "end", "t": now_s, "dur_s": float(dur),
-                                                            "peak_auto_boost_scale": float(
-                                                                getattr(self, "_under_auto_peak", 1.0))})
+            _under_write_jsonl("under_asst_summary.jsonl", {
+                "event": "end", "t": now_s, "dur_s": float(dur),
+                "peak_auto_boost_scale": float(getattr(self, "_under_auto_peak", 1.0))
+            })
             self._under_log_dir = None;
-            self._under_log_last_t = -1.0;
+            self._under_log_last_t = -1.0
             self._under_session_t0 = -1.0;
             self._under_auto_peak = 1.0
 
@@ -939,14 +984,12 @@ class Controls:
             tr_error = 0.0
 
         # ======================== 파이프라인 ============================
-        # 런치 창 소프트 무력화
         gain_for_pipeline = final_gain if (not city_launch_window or soft_gain_pre == 1.0) else (
                     final_gain / max(1e-3, soft_gain_pre))
         after_gain = raw_accel_in * gain_for_pipeline
-        after_bias = after_gain  # (tr_ctrl_bias는 간략화: 0.0로 운용)
+        after_bias = after_gain
         scaled_accel = after_bias
 
-        # GO 윈도우: FF 바닥 + EB 해제
         go_window = bool(self._go_after_lead_active)
         if go_window:
             if soft_gain_pre < 0.999:
@@ -956,40 +999,30 @@ class Controls:
             engine_brake_on = False
             scaled_accel = after_bias
 
-        # +가속 사용자 부스트
         if scaled_accel > 0.0 and accel_gain_coef != 1.0 and scaled_accel >= 0.02:
             k = 1.0 + (0.06 * max(u, 0)) if (city_launch_window or go_window) else 1.0
             scaled_accel *= (accel_gain_coef * k)
 
-        # ======================== Under-speed 창: 실가속 확보 ===========
-        # [순서 변경] 바닥 → 자동부스트 (0×계수 문제 해소)
+        # ======================== Under-speed 창 =======================
         if self._under_asst_on:
             engine_brake_on = False
-            # 바닥 가속 우선
             under_floor = max(0.10, min(launch_floor * 0.90, 0.06 + 0.01 * max(0.0, (v_target_kph or 0) - v_kph)))
-            if scaled_accel < under_floor:
-                scaled_accel = under_floor
-            # 그 다음 자동부스트 반영(안전: 아래 a_pos_max로 캡핑)
-            if scaled_accel > 0.0:
-                scaled_accel *= float(getattr(self, "_auto_boost_scale", 1.0))
-            # 자동부스트 스케일 갱신(원래 로직 유지)
+            if scaled_accel < under_floor: scaled_accel = under_floor
+            if scaled_accel > 0.0: scaled_accel *= float(getattr(self, "_auto_boost_scale", 1.0))
             target_scale = 1.0 + min(0.03 * under_kph, 0.40)
             alpha = 0.5 if severe else 0.3
             self._auto_boost_scale = (1.0 - alpha) * getattr(self, "_auto_boost_scale", 1.0) + alpha * target_scale
+            if LOG_LEAD_GO:
+                self._leadgo_peak_auto = max(self._leadgo_peak_auto, float(getattr(self, "_auto_boost_scale", 1.0)))
         else:
             self._auto_boost_scale = 1.0
 
-        # ======================== 정지 스톨 방지 바닥(신규) ==============
-        # 플래너 가속이 0이어도, 정지+유효 타겟+EB off면 살짝 밀어줌
+        # 정지 스톨 방지/런치/EB-Resume 바닥/초기킥
         if (v_kph < 2.0) and valid_target and (not engine_brake_on):
             scaled_accel = max(scaled_accel, max(0.16, launch_floor * 0.75))
-
-        # 런치/EB-Resume 바닥
         if city_launch_window and (scaled_accel < launch_floor): scaled_accel = launch_floor
         if self._hw_eb_resume_active and is_highway and (-0.01 < scaled_accel < EB_RESUME_FLOOR):
             scaled_accel = EB_RESUME_FLOOR
-
-        # 초기 런치 킥
         if city_launch_window and (now_s - self._launch_t0) <= 0.6 and (-0.01 < scaled_accel < 0.28):
             scaled_accel = 0.28
 
@@ -1010,7 +1043,7 @@ class Controls:
         if city_launch_window: jerk_floor = max(jerk_floor, 1.35); a_max = min(1.90, a_max * pos_cap_gain)
         if go_window:          jerk_floor = max(jerk_floor, 1.45); a_max = min(1.90, a_max * pos_cap_gain)
         if self._hw_eb_resume_active and is_highway: jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
-        if self._under_asst_on and v_kph < 20.0:     jerk_floor = max(jerk_floor, 1.30)  # under-speed 창 저속 응답성↑
+        if self._under_asst_on and v_kph < 20.0:     jerk_floor = max(jerk_floor, 1.30)
 
         prev = _to_float(self._accel_prev, 0.0)
         JERK_UP_GAIN, JERK_DN_GAIN = 1.6, 1.2
@@ -1041,6 +1074,68 @@ class Controls:
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
         if accel_capped < 0.0: accel_capped = max(accel_capped, -COAST_ONLY_MAX)
 
+        # ======================== Lead-GO 출발/샘플/요약 ==================
+        if LOG_LEAD_GO and (self._lead_go_t0 >= 0.0) and (self._my_depart_t0 < 0.0) and (v_kph >= 1.0):
+            self._my_depart_t0 = now_s
+            delay = round(self._my_depart_t0 - self._lead_go_t0, 3)
+            self._leadgo_dir = _ensure_day_dir()
+            _write_jsonl(self._leadgo_dir, "my_depart.jsonl", {
+                "event": "my_depart", "t": now_s, "delay_s": float(delay),
+                "v_kph": float(v_kph),
+                "boost_user_pct": float(boost_pct),
+                "auto_boost_scale": float(getattr(self, "_auto_boost_scale", 1.0)),
+                "city_launch_window": bool(city_launch_window),
+                "go_window": bool(go_window)
+            })
+
+        if LOG_LEAD_GO and (self._lead_go_t0 >= 0.0):
+            if (self._leadgo_sample_last_t < 0.0) or ((now_s - self._leadgo_sample_last_t) >= 0.10):
+                self._leadgo_sample_last_t = now_s
+                self._leadgo_samples += 1
+                self._leadgo_peak_scaled = max(self._leadgo_peak_scaled, float(scaled_accel))
+                self._leadgo_peak_capped = max(self._leadgo_peak_capped, float(accel_capped))
+                self._leadgo_peak_auto = max(self._leadgo_peak_auto, float(getattr(self, "_auto_boost_scale", 1.0)))
+                self._leadgo_dir = _ensure_day_dir()
+                _write_jsonl(self._leadgo_dir, "lead_go_samples.jsonl", {
+                    "t": now_s,
+                    "dt_from_lead_go": float(now_s - self._lead_go_t0),
+                    "v_kph": float(v_kph),
+                    "scaled_accel": float(scaled_accel),
+                    "accel_slewed": float(accel_slewed),
+                    "accel_capped": float(accel_capped),
+                    "a_pos_max": float(a_pos_max),
+                    "boost_user_pct": float(boost_pct),
+                    "auto_boost_scale": float(getattr(self, "_auto_boost_scale", 1.0)),
+                    "flags": {"city_launch": bool(city_launch_window), "go_window": bool(go_window)}
+                })
+
+        if LOG_LEAD_GO and (self._lead_go_t0 >= 0.0):
+            end_cond = (v_kph >= 20.0) or ((now_s - self._lead_go_t0) > 5.0)
+            if end_cond:
+                dur = round(now_s - self._lead_go_t0, 3)
+                my_delay = round((self._my_depart_t0 - self._lead_go_t0), 3) if (self._my_depart_t0 >= 0.0) else None
+                boost_used = (float(boost_pct) > 0.0) or (float(self._leadgo_peak_auto) > 1.0)
+                self._leadgo_dir = _ensure_day_dir()
+                _write_jsonl(self._leadgo_dir, "lead_go_summary.jsonl", {
+                    "event": "lead_go_end", "t": now_s,
+                    "dur_s": float(dur),
+                    "my_delay_s": float(my_delay) if my_delay is not None else None,
+                    "peak_scaled_accel": float(self._leadgo_peak_scaled),
+                    "peak_capped_accel": float(self._leadgo_peak_capped),
+                    "peak_auto_boost_scale": float(self._leadgo_peak_auto),
+                    "boost_user_pct": float(boost_pct),
+                    "boost_used": bool(boost_used),
+                    "samples": int(self._leadgo_samples),
+                    "lead_stop_confirm": bool(self._lead_stop_confirm)
+                })
+                self._lead_go_t0 = -1.0;
+                self._my_depart_t0 = -1.0
+                self._leadgo_sample_last_t = -1.0;
+                self._leadgo_samples = 0
+                self._leadgo_peak_scaled = 0.0;
+                self._leadgo_peak_capped = 0.0;
+                self._leadgo_peak_auto = 1.0
+
         # ======================== 브레이크/제로홀드 =====================
         def _brake_active_now():
             try:
@@ -1069,10 +1164,9 @@ class Controls:
             self._hw_eb_resume_active = False
             self._go_after_lead_active = False;
             self._go_after_lead_t0 = -1.0
-            accel_capped = max(-COAST_ONLY_MAX, min(0.0, accel_capped))
+            accel_capped = max(-0.60, min(0.0, accel_capped))
         else:
             self._eb_last_state = False
-            # 브레이크 해제 직후 제로홀드 캡(도심/의도 GO면 완화)
             intent_go = ((v_target_kph is not None and (v_target_kph - v_kph) > 1.0) or
                          (lead_present and (v_rel is not None and v_rel > 0.05)) or
                          go_window or city_launch_window or self._under_asst_on)
@@ -1081,51 +1175,31 @@ class Controls:
                     if accel_capped > 0.0: accel_capped = min(accel_capped, zero_hold_plus)
 
         # ======================== UI 힌트 ===============================
-
-        #문제의 핵심은 UI가 comma_pedal_target를 0.0~1.0(=0~100%)로 해석/클램프하는데,
-        # 현재 코드가 상태별(런치/GO/EB-Resume/언더스피드)에서 **직접 ×100을 곱하거나 112~125 같은 “퍼센트값”**을 써서
-        # 넘겨주고 있다는 거예요.
-        # 그 결과 UI 쪽에서 min(1.0, value) 같은 정규화가 들어가면 항상 1.0(=100%)로 포화되어,
-        # go_window/city_launch_window가 제대로 “표시”되지 않습니다. (로직은 동작해도 UI가 100으로 잘라 보여서 체감이 안 됨)
-
         try:
-            # 현재 실제 페달(정규화 0~1 가정)
             pedal_now = _to_float(getattr(self, "comma_pedal", 0.0), 0.0)
-
-            # 기본 타깃은 현 페달값
-            target_norm = pedal_now  # 0.0 ~ 1.0+
-
-            # 런치/EB-Resume/언더스피드: 정규화 값으로만 세팅 (×100 금지)
+            target_norm = pedal_now
             if city_launch_window:
-                target_norm = max(target_norm, 1.20)  # 120% 의도
+                target_norm = max(target_norm, 1.20)
             elif self._hw_eb_resume_active and is_highway:
-                # 1.05 ~ 1.10
                 target_norm = max(target_norm, max(1.05, min(1.10, 1.05 + 0.05 * (min(v_kph, 60.0) / 60.0))))
             elif self._under_asst_on and (1.0 + 0.02 * boost_pct) >= 1.0:
-                # ui_target_gain: 이미 0.96~1.10 범위의 정규화 값
                 target_norm = max(target_norm, ui_target_gain)
-
-            # GO 윈도우: 1.12~1.25
             if bool(self._go_after_lead_active):
-                target_norm = max(target_norm, 1.12)
+                target_norm = max(target_norm, 1.12);
                 target_norm = min(target_norm, 1.25)
-
-            # 최종 대입: 정규화 값(0~1.xx)
             self.comma_pedal_target = float(target_norm)
-
         except Exception:
             pass
 
-        # ======================== 멍때림 로거 ==========================
+        # ======================== Accel Zero 로거 ======================
         def _ensure_stall_dir():
-            return _ensure_dir("/data/openpilot/eb_logs", "accel_zero")
+            return _ensure_day_dir() if LOG_ACCEL_ZERO else None
 
         def _stall_write(fname, data):
-            _write_jsonl(getattr(self, "_stall_log_dir", None), fname, data)
+            if LOG_ACCEL_ZERO:
+                _write_jsonl(getattr(self, "_stall_log_dir", None), fname, data)
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
-
-        # (개선) under_asst_on 단독 제외, controlsEnabled+유효 target 또는 실제 페달/런치/GO만 의도로 인정
         intent_go_flag = (
                 (controls_enabled and v_target_kph is not None and (v_target_kph - v_kph) > 1.0) or
                 (raw_accel_in > 0.03) or
@@ -1149,24 +1223,23 @@ class Controls:
             "boost_pct": float(boost_pct), "auto_boost": float(getattr(self, "_auto_boost_scale", 1.0))
         }
 
-        if stall_now and not getattr(self, "_stall_active", False):
+        if LOG_ACCEL_ZERO and stall_now and not getattr(self, "_stall_active", False):
             self._stall_log_dir = _ensure_stall_dir()
             self._stall_active = True;
             self._stall_t0 = now_s
 
-        if getattr(self, "_stall_active", False):
-            # self._tag_stall_causes 가 있으면 사용
+        if LOG_ACCEL_ZERO and getattr(self, "_stall_active", False):
             causes = None
             try:
                 if hasattr(self, "_tag_stall_causes") and callable(self._tag_stall_causes):
                     causes = self._tag_stall_causes(
                         is_highway=is_highway, city_launch_window=city_launch_window, brake_now=brake_now,
                         engine_brake_on=engine_brake_on, zero_hold_plus=zero_hold_plus, eb_release_t=self._eb_release_t,
-                        now_s=now_s, after_gain=after_gain, tr_ctrl_bias=0.0, after_bias=after_bias,
+                        now_s=now_s, after_gain=raw_accel_in * final_gain, tr_ctrl_bias=0.0, after_bias=scaled_accel,
                         scaled_accel=scaled_accel, accel_slewed=accel_slewed, accel_capped=accel_capped,
                         a_max=a_max, a_pos_max=a_pos_max, a_neg_max=a_neg_max, COAST_ONLY_MAX=0.60,
                         jerk_floor=jerk_floor, jerk_max=jerk_max, soft_gain_pre=soft_gain_pre,
-                        EB_RESUME_FLOOR=EB_RESUME_FLOOR, launch_floor=launch_floor,
+                        EB_RESUME_FLOOR=0.18, launch_floor=launch_floor,
                         desired_tr=desired_tr, tr_s=tr_s if 'tr_s' in locals() else None,
                         tr_error=None, lead_sticky=bool(lead_present),
                         under_asst_on=self._under_asst_on, boost_pct=boost_pct, eb_level=eb_level
@@ -1174,15 +1247,12 @@ class Controls:
             except Exception:
                 causes = None
 
-            if causes is not None:
-                rec = dict(snap);
-                rec["causes"] = causes
-            else:
-                rec = dict(snap)
+            rec = dict(snap)
+            if causes is not None: rec["causes"] = causes
             _stall_write("accel_zero_snapshots.jsonl", snap)
             _stall_write("accel_zero_causes.jsonl", rec)
 
-        if getattr(self, "_stall_active", False) and not stall_now:
+        if LOG_ACCEL_ZERO and getattr(self, "_stall_active", False) and not stall_now:
             dur = max(0.0, now_s - (getattr(self, "_stall_t0", now_s)))
             rec = dict(snap);
             rec["stall_duration_s"] = dur
@@ -1192,7 +1262,7 @@ class Controls:
             self._stall_log_dir = None
 
         # ======================== APPLY & UPDATE ========================
-        actuators.accel = float(accel_capped)
+        actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
         self._accel_prev = float(actuators.accel)
         self._v_prev_kph = float(v_kph)
         self._eb_state_prev = bool(engine_brake_on)
