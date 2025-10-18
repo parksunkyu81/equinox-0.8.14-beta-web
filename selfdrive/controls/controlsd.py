@@ -688,11 +688,9 @@ class Controls:
         zero_hold_plus = max(0.12, min(0.28, 0.18 + 0.07 * max(u, 0) - 0.08 * max(-u, 0)))
 
         # ---------- 속도/시간 ----------
-        try:
-            v_mps = _to_float(getattr(self.car_state, "vEgo", getattr(self, "v_ego", 0.0)), 0.0)
-        except:
-            v_mps = _to_float(getattr(self, "v_ego", 0.0), 0.0)
-        v_kph = v_mps * 3.6
+        # 호출부에서 넘겨준 v_kph(= CS.vEgo*3.6)를 그대로 사용한다.
+        v_kph = _to_float(v_kph, 0.0)
+        v_mps = v_kph / 3.6
 
         def _get_target_speed_kph():
             for name in ("v_cruise_kph", "vCruise_kph", "set_speed_kph", "cruise_set_speed_kph"):
@@ -1486,9 +1484,15 @@ class Controls:
         # if float((CS.vEgo * 3.6) > 10.):
         #    min_curve_speed = float((CS.vEgo * 3.6) - 10.)  # km 변환
 
-        """self.cal_curve_speed(sm, vEgo, frame)
+        self.cal_curve_speed(sm, vEgo, frame)
         if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
-            max_speed_clu = min(self.v_cruise_kph * CV.KPH_TO_MS, self.curve_speed_ms) * self.speed_conv_to_clu
+            # 현재 크루즈 설정 속도 기준 -10 km/h
+            target_kph = max(self.v_cruise_kph - 10.0, MIN_SET_SPEED_KPH)
+
+            # (옵션) 커브 안전속도(모델)보다 빠르지 않게 상한
+            # target_kph = min(target_kph, self.curve_speed_ms * CV.MS_TO_KPH)
+
+            max_speed_clu = self.kph_to_clu(target_kph)
             curv_limit = int(max_speed_clu)
         else:
             max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
@@ -1498,32 +1502,9 @@ class Controls:
             self.over_speed_limit = road_speed_limiter.roadLimitSpeed.camLimitSpeedLeftDist > 0 and \
                                     0 < road_limit_speed * camSpeedFactor < vEgo + 2
         else:
-            self.over_speed_limit = False """
+            self.over_speed_limit = False
 
-        # ==================== 커브 속도 계산 [START] ====================== #
-        self.cal_curve_speed(sm, vEgo, frame)
 
-        cur_kph = float(vEgo * CV.MS_TO_KPH)  # 현재 주행속도 [km/h]
-        curve_kph = float(self.curve_speed_ms * CV.MS_TO_KPH)  # 커브 안전속도 [km/h], 255.0는 센티널
-
-        # 커브 ‘활성’ 조건: 센티널(255) 제외 + 최소 임계 이상에서만 동작
-        curve_active = (
-                np.isfinite(self.curve_speed_ms) and
-                (self.curve_speed_ms < 254.0) and  # 255.0은 "제한 없음" 센티널
-                (self.curve_speed_ms >= MIN_CURVE_SPEED)  # 단위: m/s
-        )
-
-        if self.slow_on_curves and SLOW_ON_CURVES and curve_active and (vEgo >= MIN_CURVE_SPEED):
-            # 요구사항: 현재속도 기준 -10 km/h 로 크루즈 제한
-            target_kph = max(cur_kph - 10.0, MIN_SET_SPEED_KPH)  # 최저 크루즈 속도 하한 적용
-            # (선택) 커브 안전속도를 절대 넘지 않게 하려면 아래 한 줄 주석 해제
-            # target_kph = min(target_kph, curve_kph)
-
-            max_speed_clu = self.kph_to_clu(target_kph)
-            curv_limit = int(max_speed_clu)
-        else:
-            max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
-        # ==================== 커브 속도 계산 [END] ====================== #
 
         rl = road_speed_limiter.roadLimitSpeed
         if rl is not None:
