@@ -553,6 +553,7 @@ class Controls:
           * 브레이크 페달/브레이크등 분리 판정
           * GO 직후 제동등 지연 무시 그레이스(최대 0.9s)
           * FIX: '의도(부스트/플래너/언더어시스트/GO)' 기반 그레이스를 브레이크등 클램프에도 공통 적용
+          * REMOVED: EB_GO_RELEASE_GRACE(가속 그레이스 타이머) 전면 제거
         """
 
         import os, json, datetime
@@ -606,14 +607,13 @@ class Controls:
                 ("_leadgo_sample_last_t", -1.0), ("_leadgo_samples", 0),
                 ("_leadgo_peak_scaled", 0.0), ("_leadgo_peak_capped", 0.0),
                 ("_leadgo_peak_auto", 1.0),
-                ("_eb_go_release_t0", -1.0),
                 ("_go_detect_t0", -1.0),
                 ("_go_active_t0", -1.0),
                 ("_last_comma_pedal_status", None),
                 ("_last_comma_pedal_target", None),
                 ("_ui_params_last_put_t", -1.0),  # UI 하트비트
                 ("_eb_eco_hold_t0", -1.0),  # Sticky EB anchor
-                ("_intent_go_t0", -1.0),  # ★ FIX: 의도 그레이스 타이머
+                ("_intent_go_t0", -1.0),  # 의도 그레이스 타이머 (UI/브레이크등 게이팅용)
         ):
             if not hasattr(self, name): setattr(self, name, default)
 
@@ -666,20 +666,15 @@ class Controls:
         boost_pct = max(-20.0, min(20.0, float(boost_pct)))
         u = boost_pct / 20.0
 
-        # Sticky/튜닝
+        # Sticky/튜닝 (※ EB_GO_RELEASE_GRACE 관련 파라미터 제거)
         ECO_STICKY_ON = _get_bool_param("EBSmartHold", True) if P else True
         ECO_STICKY_HOLD_CITY = _get_float_param("EBSmartHoldS_City", 2.0) if P else 2.0
         ECO_STICKY_HOLD_HWY = _get_float_param("EBSmartHoldS_Hwy", 1.2) if P else 1.2
         ECO_GO_RAWACC_TH = _get_float_param("EBGoRawAccTh", 0.05) if P else 0.05
         ECO_GO_SPEEDERR_KPH = _get_float_param("EBGoSpeedErrKph", 2.5) if P else 2.5
-        ECO_GO_RELEASE_GRACE = max(_get_float_param("EBGoReleaseGraceS", 0.60), 0.60)
+        # ECO_GO_RELEASE_GRACE 제거
         ECO_COAST_ONLY_MAX = _get_float_param("EBCoastOnlyMax", 0.75) if P else 0.75
         ECO_POS_SCALE_EXTRA = _get_float_param("EBPosCapExtra", 0.95) if P else 0.95
-
-        # ===== Force-GO 튜닝 (리드 출발 후 1초 강제 출발 + 부스트 +15%) =====
-        FORCE_GO_DELAY_S = 1.00  # 리드 출발 감지 후 강제 가속까지 지연(초)
-        FORCE_GO_MIN_ACCEL = 0.30  # 강제 가속 최소 바닥
-        FORCE_GO_BOOST_MULT = 1.15  # 현재 부스트 대비 +15% 추가
 
         # 토글 반영
         self._log_enable_under_asst = LOG_UNDER_ASST
@@ -808,29 +803,12 @@ class Controls:
                 if dfd is not None: tr = _get_mpcTR(dfd, default=None)
             except:
                 pass
-            try:
-                rs = self.sm.get('radarState', None)
-                if rs is not None:
-                    lead = rs.leadOne if hasattr(rs, 'leadOne') else (
-                        rs.get('leadOne', None) if isinstance(rs, dict) else None)
-                    if lead is not None:
-                        d_rel = getattr(lead, 'dRel', None);
-                        v_rel = getattr(lead, 'vRel', None)
-                        if isinstance(lead, dict):
-                            d_rel = lead.get('dRel', d_rel);
-                            v_rel = lead.get('vRel', v_rel)
-                        d_rel = float(d_rel) if d_rel is not None else None
-                        v_rel = float(v_rel) if v_rel is not None else None
-                        if (v_mps > 0.25) and (d_rel is not None):
-                            if tr is None: tr = max(0.0, float(d_rel) / max(1e-3, v_mps))
-                            lead_present = True
-            except:
-                pass
-            for topic in ('longitudinalPlan', 'dynamicFollowData'):
+
+            for topic in ('longitudinalPlan'):
                 try:
                     msg = self.sm.get(topic, None)
                     if msg is not None:
-                        for k in ('hasLead', 'hasLead1', 'hasLead2', 'leadDetected', 'leadValid'):
+                        for k in ('hasLead'):
                             if (hasattr(msg, k) and bool(getattr(msg, k))) or (
                                     isinstance(msg, dict) and bool(msg.get(k, False))):
                                 lead_present = True;
@@ -902,7 +880,7 @@ class Controls:
         not self._go_after_lead_active):
             self._go_after_lead_active = True;
             self._go_active_t0 = now_s
-        if self._go_after_lead_active and (((now_s - self._go_active_t0) > 1.8) or (v_kph > 25.0)):
+        if self._go_after_lead_active and (((now_s - self._go_active_t0) > 3.0) or (v_kph > 25.0)):
             self._go_after_lead_active = False;
             self._go_detect_t0 = -1.0;
             self._go_active_t0 = -1.0
@@ -1074,14 +1052,6 @@ class Controls:
             if lead_present: desired_tr = min(0.85, desired_tr)
         city_launch_window = (not is_highway) and self._launch_active and (v_kph <= 23.0) and lead_present
 
-        # ----- Force-GO 윈도우(리드 GO 후 1초 경과 시 강제 가속 경로) -----
-        force_go_window = (
-                (getattr(self, "_lead_go_t0", -1.0) >= 0.0) and
-                ((now_s - self._lead_go_t0) >= FORCE_GO_DELAY_S) and
-                (v_kph < 10.0) and
-                (not brake_pedal)
-        )
-
         # ---------- Sticky EB ----------
         raw_push = (raw_accel_in is not None) and (raw_accel_in > ECO_GO_RAWACC_TH)
         spderr_push = (speed_err is not None) and (speed_err > ECO_GO_SPEEDERR_KPH)
@@ -1111,14 +1081,9 @@ class Controls:
         # ---------- EB 유효 플래그 ----------
         eb_effective_on = (engine_brake_on or eb_sticky_active or gap_coast_on) \
                           and (not go_window) and (not city_launch_window) and (not self._under_asst_on) \
-                          and (getattr(self, "_eb_go_release_t0", -1.0) < 0.0) \
-                          and (not force_go_window)  # ★ Force-GO에서는 EB 무시
+                          and (getattr(self, "_eb_go_release_t0", -1.0) < 0.0)
 
-        # ---------- EB Go-Release ----------
-        EB_GO_RELEASE_GRACE = ECO_GO_RELEASE_GRACE
-        if (v_kph < 3.0) and (self._go_detect_t0 >= 0.0):
-            EB_GO_RELEASE_GRACE = max(EB_GO_RELEASE_GRACE, 0.90)
-
+        # ---------- (REMOVED) EB Go-Release: EB_GO_RELEASE_GRACE 타이머 전면 제거 ----------
         intent_go_now = (
                 go_window or
                 ((v_kph < 3.0) and bool(getattr(self, "_lead_stop_confirm", False))) or
@@ -1127,10 +1092,9 @@ class Controls:
                 (planner_push and (v_kph < 5.0))
         )
 
-        # ===== FIX 1: 부스트/스케일 기반 의도 포함(+타이머) =====
+        # 의도 타이머(브레이크등 게이팅/UI만 사용)
         intent_go_from_boost = (scaled_accel > 0.12) or (after_gain > 0.12) or (
                     accel_gain_coef > 1.0 and (scaled_accel > 0.06 or after_gain > 0.06))
-
         if intent_go_now or intent_go_from_boost:
             if self._intent_go_t0 < 0.0:
                 self._intent_go_t0 = now_s
@@ -1138,27 +1102,8 @@ class Controls:
             if self._intent_go_t0 >= 0.0 and (now_s - self._intent_go_t0) > 0.90:
                 self._intent_go_t0 = -1.0
 
-        # ===== FIX 2: GO 그레이스 + 의도 그레이스 합산 =====
+        # 의도/GO 브레이크등 그레이스(EB 해제 그레이스와 무관, 유지)
         go_grace_active = go_grace_active or (self._intent_go_t0 >= 0.0 and (now_s - self._intent_go_t0) <= 0.90)
-
-        if (engine_brake_on or eb_sticky_active) and (intent_go_now or intent_go_from_boost) and not brake_pedal:
-            if self._eb_go_release_t0 < 0.0: self._eb_go_release_t0 = now_s
-            if (now_s - self._eb_go_release_t0) <= EB_GO_RELEASE_GRACE:
-                engine_brake_on = False
-                scaled_accel = max(scaled_accel, 0.28 if v_kph < 5.0 else 0.18)
-                eb_effective_on = False
-        else:
-            self._eb_go_release_t0 = -1.0
-
-        # ----- Force-GO 적용: EB 무시 + 바닥가속 + 부스트 +15% -----
-        if force_go_window:
-            engine_brake_on = False
-            if scaled_accel < FORCE_GO_MIN_ACCEL:
-                scaled_accel = FORCE_GO_MIN_ACCEL
-            pos = max(0.0, scaled_accel)
-            neg = min(0.0, scaled_accel)
-            pos *= FORCE_GO_BOOST_MULT
-            scaled_accel = pos + neg
 
         # ---------- Slew/Jerk & Caps ----------
         def _level_caps(eb_level_, is_hw, v_kph_):
@@ -1180,7 +1125,7 @@ class Controls:
                                                                                                       a_max * pos_cap_gain)
         if self._hw_eb_resume_active and is_highway:  jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
         if self._under_asst_on and v_kph < 20.0:      jerk_floor = max(jerk_floor, 1.30)
-        if getattr(self, "_eb_go_release_t0", -1.0) >= 0.0: jerk_floor = max(jerk_floor, 1.35)
+        # eb_go_release_t0 관련 jerk 상향(제거)
 
         prev = _to_float(self._accel_prev, 0.0)
         JERK_UP_GAIN, JERK_DN_GAIN = 1.6, 1.2
@@ -1289,8 +1234,8 @@ class Controls:
             accel_capped = max(-0.60, min(0.0, accel_capped))
         else:
             self._eb_last_state = False
-            # ===== FIX 3: 브레이크등 클램프에 의도 그레이스 적용(+Force-GO 예외) =====
-            if brake_light and (not (go_grace_active or intent_go_now or intent_go_from_boost or force_go_window)) \
+            # 브레이크등 클램프(의도/GO 그레이스 또는 Force-GO면 해제)
+            if brake_light and (not (go_grace_active or intent_go_now or intent_go_from_boost)) \
                     and (not (go_window or self._under_asst_on or city_launch_window)):
                 accel_capped = max(-0.60, min(0.0, accel_capped))
             else:
@@ -1303,34 +1248,28 @@ class Controls:
 
         # ---------- UI 힌트/하트비트 ----------
         target_norm = 0.0
-        status = "idle"
+        status = "대기 상태"
 
         if city_launch_window:
             target_norm = max(target_norm, 1.20);
-            status = "city_launch_window"
+            status = "도심 출발 모드"
         elif self._hw_eb_resume_active and is_highway:
             target_norm = max(target_norm, 1.08);
-            status = "hw_eb_resume_active"
+            status = "고속도로 엔진브레이크 재개 활성"
         elif self._under_asst_on:
             target_norm = max(target_norm, 1.05 if (1.0 + 0.02 * boost_pct) >= 1.0 else 1.00);
-            status = "under_asst_on"
+            status = "속도부족 보조 활성(언더스피드 보조 활성)"
 
         if bool(self._go_after_lead_active):
-            target_norm = max(target_norm, 1.18);
-            status = "go_after_lead_active"
-        elif getattr(self, "_eb_go_release_t0", -1.0) >= 0.0:
-            target_norm = max(target_norm, 1.12);
-            status = "eb_go_release_active"
+            target_norm = max(target_norm, 1.25);
+            status = "앞차 출발 추종 활성"
+        # eb_go_release_active UI 제거
+        # lead_present : 레이더/플래너에서 앞차가 잡혀 있을 때 True.
         elif (v_kph < 1.0) and lead_present and self._lead_stop_confirm and (not brake_pedal):
             target_norm = max(target_norm, 1.05);
-            status = "sng_ready"
+            status = "출발 준비"
         elif gap_coast_on:
-            status = "gap_coast"
-
-        # ----- Force-GO UI 힌트 -----
-        if force_go_window:
-            target_norm = max(target_norm, 1.20)
-            status = "force_go_launch"
+            status = "간격 여유 코스팅"
 
         if accel_capped > 0.10:
             bump = min(0.25, 0.40 * max(0.0, accel_capped) / max(0.10, a_pos_max))
