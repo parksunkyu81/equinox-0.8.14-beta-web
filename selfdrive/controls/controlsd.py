@@ -541,13 +541,14 @@ class Controls:
     # ======================== EB 함수 시작 ================================== #
     def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
         """
-        v3: SNG 즉시반응 + UI 하트비트 + >100% 표시 지원 + GO 민감도 보강
+        v3+: SNG 즉시반응 + UI 하트비트 + >100% 표시 + GO 민감도/부스트 체감 보강
 
         - SNG(GO) 즉시 오버라이드: 앞차 출발 감지 시 EB 강제 해제 + 바닥가속(≤0.9s)
         - Gap-Coast: 간격 여유 시 EB 성향(코스팅) 유지
         - Under-speed: v_target 미약/없어도 저속 vRel>0.05면 허용
         - UI 하트비트: Params에 0.30s 주기로 상태 재기록 (UI 정지 방지)
-        - UI 스케일 분리: CommaPedalTargetRaw(실수), CommaPedalTargetPct(%) 동시 제공
+        - UI 스케일 분리: CommaPedalTargetRaw(0.00~1.25), CommaPedalTargetPct(0~150) 동시 제공
+        - 부스트: 초기 프레임/저가속에서도 양(+)가속 성분에 항상 적용, GO/SNG에서 pos-cap 완화
         """
 
         import os, json, datetime
@@ -564,7 +565,7 @@ class Controls:
         def _ensure_day_dir(base="/data/openpilot/eb_logs"):
             try:
                 day = os.path.join(base, _today_dir_name())
-                os.makedirs(day, exist_ok=True);
+                os.makedirs(day, exist_ok=True)
                 return day
             except Exception:
                 return None
@@ -606,7 +607,7 @@ class Controls:
                 ("_go_active_t0", -1.0),
                 ("_last_comma_pedal_status", None),
                 ("_last_comma_pedal_target", None),
-                ("_ui_params_last_put_t", -1.0),  # ★ UI 하트비트
+                ("_ui_params_last_put_t", -1.0),  # UI 하트비트
                 ("_eb_eco_hold_t0", -1.0),  # Sticky EB anchor
         ):
             if not hasattr(self, name): setattr(self, name, default)
@@ -670,7 +671,7 @@ class Controls:
         ECO_COAST_ONLY_MAX = _get_float_param("EBCoastOnlyMax", 0.75) if P else 0.75
         ECO_POS_SCALE_EXTRA = _get_float_param("EBPosCapExtra", 0.95) if P else 0.95
 
-        # 토글
+        # 토글 반영
         self._log_enable_under_asst = LOG_UNDER_ASST
         self._log_enable_accel_zero = LOG_ACCEL_ZERO
         self._log_enable_lead_go = LOG_LEAD_GO
@@ -828,40 +829,49 @@ class Controls:
             self._lead_stop_t0 = -1.0;
             self._lead_stop_confirm = False
 
-        # ---------- GO-AFTER-LEAD (민감도 상향) ----------
+        # ---------- GO-AFTER-LEAD (개선: d_rel 없어도 동작) ----------
         GO_VREL_TH, GO_DREL_RISE, GO_RISE_WIN = 0.015, 0.20, 0.30
-        # ★ SNG 보강 트리거(정지 근처): 더 낮은 문턱
         SNG_VREL_TH, SNG_DREL_RISE, SNG_RISE_WIN = 0.005, 0.10, 0.25
 
+        go_trigger = False
+        drel_rise = None  # ← Unbound 방지
+
+        # v_rel 기반 (정지 근처 민감도 하향)
+        if lead_present and (v_rel is not None):
+            if v_rel > GO_VREL_TH: go_trigger = True
+            if (v_kph < 3.0) and (v_rel > SNG_VREL_TH): go_trigger = True
+
+        # 플래너 푸시
+        planner_push = (raw_accel_in is not None) and (raw_accel_in > 0.02)
+        if planner_push: go_trigger = True
+
+        # d_rel 히스토리 상승량
         if lead_present and (d_rel is not None):
             hist = getattr(self, "_go_drel_hist", [])
             hist.append((now_s, float(d_rel)))
             hist = [(t, x) for (t, x) in hist if (now_s - t) <= max(GO_RISE_WIN, SNG_RISE_WIN)]
             setattr(self, "_go_drel_hist", hist)
             drel_rise = (hist[-1][1] - hist[0][1]) if len(hist) >= 2 else 0.0
+            if drel_rise > GO_DREL_RISE: go_trigger = True
+            if (v_kph < 3.0) and (drel_rise > SNG_DREL_RISE): go_trigger = True
 
-            vrel_ok = (v_rel is not None) and (v_rel > GO_VREL_TH)
-            drel_ok = (drel_rise > GO_DREL_RISE)
-            planner_push = (raw_accel_in is not None) and (raw_accel_in > 0.02)
-
-            sng_vrel_ok = (v_rel is not None) and (v_rel > SNG_VREL_TH) and (v_kph < 3.0)
-            sng_drel_ok = (drel_rise > SNG_DREL_RISE) and (v_kph < 3.0)
-
-            if vrel_ok or drel_ok or planner_push or sng_vrel_ok or sng_drel_ok:
-                if self._go_detect_t0 < 0.0:
-                    self._go_detect_t0 = now_s
-                    if LOG_LEAD_GO and (self._lead_go_t0 < 0.0):
-                        self._lead_go_t0 = now_s
+        # GO 트리거 처리(+ 로그 시작)
+        if go_trigger:
+            if self._go_detect_t0 < 0.0:
+                self._go_detect_t0 = now_s
+                if LOG_LEAD_GO and (self._lead_go_t0 < 0.0):
+                    if getattr(self, "_leadgo_dir", None) is None:
                         self._leadgo_dir = _ensure_day_dir()
-                        _write_jsonl(self._leadgo_dir, "lead_go_start.jsonl", {
-                            "event": "lead_go_start", "t": now_s, "v_kph": float(v_kph),
-                            "v_rel": float(v_rel) if v_rel is not None else None,
-                            "d_rel": float(d_rel) if d_rel is not None else None,
-                            "drel_rise_in_win": float(drel_rise),
-                            "boost_user_pct": float(boost_pct),
-                            "auto_boost_scale": float(getattr(self, "_auto_boost_scale", 1.0)),
-                            "lead_stop_confirm": bool(self._lead_stop_confirm)
-                        })
+                    _write_jsonl(self._leadgo_dir, "lead_go_start.jsonl", {
+                        "event": "lead_go_start", "t": now_s, "v_kph": float(v_kph),
+                        "v_rel": float(v_rel) if v_rel is not None else None,
+                        "d_rel": float(d_rel) if d_rel is not None else None,
+                        "drel_rise_in_win": float(drel_rise) if drel_rise is not None else None,
+                        "boost_user_pct": float(boost_pct),
+                        "auto_boost_scale": float(getattr(self, "_auto_boost_scale", 1.0)),
+                        "lead_stop_confirm": bool(self._lead_stop_confirm)
+                    })
+                self._lead_go_t0 = now_s
 
         if (self._go_detect_t0 >= 0.0) and ((now_s - self._go_detect_t0) >= 0.03) and (v_kph <= 8.0) and (
         not self._go_after_lead_active):
@@ -872,8 +882,7 @@ class Controls:
             self._go_detect_t0 = -1.0;
             self._go_active_t0 = -1.0
 
-        if d_rel is not None:
-            self._lead_drel_prev = float(d_rel)
+        if d_rel is not None: self._lead_drel_prev = float(d_rel)
 
         # ---------- 런치 ----------
         LAUNCH_MAX_S, LAUNCH_V_EXIT_KPH = 3.5, 23.0
@@ -1032,9 +1041,13 @@ class Controls:
             engine_brake_on = False
             scaled_accel = after_gain
 
-        if scaled_accel > 0.0 and accel_gain_coef != 1.0 and scaled_accel >= 0.02:
-            k = 1.0 + (0.06 * max(u, 0)) if (city_launch_window or go_window) else 1.0
-            scaled_accel *= (accel_gain_coef * k)
+        # ---------- Boost 적용(양가속 성분만 분리, 초기 프레임에서도 항상) ----------
+        if accel_gain_coef != 1.0:
+            pos = max(0.0, scaled_accel)
+            neg = min(0.0, scaled_accel)
+            k_extra = (1.0 + 0.06 * max(u, 0)) if (city_launch_window or go_window or (v_kph < 3.0)) else 1.0
+            pos = pos * accel_gain_coef * k_extra
+            scaled_accel = pos + neg
 
         # ---------- Under-speed 창 ----------
         if self._under_asst_on:
@@ -1053,10 +1066,10 @@ class Controls:
         not engine_brake_on):
             scaled_accel = max(scaled_accel, max(0.16, launch_floor * 0.75))
         if city_launch_window and (scaled_accel < launch_floor): scaled_accel = launch_floor
-        if self._hw_eb_resume_active and is_highway and (-0.01 < scaled_accel < EB_RESUME_FLOOR):
-            scaled_accel = EB_RESUME_FLOOR
-        if city_launch_window and ((now_s - self._launch_t0) <= 0.6) and (-0.01 < scaled_accel < 0.28):
-            scaled_accel = 0.28
+        if self._hw_eb_resume_active and is_highway and (
+                -0.01 < scaled_accel < EB_RESUME_FLOOR): scaled_accel = EB_RESUME_FLOOR
+        if city_launch_window and ((now_s - self._launch_t0) <= 0.6) and (
+                -0.01 < scaled_accel < 0.28): scaled_accel = 0.28
 
         # ---------- Sticky EB ----------
         raw_push = (raw_accel_in is not None) and (raw_accel_in > ECO_GO_RAWACC_TH)
@@ -1085,18 +1098,23 @@ class Controls:
                 gap_coast_on = True
 
         # ---------- EB 유효 플래그 ----------
-        eb_effective_on = (engine_brake_on or eb_sticky_active or gap_coast_on) \
-                          and (not go_window) and (not city_launch_window) and (not self._under_asst_on) \
-                          and (getattr(self, "_eb_go_release_t0", -1.0) < 0.0)
+        eb_effective_on = (engine_brake_on or eb_sticky_active or gap_coast_on) and (not go_window) and (
+            not city_launch_window) and (not self._under_asst_on) and (getattr(self, "_eb_go_release_t0", -1.0) < 0.0)
 
-        # ---------- EB Go-Release (SNG 강화) ----------
+        # ---------- EB Go-Release (SNG 강화/의도기반) ----------
         EB_GO_RELEASE_GRACE = ECO_GO_RELEASE_GRACE
-        # SNG 상황(정지 근처+GO 감지)에서는 0.9s로 확대
         if (v_kph < 3.0) and (self._go_detect_t0 >= 0.0):
             EB_GO_RELEASE_GRACE = max(EB_GO_RELEASE_GRACE, 0.90)
 
-        if (engine_brake_on or eb_sticky_active) and (
-        (raw_push or go_window or self._under_asst_on or (v_rel is not None and v_rel > 0.03))) and not brake_now:
+        intent_go_now = (
+                go_window or
+                ((v_kph < 3.0) and bool(getattr(self, "_lead_stop_confirm", False))) or
+                self._under_asst_on or
+                raw_push or
+                (planner_push and (v_kph < 5.0))
+        )
+
+        if (engine_brake_on or eb_sticky_active) and intent_go_now and not brake_now:
             if self._eb_go_release_t0 < 0.0: self._eb_go_release_t0 = now_s
             if (now_s - self._eb_go_release_t0) <= EB_GO_RELEASE_GRACE:
                 engine_brake_on = False
@@ -1121,19 +1139,19 @@ class Controls:
         jerk_floor = max(0.90, (1.10 if v_kph < 20.0 else (1.00 if v_kph >= 60.0 else 1.10)) + jerk_floor_add)
         if city_launch_window:                       jerk_floor = max(jerk_floor, 1.35); a_max = min(1.90,
                                                                                                      a_max * pos_cap_gain)
-        if go_window:                                jerk_floor = max(jerk_floor, 1.45); a_max = min(1.90,
-                                                                                                     a_max * pos_cap_gain)
-        if self._hw_eb_resume_active and is_highway: jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
-        if self._under_asst_on and v_kph < 20.0:     jerk_floor = max(jerk_floor, 1.30)
+        if go_window:                                 jerk_floor = max(jerk_floor, 1.45); a_max = min(1.90,
+                                                                                                      a_max * pos_cap_gain)
+        if self._hw_eb_resume_active and is_highway:  jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
+        if self._under_asst_on and v_kph < 20.0:      jerk_floor = max(jerk_floor, 1.30)
         if getattr(self, "_eb_go_release_t0", -1.0) >= 0.0: jerk_floor = max(jerk_floor, 1.35)
 
         prev = _to_float(self._accel_prev, 0.0)
         JERK_UP_GAIN, JERK_DN_GAIN = 1.6, 1.2
         jerk_up = jerk_floor * JERK_UP_GAIN
         jerk_max_dn = jerk_max * JERK_DN_GAIN
-        accel_slewed = (prev + max(-float(jerk_max_dn) * dt, min(float(jerk_up) * dt, scaled_accel - prev))) \
-            if (scaled_accel >= prev) else \
-            (prev + max(-float(jerk_max_dn) * dt, min(float(jerk_max_dn) * dt, scaled_accel - prev)))
+        accel_slewed = (prev + max(-float(jerk_max_dn) * dt, min(float(jerk_up) * dt, scaled_accel - prev))) if (
+                    scaled_accel >= prev) else (
+                    prev + max(-float(jerk_max_dn) * dt, min(float(jerk_max_dn) * dt, scaled_accel - prev)))
 
         # EB 유효 시 +가속 상한 축소 & 코스팅 확대
         if eb_effective_on and not (self._hw_eb_resume_active and is_highway):
@@ -1151,12 +1169,19 @@ class Controls:
             else:
                 a_pos_max, a_neg_max = a_max, a_max
 
+        # 감속 부스트일 때는 +상한 살짝 낮춤(원 코드 유지)
         if ((1.0 + 0.02 * boost_pct) < 1.0) and (not city_launch_window) and (not go_window):
             a_pos_max *= max(0.80, (1.0 + 0.02 * boost_pct))
+
+        # ---------- GO/SNG에서 부스트 체감 위해 pos-cap 소폭 완화 ----------
+        boosting = (u > 0.0) and (go_window or city_launch_window or (v_kph < 3.0))
+        if boosting:
+            a_pos_max *= (1.0 + 0.06 * min(1.0, u))  # +6% @ +20% 부스트
 
         A_POS_HARD_MAX = 1.90
         COAST_ONLY_MAX = ECO_COAST_ONLY_MAX if eb_effective_on else 0.60
         a_pos_max = min(a_pos_max, A_POS_HARD_MAX)
+
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
         if accel_capped < 0.0:
             accel_capped = max(accel_capped, -COAST_ONLY_MAX)
@@ -1165,7 +1190,8 @@ class Controls:
         if LOG_LEAD_GO and (self._lead_go_t0 >= 0.0) and (self._my_depart_t0 < 0.0) and (v_kph >= 1.0):
             self._my_depart_t0 = now_s
             delay = round(self._my_depart_t0 - self._lead_go_t0, 3)
-            self._leadgo_dir = _ensure_day_dir()
+            if getattr(self, "_leadgo_dir", None) is None:
+                self._leadgo_dir = _ensure_day_dir()
             _write_jsonl(self._leadgo_dir, "my_depart.jsonl", {
                 "event": "my_depart", "t": now_s, "delay_s": float(delay), "v_kph": float(v_kph),
                 "boost_user_pct": float(boost_pct), "auto_boost_scale": float(getattr(self, "_auto_boost_scale", 1.0)),
@@ -1179,12 +1205,14 @@ class Controls:
                 self._leadgo_peak_scaled = max(self._leadgo_peak_scaled, float(scaled_accel))
                 self._leadgo_peak_capped = max(self._leadgo_peak_capped, float(accel_capped))
                 self._leadgo_peak_auto = max(self._leadgo_peak_auto, float(getattr(self, "_auto_boost_scale", 1.0)))
-                self._leadgo_dir = _ensure_day_dir()
+                if getattr(self, "_leadgo_dir", None) is None:
+                    self._leadgo_dir = _ensure_day_dir()
                 _write_jsonl(self._leadgo_dir, "lead_go_samples.jsonl", {
                     "t": now_s, "dt_from_lead_go": float(now_s - self._lead_go_t0), "v_kph": float(v_kph),
                     "scaled_accel": float(scaled_accel), "accel_slewed": float(accel_slewed),
                     "accel_capped": float(accel_capped), "a_pos_max": float(a_pos_max),
-                    "boost_user_pct": float(boost_pct),
+                    "boost_user_pct": float(boost_pct), "accel_gain_coef": float(accel_gain_coef),
+                    "boosting_flag": bool(boosting),
                     "auto_boost_scale": float(getattr(self, "_auto_boost_scale", 1.0)),
                     "flags": {"city_launch": bool(city_launch_window), "go_window": bool(go_window)}
                 })
@@ -1194,7 +1222,8 @@ class Controls:
                 dur = round(now_s - self._lead_go_t0, 3)
                 my_delay = round((self._my_depart_t0 - self._lead_go_t0), 3) if (self._my_depart_t0 >= 0.0) else None
                 boost_used = (float(boost_pct) > 0.0) or (float(self._leadgo_peak_auto) > 1.0)
-                self._leadgo_dir = _ensure_day_dir()
+                if getattr(self, "_leadgo_dir", None) is None:
+                    self._leadgo_dir = _ensure_day_dir()
                 _write_jsonl(self._leadgo_dir, "lead_go_summary.jsonl", {
                     "event": "lead_go_end", "t": now_s, "dur_s": float(dur),
                     "my_delay_s": float(my_delay) if my_delay is not None else None,
@@ -1231,7 +1260,6 @@ class Controls:
                     if accel_capped > 0.0: accel_capped = min(accel_capped, zero_hold_plus)
 
         # ---------- UI 힌트/하트비트 ----------
-        # target_norm은 "의도/가속 상태"를 나타내는 힌트(1.0=100%)
         target_norm = 0.0
         status = "idle"
 
@@ -1260,11 +1288,10 @@ class Controls:
 
         # 가속량 기반 가산(실제 캡까지의 비율 반영)
         if accel_capped > 0.10:
-            # a_pos_max 대비 비율로 0~0.25만큼 가산 (상한 1.25)
             bump = min(0.25, 0.40 * max(0.0, accel_capped) / max(0.10, a_pos_max))
             target_norm = max(target_norm, 1.00 + bump)
 
-        # 안전상한
+        # 안전상한(정규화 0.00~1.25)
         target_norm = min(max(target_norm, 0.0), 1.25)
 
         def _assign_attr(obj, name, value):
@@ -1277,21 +1304,26 @@ class Controls:
         changed = (getattr(self, "_last_comma_pedal_status", None) != status) or \
                   (getattr(self, "_last_comma_pedal_target", None) != float(target_norm))
 
-        # 프레임마다 self 속성 갱신 (UI가 self를 읽는 경로 대비)
-        _assign_attr(self, "comma_pedal_target", float(target_norm))
+        # 프레임마다 self 속성 갱신
+        _assign_attr(self, "comma_pedal_target", float(target_norm))  # legacy(raw)
+        _assign_attr(self, "comma_pedal_target_raw", float(target_norm))  # new(raw)
         _assign_attr(self, "commaPedalStatus", status)
 
+        # 퍼센트(0~150)
+        pct = int(round(min(150.0, max(0.0, target_norm * 100.0))))
+        _assign_attr(self, "comma_pedal_target_pct", int(pct))
+
         # Params 하트비트: 0.30s마다 재기록 (값이 동일해도)
-        heartbeat_due = (getattr(self, "_ui_params_last_put_t", -1.0) < 0.0) or (
-                    (now_s - getattr(self, "_ui_params_last_put_t", 0.0)) >= 0.30)
+        heartbeat_due = (getattr(self, "_ui_params_last_put_t", -1.0) < 0.0) or \
+                        ((now_s - getattr(self, "_ui_params_last_put_t", 0.0)) >= 0.30)
 
         if P is not None and (changed or heartbeat_due):
             try:
                 P.put("CommaPedalStatus", status)
-                P.put("CommaPedalTarget", f"{float(target_norm):.3f}")  # Raw (0.00~1.25)
-                # 표시용 퍼센트 (0~150)
-                pct = int(round(min(150.0, max(0.0, target_norm * 100.0))))
+                # UI 호환: CommaPedalTarget는 '퍼센트(0~150)'
+                P.put("CommaPedalTarget", str(pct))
                 P.put("CommaPedalTargetPct", str(pct))
+                P.put("CommaPedalTargetRaw", f"{float(target_norm):.3f}")  # 정규화(0.00~1.25)
                 _assign_attr(self, "_ui_params_last_put_t", now_s)
             except Exception:
                 pass
