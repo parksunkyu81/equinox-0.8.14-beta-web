@@ -563,6 +563,20 @@ class Controls:
         LOG_ACCEL_ZERO = True
         LOG_LEAD_GO = True
 
+        # [PATCH] 새 튜닝 상수들 (완화/킥)
+        BRAKE_LIGHT_CLAMP_KPH_ERR = 1.5  # 브레이크등 켜져도 이 정도 속도오차면 풀어줌(저속 한정)
+        PLANNER_PUSH_TH = 0.06  # 플래너가 이 이상 +가속 요구 시 풀어줌(저속 한정)
+        ZERO_HOLD_S = 0.20  # 0.35s -> 0.20s 로 축소
+        MIN_POS_AFTER_RELEASE = 0.22  # 브레이크 해제 직후 최소 양(+)가속 보장
+
+        STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02  # near-zero accel 범위
+        STALL_KICK_DEBOUNCE = 0.6  # 멈춤 지속 시간(초) 넘으면 킥 발동
+        STALL_KICK_WINDOW = 1.0  # 킥 유지 시간(초)
+        STALL_KICK_MIN_SPEED = 15.0  # 킥은 저속에서만
+        STALL_KICK_MIN_ACCEL = 0.32  # 킥 시 최소 양(+)가속 하한
+        STALL_KICK_JERK_FLOOR = 1.40  # 킥 시 jerk 하한 상향
+        STALL_A_POS_HARD_MAX = 1.90  # 기존 하드 캡과 동일
+
         # ---------- 유틸 ----------
         def _today_dir_name():
             return datetime.datetime.now().strftime("%Y-%m-%d")
@@ -614,6 +628,8 @@ class Controls:
                 ("_ui_params_last_put_t", -1.0),  # UI 하트비트
                 ("_eb_eco_hold_t0", -1.0),  # Sticky EB anchor
                 ("_intent_go_t0", -1.0),  # 의도 그레이스 타이머 (UI/브레이크등 게이팅용)
+                # [PATCH] stall-kicker 상태
+                ("_stall_kick_t0", -1.0), ("_stall_kicked_t0", -1.0),
         ):
             if not hasattr(self, name): setattr(self, name, default)
 
@@ -672,7 +688,6 @@ class Controls:
         ECO_STICKY_HOLD_HWY = _get_float_param("EBSmartHoldS_Hwy", 1.2) if P else 1.2
         ECO_GO_RAWACC_TH = _get_float_param("EBGoRawAccTh", 0.05) if P else 0.05
         ECO_GO_SPEEDERR_KPH = _get_float_param("EBGoSpeedErrKph", 2.5) if P else 2.5
-        # ECO_GO_RELEASE_GRACE 제거
         ECO_COAST_ONLY_MAX = _get_float_param("EBCoastOnlyMax", 0.75) if P else 0.75
         ECO_POS_SCALE_EXTRA = _get_float_param("EBPosCapExtra", 0.95) if P else 0.95
 
@@ -688,7 +703,6 @@ class Controls:
         zero_hold_plus = max(0.12, min(0.28, 0.18 + 0.07 * max(u, 0) - 0.08 * max(-u, 0)))
 
         # ---------- 속도/시간 ----------
-        # 호출부에서 넘겨준 v_kph(= CS.vEgo*3.6)를 그대로 사용한다.
         v_kph = _to_float(v_kph, 0.0)
         v_mps = v_kph / 3.6
 
@@ -767,7 +781,7 @@ class Controls:
         brake_light = _brake_light_now()
         GO_BRAKE_LIGHT_GRACE = 0.90
         go_grace_active = (getattr(self, "_go_detect_t0", -1.0) >= 0.0) and (
-                    (now_s - self._go_detect_t0) <= GO_BRAKE_LIGHT_GRACE)
+                (now_s - self._go_detect_t0) <= GO_BRAKE_LIGHT_GRACE)
 
         # ---------- EB-Resume(HW) ----------
         EB_RESUME_MAX_S, EB_RESUME_FLOOR, EB_RESUME_JERK_FLOOR = 2.0, 0.18, 1.20
@@ -802,11 +816,11 @@ class Controls:
             except:
                 pass
 
-            for topic in ('longitudinalPlan'):
+            for topic in ('longitudinalPlan',):
                 try:
                     msg = self.sm.get(topic, None)
                     if msg is not None:
-                        for k in ('hasLead'):
+                        for k in ('hasLead',):
                             if (hasattr(msg, k) and bool(getattr(msg, k))) or (
                                     isinstance(msg, dict) and bool(msg.get(k, False))):
                                 lead_present = True;
@@ -835,7 +849,7 @@ class Controls:
             self._lead_stop_t0 = -1.0;
             self._lead_stop_confirm = False
 
-        # ---------- GO-AFTER-LEAD (d_rel 없어도 동작) ----------
+        # ---------- GO-AFTER-LEAD ----------
         GO_VREL_TH, GO_DREL_RISE, GO_RISE_WIN = 0.015, 0.20, 0.30
         SNG_VREL_TH, SNG_DREL_RISE, SNG_RISE_WIN = 0.005, 0.10, 0.25
 
@@ -874,14 +888,11 @@ class Controls:
                     })
                 self._lead_go_t0 = now_s
 
-        # (상단 파라미터 로더 근처에 추가)
-        GO_DEBOUNCE_S = _get_float_param("GoDebounceS", 0.01)  # 0.03 → 0.01 (10ms)
-        GO_ENTRY_MAX_KPH = _get_float_param("GoEntryMaxKph", 10.0)  # 진입 허용 속도 8 → 10km
+        GO_DEBOUNCE_S = _get_float_param("GoDebounceS", 0.01)
+        GO_ENTRY_MAX_KPH = _get_float_param("GoEntryMaxKph", 10.0)
 
-        # 정지/준정지에서는 디바운스 0으로 즉시 진입
         eff_debounce = 0.0 if v_kph <= 2.0 else GO_DEBOUNCE_S
 
-        # ---------- GO 창 진입 ----------
         if (self._go_detect_t0 >= 0.0) \
                 and ((now_s - self._go_detect_t0) >= eff_debounce) \
                 and (v_kph <= GO_ENTRY_MAX_KPH) \
@@ -889,7 +900,6 @@ class Controls:
             self._go_after_lead_active = True
             self._go_active_t0 = now_s
 
-        # ---------- GO 창 종료 (기존 그대로 유지) ----------
         if self._go_after_lead_active and (((now_s - self._go_active_t0) > 3.0) or (v_kph > 25.0)):
             self._go_after_lead_active = False
             self._go_detect_t0 = -1.0
@@ -940,7 +950,7 @@ class Controls:
 
         # ---------- 파이프라인 ----------
         gain_for_pipeline = final_gain if (not is_highway or soft_gain_pre == 1.0) else (
-                    final_gain / max(1e-3, soft_gain_pre))
+                final_gain / max(1e-3, soft_gain_pre))
         after_gain = raw_accel_in * gain_for_pipeline
         scaled_accel = after_gain
 
@@ -1079,7 +1089,7 @@ class Controls:
 
         eb_sticky_s = ECO_STICKY_HOLD_HWY if is_highway else ECO_STICKY_HOLD_CITY
         eb_sticky_active = ECO_STICKY_ON and (self._eb_eco_hold_t0 >= 0.0) and (
-                    (now_s - self._eb_eco_hold_t0) <= eb_sticky_s)
+                (now_s - self._eb_eco_hold_t0) <= eb_sticky_s)
 
         # ---------- Gap-Coast ----------
         gap_coast_on = False
@@ -1093,7 +1103,7 @@ class Controls:
                           and (not go_window) and (not city_launch_window) and (not self._under_asst_on) \
                           and (getattr(self, "_eb_go_release_t0", -1.0) < 0.0)
 
-        # ---------- (REMOVED) EB Go-Release: EB_GO_RELEASE_GRACE 타이머 전면 제거 ----------
+        # ---------- (REMOVED) EB Go-Release ----------
         intent_go_now = (
                 go_window or
                 ((v_kph < 3.0) and bool(getattr(self, "_lead_stop_confirm", False))) or
@@ -1104,7 +1114,7 @@ class Controls:
 
         # 의도 타이머(브레이크등 게이팅/UI만 사용)
         intent_go_from_boost = (scaled_accel > 0.12) or (after_gain > 0.12) or (
-                    accel_gain_coef > 1.0 and (scaled_accel > 0.06 or after_gain > 0.06))
+                accel_gain_coef > 1.0 and (scaled_accel > 0.06 or after_gain > 0.06))
         if intent_go_now or intent_go_from_boost:
             if self._intent_go_t0 < 0.0:
                 self._intent_go_t0 = now_s
@@ -1112,7 +1122,7 @@ class Controls:
             if self._intent_go_t0 >= 0.0 and (now_s - self._intent_go_t0) > 0.90:
                 self._intent_go_t0 = -1.0
 
-        # 의도/GO 브레이크등 그레이스(EB 해제 그레이스와 무관, 유지)
+        # 의도/GO 브레이크등 그레이스
         go_grace_active = go_grace_active or (self._intent_go_t0 >= 0.0 and (now_s - self._intent_go_t0) <= 0.90)
 
         # ---------- Slew/Jerk & Caps ----------
@@ -1135,7 +1145,6 @@ class Controls:
                                                                                                       a_max * pos_cap_gain)
         if self._hw_eb_resume_active and is_highway:  jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
         if self._under_asst_on and v_kph < 20.0:      jerk_floor = max(jerk_floor, 1.30)
-        # eb_go_release_t0 관련 jerk 상향(제거)
 
         prev = _to_float(self._accel_prev, 0.0)
         JERK_UP_GAIN, JERK_DN_GAIN = 1.6, 1.2
@@ -1165,73 +1174,17 @@ class Controls:
         if ((1.0 + 0.02 * boost_pct) < 1.0) and (not city_launch_window) and (not go_window):
             a_pos_max *= max(0.80, (1.0 + 0.02 * boost_pct))
 
-        # GO/SNG에서 부스트 체감 위해 pos-cap 소폭 완화
         boosting_ui = (u > 0.0) and (go_window or city_launch_window or (v_kph < 3.0))
         if boosting_ui:
             a_pos_max *= (1.0 + 0.06 * min(1.0, u))  # +6% @ +20% 부스트
 
-        A_POS_HARD_MAX = 1.90
+        A_POS_HARD_MAX = STALL_A_POS_HARD_MAX
         COAST_ONLY_MAX = ECO_COAST_ONLY_MAX if eb_effective_on else 0.60
         a_pos_max = min(a_pos_max, A_POS_HARD_MAX)
 
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
         if accel_capped < 0.0:
             accel_capped = max(accel_capped, -COAST_ONLY_MAX)
-
-        # ---------- Lead-GO 로깅 ----------
-        if LOG_LEAD_GO and (self._lead_go_t0 >= 0.0) and (self._my_depart_t0 < 0.0) and (v_kph >= 1.0):
-            self._my_depart_t0 = now_s
-            delay = round(self._my_depart_t0 - self._lead_go_t0, 3)
-            if getattr(self, "_leadgo_dir", None) is None: self._leadgo_dir = _ensure_day_dir()
-            _write_jsonl(self._leadgo_dir, "my_depart.jsonl", {
-                "event": "my_depart", "t": now_s, "delay_s": float(delay), "v_kph": float(v_kph),
-                "boost_user_pct": float(boost_pct), "auto_boost_scale": float(getattr(self, "_auto_boost_scale", 1.0)),
-                "city_launch_window": bool(city_launch_window), "go_window": bool(go_window)
-            })
-
-        if LOG_LEAD_GO and (self._lead_go_t0 >= 0.0):
-            if (self._leadgo_sample_last_t < 0.0) or ((now_s - self._leadgo_sample_last_t) >= 0.10):
-                self._leadgo_sample_last_t = now_s;
-                self._leadgo_samples += 1
-                self._leadgo_peak_scaled = max(self._leadgo_peak_scaled, float(scaled_accel))
-                self._leadgo_peak_capped = max(self._leadgo_peak_capped, float(accel_capped))
-                self._leadgo_peak_auto = max(self._leadgo_peak_auto, float(getattr(self, "_auto_boost_scale", 1.0)))
-                if getattr(self, "_leadgo_dir", None) is None: self._leadgo_dir = _ensure_day_dir()
-                _write_jsonl(self._leadgo_dir, "lead_go_samples.jsonl", {
-                    "t": now_s, "dt_from_lead_go": float(now_s - self._lead_go_t0), "v_kph": float(v_kph),
-                    "scaled_accel": float(scaled_accel), "accel_slewed": float(accel_slewed),
-                    "accel_capped": float(accel_capped), "a_pos_max": float(a_pos_max),
-                    "boost_user_pct": float(boost_pct), "accel_gain_coef": float(accel_gain_coef),
-                    "boosting_flag": bool(boosting_ui),
-                    "brake_pedal": bool(brake_pedal), "brake_light": bool(brake_light),
-                    "go_grace_active": bool(go_grace_active),
-                    "intent_go_now": bool(intent_go_now), "intent_go_from_boost": bool(intent_go_from_boost),
-                    "auto_boost_scale": float(getattr(self, "_auto_boost_scale", 1.0)),
-                    "flags": {"city_launch": bool(city_launch_window), "go_window": bool(go_window)}
-                })
-        if LOG_LEAD_GO and (self._lead_go_t0 >= 0.0):
-            end_cond = (v_kph >= 20.0) or ((now_s - self._lead_go_t0) > 5.0)
-            if end_cond:
-                dur = round(now_s - self._lead_go_t0, 3)
-                my_delay = round((self._my_depart_t0 - self._lead_go_t0), 3) if (self._my_depart_t0 >= 0.0) else None
-                boost_used = (float(boost_pct) > 0.0) or (float(self._leadgo_peak_auto) > 1.0)
-                if getattr(self, "_leadgo_dir", None) is None: self._leadgo_dir = _ensure_day_dir()
-                _write_jsonl(self._leadgo_dir, "lead_go_summary.jsonl", {
-                    "event": "lead_go_end", "t": now_s, "dur_s": float(dur),
-                    "my_delay_s": float(my_delay) if my_delay is not None else None,
-                    "peak_scaled_accel": float(self._leadgo_peak_scaled),
-                    "peak_capped_accel": float(self._leadgo_peak_capped),
-                    "peak_auto_boost_scale": float(self._leadgo_peak_auto),
-                    "boost_user_pct": float(boost_pct), "boost_used": bool(boost_used),
-                    "samples": int(self._leadgo_samples), "lead_stop_confirm": bool(self._lead_stop_confirm)
-                })
-                self._lead_go_t0 = -1.0;
-                self._my_depart_t0 = -1.0
-                self._leadgo_sample_last_t = -1.0;
-                self._leadgo_samples = 0
-                self._leadgo_peak_scaled = 0.0;
-                self._leadgo_peak_capped = 0.0;
-                self._leadgo_peak_auto = 1.0
 
         # ---------- 브레이크/제로홀드 (최종 게이팅 개선) ----------
         if brake_pedal:
@@ -1244,17 +1197,54 @@ class Controls:
             accel_capped = max(-0.60, min(0.0, accel_capped))
         else:
             self._eb_last_state = False
-            # 브레이크등 클램프(의도/GO 그레이스 또는 Force-GO면 해제)
+
+            # [PATCH] 브레이크등 클램프 완화: 저속에서 속도오차/플래너 push가 있으면 풀어줌
             if brake_light and (not (go_grace_active or intent_go_now or intent_go_from_boost)) \
                     and (not (go_window or self._under_asst_on or city_launch_window)):
-                accel_capped = max(-0.60, min(0.0, accel_capped))
+                allow_release = False
+                if v_target_kph is not None and (v_target_kph - v_kph) > BRAKE_LIGHT_CLAMP_KPH_ERR:
+                    allow_release = True
+                if raw_accel_in is not None and raw_accel_in > PLANNER_PUSH_TH:
+                    allow_release = True
+                if not (allow_release and (v_kph < 8.0)):
+                    accel_capped = max(-0.60, min(0.0, accel_capped))
             else:
                 intent_go = ((v_target_kph is not None and (v_target_kph - v_kph) > 1.0) or
                              (lead_present and (v_rel is not None and v_rel > 0.05)) or
                              go_window or city_launch_window or self._under_asst_on)
-                if (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= 0.35):
+                # [PATCH] zero-hold 창 단축 + 최소 양(+)가속 보장
+                if (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= ZERO_HOLD_S):
                     if is_highway or (not intent_go):
-                        if accel_capped > 0.0: accel_capped = min(accel_capped, zero_hold_plus)
+                        if accel_capped > 0.0:
+                            accel_capped = min(accel_capped, max(zero_hold_plus, MIN_POS_AFTER_RELEASE))
+
+        # [PATCH] Stall-Kicker: 의도 있는데 near-zero 가속이 지속되면 1.0s 동안 가속/jerk 하한 보강
+        near_zero_accel = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
+        intent_go_flag = (
+                (controls_enabled and v_target_kph is not None and (v_target_kph - v_kph) > 1.0) or
+                (raw_accel_in is not None and raw_accel_in > 0.03) or
+                go_window or city_launch_window or self._under_asst_on
+        )
+        if (not brake_pedal) and near_zero_accel and intent_go_flag and (v_kph < STALL_KICK_MIN_SPEED):
+            if self._stall_kick_t0 < 0.0:
+                self._stall_kick_t0 = now_s
+            if (now_s - self._stall_kick_t0) >= STALL_KICK_DEBOUNCE:
+                if self._stall_kicked_t0 < 0.0:
+                    self._stall_kicked_t0 = now_s
+                    # GO 창 강제 진입(기존 로직 재사용)
+                    self._go_after_lead_active = True
+                    self._go_active_t0 = now_s
+                # 킥 윈도우 동안 jerk 하한/pos-cap/가속 하한 보강
+                if (now_s - self._stall_kicked_t0) <= STALL_KICK_WINDOW:
+                    jerk_floor = max(jerk_floor, STALL_KICK_JERK_FLOOR)
+                    a_pos_max = min(A_POS_HARD_MAX, max(a_pos_max, 1.25))
+                    accel_capped = max(accel_capped, STALL_KICK_MIN_ACCEL)
+                else:
+                    self._stall_kicked_t0 = -1.0
+        else:
+            self._stall_kick_t0 = -1.0
+            if (self._stall_kicked_t0 >= 0.0) and (brake_pedal or not intent_go_flag):
+                self._stall_kicked_t0 = -1.0
 
         # ---------- UI 힌트/하트비트 ----------
         target_norm = 0.0
@@ -1271,20 +1261,15 @@ class Controls:
             status = "속도부족 보조 활성(언더스피드 보조 활성)"
 
         if bool(self._go_after_lead_active):
-            target_norm = max(target_norm, 1.27);
+            target_norm = max(target_norm, 1.29);
             status = "앞차 출발 추종 활성"
-        # eb_go_release_active UI 제거
-        # lead_present : 레이더/플래너에서 앞차가 잡혀 있을 때 True.
-        #elif (v_kph < 1.0) and lead_present and self._lead_stop_confirm and (not brake_pedal):
         elif (v_kph < 1.0) and self._lead_stop_confirm and (not brake_pedal):
             target_norm = max(target_norm, 1.05);
             status = "출발 준비"
         elif gap_coast_on:
             status = "간격 여유 코스팅"
-        # NEW: GO 창이 끝나고( self._go_after_lead_active=False ) 25km/h 이상 일반 주행일 때
-        #      사용자 가속 부스트(-20%~+20%)의 영향이 반영되는 상태 라벨
-        elif (not self._go_after_lead_active) and (v_kph >= 25.0) \
-                and (not city_launch_window) and (not self._under_asst_on):
+        elif (not self._go_after_lead_active) and (v_kph >= 25.0) and (not city_launch_window) and (
+        not self._under_asst_on):
             target_norm = max(target_norm, 1.25);
             status = "일반 주행"
 
@@ -1308,11 +1293,9 @@ class Controls:
         _assign_attr(self, "comma_pedal_target_raw", float(target_norm))  # new(raw)
         _assign_attr(self, "commaPedalStatus", status)
 
-        # 퍼센트(0~150)
         pct = int(round(min(150.0, max(0.0, target_norm * 100.0))))
         _assign_attr(self, "comma_pedal_target_pct", int(pct))
 
-        # Params 하트비트: 0.30s마다 재기록
         heartbeat_due = (getattr(self, "_ui_params_last_put_t", -1.0) < 0.0) or \
                         ((now_s - getattr(self, "_ui_params_last_put_t", 0.0)) >= 0.30)
 
@@ -1337,20 +1320,13 @@ class Controls:
         def _stall_write(fname, data):
             if LOG_ACCEL_ZERO: _write_jsonl(getattr(self, "_stall_log_dir", None), fname, data)
 
-        STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
-        intent_go_flag = (
-                (controls_enabled and v_target_kph is not None and (v_target_kph - v_kph) > 1.0) or
-                (raw_accel_in > 0.03) or go_window or city_launch_window or self._under_asst_on
-        )
-        near_zero_accel = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
-        stall_now = (near_zero_accel and intent_go_flag and (not brake_pedal))
-        zero_hold_window = (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= 0.35)
+        zero_hold_window = (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= 0.35)  # 로깅은 기존 기준 유지
 
         snap = {
             "t": now_s, "is_highway": bool(is_highway), "v_kph": float(v_kph),
             "v_target": float(v_target_kph) if v_target_kph is not None else None,
             "EB_on": bool(engine_brake_on), "raw_in": float(raw_accel_in),
-            "scaled": float(scaled_accel), "slewed": float(accel_slewed), "capped": float(accel_capped),
+            "scaled": float(scaled_accel), "slewed": float(prev + (accel_slewed - prev)), "capped": float(accel_capped),
             "a_max": float(a_max), "a_pos_max": float(a_pos_max), "a_neg_max": float(a_neg_max),
             "jerk_floor": float(jerk_floor), "jerk_max": float(jerk_max),
             "launch": bool(city_launch_window), "go_window": bool(go_window),
@@ -1361,43 +1337,49 @@ class Controls:
             "go_grace_active": bool(go_grace_active)
         }
 
-        if LOG_ACCEL_ZERO and stall_now and not getattr(self, "_stall_active", False):
-            self._stall_log_dir = _ensure_stall_dir();
-            self._stall_active = True;
-            self._stall_t0 = now_s
+        if LOG_ACCEL_ZERO:
+            # stall_now 재계산(최종 accel_capped 기준)
+            near_zero_accel_log = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
+            stall_now_log = (near_zero_accel_log and intent_go_flag and (not brake_pedal))
+            if stall_now_log and not getattr(self, "_stall_active", False):
+                self._stall_log_dir = _ensure_stall_dir();
+                self._stall_active = True;
+                self._stall_t0 = now_s
+            if getattr(self, "_stall_active", False):
+                try:
+                    if hasattr(self, "_tag_stall_causes") and callable(self._tag_stall_causes):
+                        causes = self._tag_stall_causes(
+                            is_highway=is_highway, city_launch_window=city_launch_window, brake_now=brake_pedal,
+                            engine_brake_on=engine_brake_on, zero_hold_plus=zero_hold_plus,
+                            eb_release_t=self._eb_release_t,
+                            now_s=now_s, after_gain=raw_accel_in * final_gain, tr_ctrl_bias=0.0,
+                            after_bias=scaled_accel,
+                            scaled_accel=scaled_accel, accel_slewed=accel_slewed, accel_capped=accel_capped,
+                            a_max=a_max, a_pos_max=a_pos_max, a_neg_max=a_neg_max, COAST_ONLY_MAX=0.60,
+                            jerk_floor=jerk_floor, jerk_max=jerk_max, soft_gain_pre=soft_gain_pre,
+                            EB_RESUME_FLOOR=EB_RESUME_FLOOR, launch_floor=launch_floor,
+                            desired_tr=desired_tr, tr_s=tr_s if 'tr_s' in locals() else None,
+                            tr_error=None, lead_sticky=bool(lead_present),
+                            under_asst_on=self._under_asst_on, boost_pct=boost_pct, eb_level=eb_level
+                        )
+                    else:
+                        causes = None
+                except Exception:
+                    causes = None
 
-        if LOG_ACCEL_ZERO and getattr(self, "_stall_active", False):
-            causes = None
-            try:
-                if hasattr(self, "_tag_stall_causes") and callable(self._tag_stall_causes):
-                    causes = self._tag_stall_causes(
-                        is_highway=is_highway, city_launch_window=city_launch_window, brake_now=brake_pedal,
-                        engine_brake_on=engine_brake_on, zero_hold_plus=zero_hold_plus, eb_release_t=self._eb_release_t,
-                        now_s=now_s, after_gain=raw_accel_in * final_gain, tr_ctrl_bias=0.0, after_bias=scaled_accel,
-                        scaled_accel=scaled_accel, accel_slewed=accel_slewed, accel_capped=accel_capped,
-                        a_max=a_max, a_pos_max=a_pos_max, a_neg_max=a_neg_max, COAST_ONLY_MAX=0.60,
-                        jerk_floor=jerk_floor, jerk_max=jerk_max, soft_gain_pre=soft_gain_pre,
-                        EB_RESUME_FLOOR=EB_RESUME_FLOOR, launch_floor=launch_floor,
-                        desired_tr=desired_tr, tr_s=tr_s if 'tr_s' in locals() else None,
-                        tr_error=None, lead_sticky=bool(lead_present),
-                        under_asst_on=self._under_asst_on, boost_pct=boost_pct, eb_level=eb_level
-                    )
-            except Exception:
-                causes = None
+                _stall_write("accel_zero_snapshots.jsonl", snap)
+                rec = dict(snap)
+                if causes is not None: rec["causes"] = causes
+                _stall_write("accel_zero_causes.jsonl", rec)
 
-            rec = dict(snap)
-            if causes is not None: rec["causes"] = causes
-            _stall_write("accel_zero_snapshots.jsonl", snap)
-            _stall_write("accel_zero_causes.jsonl", rec)
-
-        if LOG_ACCEL_ZERO and getattr(self, "_stall_active", False) and not stall_now:
-            dur = max(0.0, now_s - (getattr(self, "_stall_t0", now_s)))
-            rec = dict(snap);
-            rec["stall_duration_s"] = dur
-            _stall_write("accel_zero_stall_end.jsonl", rec)
-            self._stall_active = False;
-            self._stall_t0 = -1.0;
-            self._stall_log_dir = None
+            if getattr(self, "_stall_active", False) and not stall_now_log:
+                dur = max(0.0, now_s - (getattr(self, "_stall_t0", now_s)))
+                rec = dict(snap);
+                rec["stall_duration_s"] = dur
+                _stall_write("accel_zero_stall_end.jsonl", rec)
+                self._stall_active = False;
+                self._stall_t0 = -1.0;
+                self._stall_log_dir = None
 
         # ---------- APPLY ----------
         actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
