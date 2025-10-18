@@ -876,13 +876,25 @@ class Controls:
                     })
                 self._lead_go_t0 = now_s
 
-        if (self._go_detect_t0 >= 0.0) and ((now_s - self._go_detect_t0) >= 0.03) and (v_kph <= 8.0) and (
-        not self._go_after_lead_active):
-            self._go_after_lead_active = True;
+        # (상단 파라미터 로더 근처에 추가)
+        GO_DEBOUNCE_S = _get_float_param("GoDebounceS", 0.01)  # 0.03 → 0.01 (10ms)
+        GO_ENTRY_MAX_KPH = _get_float_param("GoEntryMaxKph", 10.0)  # 진입 허용 속도 8 → 10km
+
+        # 정지/준정지에서는 디바운스 0으로 즉시 진입
+        eff_debounce = 0.0 if v_kph <= 2.0 else GO_DEBOUNCE_S
+
+        # ---------- GO 창 진입 ----------
+        if (self._go_detect_t0 >= 0.0) \
+                and ((now_s - self._go_detect_t0) >= eff_debounce) \
+                and (v_kph <= GO_ENTRY_MAX_KPH) \
+                and (not self._go_after_lead_active):
+            self._go_after_lead_active = True
             self._go_active_t0 = now_s
+
+        # ---------- GO 창 종료 (기존 그대로 유지) ----------
         if self._go_after_lead_active and (((now_s - self._go_active_t0) > 3.0) or (v_kph > 25.0)):
-            self._go_after_lead_active = False;
-            self._go_detect_t0 = -1.0;
+            self._go_after_lead_active = False
+            self._go_detect_t0 = -1.0
             self._go_active_t0 = -1.0
 
         if d_rel is not None: self._lead_drel_prev = float(d_rel)
@@ -1261,15 +1273,23 @@ class Controls:
             status = "속도부족 보조 활성(언더스피드 보조 활성)"
 
         if bool(self._go_after_lead_active):
-            target_norm = max(target_norm, 1.25);
+            target_norm = max(target_norm, 1.30);
             status = "앞차 출발 추종 활성"
         # eb_go_release_active UI 제거
         # lead_present : 레이더/플래너에서 앞차가 잡혀 있을 때 True.
-        elif (v_kph < 1.0) and lead_present and self._lead_stop_confirm and (not brake_pedal):
+        #elif (v_kph < 1.0) and lead_present and self._lead_stop_confirm and (not brake_pedal):
+        elif (v_kph < 1.0) and self._lead_stop_confirm and (not brake_pedal):
             target_norm = max(target_norm, 1.05);
             status = "출발 준비"
         elif gap_coast_on:
             status = "간격 여유 코스팅"
+        # NEW: GO 창이 끝나고( self._go_after_lead_active=False ) 25km/h 이상 일반 주행일 때
+        #      사용자 가속 부스트(-20%~+20%)의 영향이 반영되는 상태 라벨
+        elif (not self._go_after_lead_active) and (v_kph >= 25.0) \
+                and (not city_launch_window) and (not self._under_asst_on):
+            target_norm = max(target_norm, 1.25);
+            status = "일반 주행"
+
 
         if accel_capped > 0.10:
             bump = min(0.25, 0.40 * max(0.0, accel_capped) / max(0.10, a_pos_max))
@@ -1483,16 +1503,28 @@ class Controls:
 
         # ==================== 커브 속도 계산 [START] ====================== #
         self.cal_curve_speed(sm, vEgo, frame)
-        if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
-            # 커브 구간: 현재 속도(kph)에서 -10 km/h로 크루즈 셋팅 (PSK)
-            cur_kph    = vEgo * CV.MS_TO_KPH
-            target_kph = max(cur_kph - 10.0, 0.0)
-            # (옵션) 곡률 안전속도 상한을 넘지 않도록 하려면 아래 한 줄을 사용하세요.
-            # target_kph = min(target_kph, self.curve_speed_ms * CV.MS_TO_KPH)
+
+        cur_kph = float(vEgo * CV.MS_TO_KPH)  # 현재 주행속도 [km/h]
+        curve_kph = float(self.curve_speed_ms * CV.MS_TO_KPH)  # 커브 안전속도 [km/h], 255.0는 센티널
+
+        # 커브 ‘활성’ 조건: 센티널(255) 제외 + 최소 임계 이상에서만 동작
+        curve_active = (
+                np.isfinite(self.curve_speed_ms) and
+                (self.curve_speed_ms < 254.0) and  # 255.0은 "제한 없음" 센티널
+                (self.curve_speed_ms >= MIN_CURVE_SPEED)  # 단위: m/s
+        )
+
+        if self.slow_on_curves and SLOW_ON_CURVES and curve_active and (vEgo >= MIN_CURVE_SPEED):
+            # 요구사항: 현재속도 기준 -10 km/h 로 크루즈 제한
+            target_kph = max(cur_kph - 10.0, MIN_SET_SPEED_KPH)  # 최저 크루즈 속도 하한 적용
+            # (선택) 커브 안전속도를 절대 넘지 않게 하려면 아래 한 줄 주석 해제
+            # target_kph = min(target_kph, curve_kph)
+
             max_speed_clu = self.kph_to_clu(target_kph)
             curv_limit = int(max_speed_clu)
         else:
             max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
+        # ==================== 커브 속도 계산 [END] ====================== #
 
         rl = road_speed_limiter.roadLimitSpeed
         if rl is not None:
