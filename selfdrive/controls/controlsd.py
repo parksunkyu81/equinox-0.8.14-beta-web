@@ -539,7 +539,7 @@ class Controls:
             }
         }
     # ======================== EB 함수 시작 ================================== #
-    def apply_engine_brake_level(self, actuators, is_highway: bool, dt: float = 0.02):
+    def apply_engine_brake_level(self, actuators, is_highway: bool, v_kph: float, dt: float = 0.02):
         """
         v3+: SNG 즉시반응 + UI 하트비트 + >100% 표시 + GO 민감도/부스트 체감 보강 + 브레이크등 그레이스(확장)
 
@@ -1273,7 +1273,7 @@ class Controls:
             status = "속도부족 보조 활성(언더스피드 보조 활성)"
 
         if bool(self._go_after_lead_active):
-            target_norm = max(target_norm, 1.30);
+            target_norm = max(target_norm, 1.27);
             status = "앞차 출발 추종 활성"
         # eb_go_release_active UI 제거
         # lead_present : 레이더/플래너에서 앞차가 잡혀 있을 때 True.
@@ -1289,7 +1289,6 @@ class Controls:
                 and (not city_launch_window) and (not self._under_asst_on):
             target_norm = max(target_norm, 1.25);
             status = "일반 주행"
-
 
         if accel_capped > 0.10:
             bump = min(0.25, 0.40 * max(0.0, accel_capped) / max(0.10, a_pos_max))
@@ -1996,8 +1995,13 @@ class Controls:
                     actuators.accel *= 0.90  # 10% 감소
                     self.comma_pedal *= 0.90  # 10% 감소"""
 
-            self.apply_engine_brake_level(actuators, is_highway=bool(self.sm['roadLimitSpeed'].isHighway), dt=0.02)
-
+            # 호출부
+            self.apply_engine_brake_level(
+                actuators,
+                is_highway=bool(self.sm['roadLimitSpeed'].isHighway),
+                v_kph=float(CS.vEgo * 3.6),
+                dt=0.02
+            )
             # 엔진브레이크 적용 accel = 0.0 (20250908)
             """if bool(self.sm['dynamicFollowData'].engineBrake):
                 if int(Params().get("EngineBrakeLevel", encoding="utf8")) == 0:
