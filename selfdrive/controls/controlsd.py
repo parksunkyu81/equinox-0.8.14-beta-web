@@ -1099,7 +1099,13 @@ class Controls:
                     "under_kph": float(under_kph), "ratio": float(ratio),
                     "boost": {"user_pct": float(boost_pct),
                               "auto_scale": float(getattr(self, "_auto_boost_scale", 1.0))},
-                    "flags": {"EB_on": bool(engine_brake_on), "under_asst": True}
+                    "flags": {"EB_on": bool(engine_brake_on), "under_asst": True},
+                    # --- 🟢 추가: 오르막 관련 로그 필드 ---
+                    "pitch_deg": round(float(pitch_deg), 2),  # 실시간 pitch 각도 (°)
+                    "is_uphill": bool(is_uphill),  # 오르막 여부
+                    "uphill_trigger": bool(uphill_trigger),  # 오르막 트리거로 언더어시스트 켜졌는지 여부
+                    "pos_acc_intent": bool(pos_acc_intent)  # 가속 의도 확인(디버그)
+
                 })
         if LOG_UNDER_ASST and (not self._under_asst_on) and under_prev:
             dur = max(0.0, now_s - (self._under_session_t0 if self._under_session_t0 >= 0 else now_s))
@@ -1393,13 +1399,7 @@ class Controls:
             "boost_pct": float(boost_pct), "auto_boost": float(getattr(self, "_auto_boost_scale", 1.0)),
             "ui_status": status, "ui_target_norm": float(target_norm),
             "brake_pedal": bool(brake_pedal), "brake_light": bool(brake_light),
-            "go_grace_active": bool(go_grace_active),
-
-            # --- 🟢 추가: 오르막 관련 로그 필드 ---
-            "pitch_deg": round(float(pitch_deg), 2),  # 실시간 pitch 각도 (°)
-            "is_uphill": bool(is_uphill),  # 오르막 여부
-            "uphill_trigger": bool(uphill_trigger),  # 오르막 트리거로 언더어시스트 켜졌는지 여부
-            "pos_acc_intent": bool(pos_acc_intent)   # 가속 의도 확인(디버그)
+            "go_grace_active": bool(go_grace_active)
         }
 
         if LOG_ACCEL_ZERO:
@@ -1532,34 +1532,9 @@ class Controls:
         #    min_curve_speed = float((CS.vEgo * 3.6) - 10.)  # km 변환
 
         self.cal_curve_speed(sm, vEgo, frame)
-
-        # --- 고속도로 우선 감속 로직 ---
-        is_highway = bool(self.sm['roadLimitSpeed'].isHighway)
-        current_kph = vEgo * CV.MS_TO_KPH
-
-        if is_highway:
-            if current_kph >= 70.0:
-                # 고속도로 + 70km/h 이상 → 크루즈 -15km/h
-                target_kph = max(self.v_cruise_kph - 15.0, MIN_SET_SPEED_KPH)
-            else:
-                # 고속도로 + 70km/h 미만 → 55km/h로 고정
-                target_kph = max(55.0, MIN_SET_SPEED_KPH)
-
-            max_speed_clu = self.kph_to_clu(target_kph)
+        if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
+            max_speed_clu = min(self.v_cruise_kph * CV.KPH_TO_MS, self.curve_speed_ms) * self.speed_conv_to_clu
             curv_limit = int(max_speed_clu)
-
-        # --- 일반도로 (기존 커브 감속 유지) ---
-        elif self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
-            # 기존: 커브 감속 → 55km/h
-            target_kph = max(55.0, MIN_SET_SPEED_KPH)
-
-            # (옵션: 커브 안전속도 상한 적용하려면 아래 주석 해제)
-            # target_kph = min(target_kph, self.curve_speed_ms * CV.MS_TO_KPH)
-
-            max_speed_clu = self.kph_to_clu(target_kph)
-            curv_limit = int(max_speed_clu)
-
-        # 기본 유지
         else:
             max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
 
