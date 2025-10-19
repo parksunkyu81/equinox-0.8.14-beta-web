@@ -1671,6 +1671,7 @@ class Controls:
         # ===== 3) 커브 제한 적용 (소프트밴드로 부드럽게) → 클러스터 단위 계산 =====
         if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
             # 소프트밴드(km/h): 60→120km/h에서 6→9
+            v_kph_now = vEgo * CV.MS_TO_KPH
             softband_kph = interp(v_kph_now, [60.0, 80.0, 100.0, 120.0], [6.0, 7.0, 8.0, 9.0])
             curve_limit_ms = float(self.curve_speed_ms + softband_kph * CV.KPH_TO_MS)
 
