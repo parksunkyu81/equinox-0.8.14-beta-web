@@ -971,6 +971,7 @@ class Controls:
             scaled_accel = pos + neg
 
         # ---------- Under-speed ----------
+        # ---------- Under-speed (언더스피드) + Uphill 보정 통합 ----------
         def _controls_enabled():
             try:
                 cs = self.sm.get('controlsState', None)
@@ -987,32 +988,75 @@ class Controls:
         standstill_like = (v_kph < 2.0)
         debounce_ok = ((now_s - getattr(self, "_under_last_end_t", -10.0)) >= 2.0)
 
+        # ----------------- 여기서 언덕(오르막) 정보 읽기 -----------------
+        # liveLocationKalman.orientationNED: [roll, pitch, yaw] (rad)인 경우가 많음.
+        try:
+            kalman = self.sm.get('liveLocationKalman', None)
+            if kalman is not None and len(kalman.orientationNED.value) > 1:
+                pitch_rad = float(kalman.orientationNED.value[1])
+            else:
+                pitch_rad = 0.0
+        except Exception:
+            pitch_rad = 0.0
+
+        # rad -> deg
+        pitch_deg = pitch_rad * CV.RAD_TO_DEG
+
+        # 튜닝 파라미터 (Params에서 읽도록 함)
+        UPHILL_PITCH_DEG = 1.5        # 기본: 1.5도
+        UPHILL_MIN_UNDER_KPH = 1.0    # 오르막일 때 허용 최소 gap(kph)
+        UPHILL_MAX_VKPH = 40.0        # 이 속도 이상이면 오르막 보정 무시
+
+        # pitch 부호는 플랫폼에 따라 다를 수 있음: 여기서는 pitch_deg >= threshold 를 오르막으로 간주
+        is_uphill = (pitch_deg >= UPHILL_PITCH_DEG) and (v_kph <= UPHILL_MAX_VKPH)
+
+        # 기존 언더스피드 지표 계산 (로컬로 계산하여 위치 독립)
         under_kph = max(0.0, float(v_target_kph or 0.0) - float(v_kph))
         ratio = under_kph / max(1.0, float(v_target_kph or 0.0))
+
+        # 원래 기준 값들 (상수)
         SEVERE_KPH, SEVERE_RATIO = 5.0, 0.12
         MILD_KPH, MILD_RATIO = 2.0, 0.06
+
+        # 기본 trigger(원래 로직)
         trigger = (under_kph >= MILD_KPH) and (ratio >= MILD_RATIO)
         severe = (under_kph >= SEVERE_KPH) or (ratio >= SEVERE_RATIO)
         delay_s = 0.7 if severe else 1.2
 
+        # 오르막 보정: 오르막이면 작은 under_kph도 트리거로 허용
+        uphill_trigger = False
+        if is_uphill:
+            uphill_trigger = (
+                    (under_kph >= UPHILL_MIN_UNDER_KPH) or
+                    ((v_target_kph is None) and lead_present and (v_rel is not None) and (v_rel > 0.05))
+            )
+
+        # 결합: 기존 trigger OR uphill_trigger
+        trigger = trigger or uphill_trigger
+
+        # 특수 케이스: v_target_kph가 없고 앞차가 가는 경우(원래 코드와 동일한 보정)
         if (v_target_kph is None) and lead_present and (v_rel is not None) and (v_rel > 0.05) and (v_kph < 20.0):
             trigger = True;
             severe = True;
             delay_s = 0.7
 
+        # 기존의 활성화/비활성화 조건 유지
         if (not controls_enabled) or (not valid_target and v_target_kph is not None) or standstill_like or (
         not debounce_ok):
-            if v_target_kph is not None: trigger = False
+            if v_target_kph is not None:
+                trigger = False
 
         under_prev = bool(self._under_asst_on)
         if trigger:
             if self._under_asst_t0 < 0.0: self._under_asst_t0 = now_s
-            if (now_s - self._under_asst_t0) >= delay_s: self._under_asst_on = True
+            if (now_s - self._under_asst_t0) >= delay_s:
+                self._under_asst_on = True
         else:
             self._under_asst_t0 = -1.0
             if under_kph < 0.8 or (not valid_target and v_target_kph is not None) or standstill_like or (
             not controls_enabled):
-                if self._under_asst_on: self._under_last_end_t = now_s
+                if self._under_asst_on:
+                    self._under_last_end_t = now_s
                 self._under_asst_on = False
 
         # 언더 로깅
@@ -1261,15 +1305,15 @@ class Controls:
             status = "속도부족 보조 활성(언더스피드 보조 활성)"
 
         if bool(self._go_after_lead_active):
-            target_norm = max(target_norm, 1.29);
+            target_norm = max(target_norm, 1.30);
             status = "앞차 출발 추종 활성"
         elif (v_kph < 1.0) and self._lead_stop_confirm and (not brake_pedal):
             target_norm = max(target_norm, 1.05);
             status = "출발 준비"
         elif gap_coast_on:
             status = "간격 여유 코스팅"
-        elif (not self._go_after_lead_active) and (v_kph >= 25.0) and (not city_launch_window) and (
-        not self._under_asst_on):
+        elif (not self._go_after_lead_active) and (v_kph >= 25.0) and \
+                (not city_launch_window) and (not self._under_asst_on):
             target_norm = max(target_norm, 1.25);
             status = "일반 주행"
 
@@ -1334,7 +1378,12 @@ class Controls:
             "boost_pct": float(boost_pct), "auto_boost": float(getattr(self, "_auto_boost_scale", 1.0)),
             "ui_status": status, "ui_target_norm": float(target_norm),
             "brake_pedal": bool(brake_pedal), "brake_light": bool(brake_light),
-            "go_grace_active": bool(go_grace_active)
+            "go_grace_active": bool(go_grace_active),
+
+            # --- 🟢 추가: 오르막 관련 로그 필드 ---
+            "pitch_deg": round(float(pitch_deg), 2),  # 실시간 pitch 각도 (°)
+            "is_uphill": bool(is_uphill),  # 오르막 여부
+            "uphill_trigger": bool(uphill_trigger)  # 오르막 트리거로 언더어시스트 켜졌는지 여부
         }
 
         if LOG_ACCEL_ZERO:
