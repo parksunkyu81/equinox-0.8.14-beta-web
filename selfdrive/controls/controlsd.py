@@ -577,11 +577,19 @@ class Controls:
         MIN_POS_AFTER_RELEASE = 0.22  # 브레이크 해제 직후 최소 양(+)가속 보장
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02  # near-zero accel 범위
-        STALL_KICK_DEBOUNCE = 0.6  # 멈춤 지속 시간(초) 넘으면 킥 발동
-        STALL_KICK_WINDOW = 1.0  # 킥 유지 시간(초)
-        STALL_KICK_MIN_SPEED = 15.0  # 킥은 저속에서만
-        STALL_KICK_MIN_ACCEL = 0.32  # 킥 시 최소 양(+)가속 하한
-        STALL_KICK_JERK_FLOOR = 1.40  # 킥 시 jerk 하한 상향
+        # 기존(저속) 킥 파라미터
+        STALL_KICK_DEBOUNCE_LOW = 0.6
+        STALL_KICK_WINDOW_LOW = 1.0
+        STALL_KICK_MIN_SPEED = 15.0  # 저속 킥 적용 상한
+        STALL_KICK_MIN_ACCEL_LOW = 0.32
+        STALL_KICK_JERK_FLOOR_LOW = 1.40
+        # 확장(중속) 킥 파라미터 (≤60 km/h)
+        STALL_KICK_DEBOUNCE_MID = 0.8
+        STALL_KICK_WINDOW_MID = 0.8
+        STALL_KICK_MAX_SPEED = 60.0  # 중속 킥 적용 상한
+        STALL_KICK_MIN_ACCEL_MID = 0.20
+        STALL_KICK_JERK_FLOOR_MID = 1.20
+
         STALL_A_POS_HARD_MAX = 1.90  # 기존 하드 캡과 동일
 
         UI_COMMA_PDEDAL_MAX = 1.30  # 기본 1.30, 콤마 페달 130% 이상 보이게 설정
@@ -749,6 +757,9 @@ class Controls:
         except:
             import time as _time
             now_s = _to_float(_time.monotonic(), 0.0)
+
+        # ---- guard defaults used later in logging ----
+        intent_go_flag = False
 
         # ---------- 브레이크(분리 판정) ----------
         def _brake_pedal_now():
@@ -1385,68 +1396,77 @@ class Controls:
                         if accel_capped > 0.0:
                             accel_capped = min(accel_capped, max(zero_hold_plus, MIN_POS_AFTER_RELEASE))
 
-        # [PATCH] Stall-Kicker: 의도 있는데 near-zero 가속이 지속되면 1.0s 동안 가속/jerk 하한 보강
+        # [PATCH] Stall-Kicker 확장:
+        #  - 저속(≤15km/h): 기존 강한 킥 유지
+        #  - 중속(≤60km/h): 안전 가드 하에 완만한 킥 적용
         near_zero_accel = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
-        intent_go_flag = (
-                (controls_enabled and v_target_kph is not None and (v_target_kph - v_kph) > 1.0) or
-                (raw_accel_in is not None and raw_accel_in > 0.03) or
-                go_window or city_launch_window or self._under_asst_on
+        # 수요가 확실할 때만 (속도오차/플래너/GO/언더어시스트)
+        demand_go_strong = (
+            (controls_enabled and v_target_kph is not None and (v_target_kph - v_kph) >= 3.0) or
+            (raw_accel_in is not None and raw_accel_in > 0.03) or
+            go_window or city_launch_window or self._under_asst_on
         )
-        if (not brake_pedal) and near_zero_accel and intent_go_flag and (v_kph < STALL_KICK_MIN_SPEED):
+        if (not brake_pedal) and near_zero_accel and demand_go_strong and (v_kph <= STALL_KICK_MAX_SPEED):
+            # 영역별 파라미터 선택
+            if v_kph < STALL_KICK_MIN_SPEED:
+                _deb, _win = STALL_KICK_DEBOUNCE_LOW, STALL_KICK_WINDOW_LOW
+                _jerk_floor, _min_acc = STALL_KICK_JERK_FLOOR_LOW, STALL_KICK_MIN_ACCEL_LOW
+                _pos_cap_floor = 1.25
+            else:
+                _deb, _win = STALL_KICK_DEBOUNCE_MID, STALL_KICK_WINDOW_MID
+                _jerk_floor, _min_acc = STALL_KICK_JERK_FLOOR_MID, STALL_KICK_MIN_ACCEL_MID
+                _pos_cap_floor = 1.10
+
             if self._stall_kick_t0 < 0.0:
                 self._stall_kick_t0 = now_s
-            if (now_s - self._stall_kick_t0) >= STALL_KICK_DEBOUNCE:
+            if (now_s - self._stall_kick_t0) >= _deb:
                 if self._stall_kicked_t0 < 0.0:
                     self._stall_kicked_t0 = now_s
                     # GO 창 강제 진입(기존 로직 재사용)
                     self._go_after_lead_active = True
                     self._go_active_t0 = now_s
                 # 킥 윈도우 동안 jerk 하한/pos-cap/가속 하한 보강
-                if (now_s - self._stall_kicked_t0) <= STALL_KICK_WINDOW:
-                    jerk_floor = max(jerk_floor, STALL_KICK_JERK_FLOOR)
-                    a_pos_max = min(A_POS_HARD_MAX, max(a_pos_max, 1.25))
-                    accel_capped = max(accel_capped, STALL_KICK_MIN_ACCEL)
+                if (now_s - self._stall_kicked_t0) <= _win:
+                    jerk_floor = max(jerk_floor, _jerk_floor)
+                    a_pos_max = min(A_POS_HARD_MAX, max(a_pos_max, _pos_cap_floor))
+                    accel_capped = max(accel_capped, _min_acc)
                 else:
                     self._stall_kicked_t0 = -1.0
         else:
             self._stall_kick_t0 = -1.0
-            if (self._stall_kicked_t0 >= 0.0) and (brake_pedal or not intent_go_flag):
+            if (self._stall_kicked_t0 >= 0.0) and (brake_pedal or not demand_go_strong):
                 self._stall_kicked_t0 = -1.0
 
         # ---------- UI 힌트/하트비트 ----------
         target_norm = 0.0
         status = "대기 상태"
 
+        # 상태 라벨은 유지하되, 게이지는 '실제 최종 가속 명령' 비율로 표기
         if city_launch_window:
-            target_norm = max(target_norm, 1.20)
             status = "도심 출발 모드"
         elif self._hw_eb_resume_active and is_highway:
-            target_norm = max(target_norm, 1.08)
             status = "고속도로 엔진브레이크 재개 활성"
         elif self._under_asst_on:
-            # 오르막 전용 표기(평지/내리막에선 켜지지 않음)
-            target_norm = max(target_norm, 1.05 if (1.0 + 0.02 * boost_pct) >= 1.0 else 1.00)
             status = "오르막 언더스피드 보조 활성"
-
-        # 앞차 존재 시에도 GO 상태 라벨/타깃 적용
-        if bool(self._go_after_lead_active) or bool(lead_present):
-            target_norm = max(target_norm, 1.28)
+        elif bool(self._go_after_lead_active) or bool(lead_present):
             status = "앞차 출발 추종 활성"
         elif (v_kph < 1.0) and self._lead_stop_confirm and (not brake_pedal):
-            target_norm = max(target_norm, 1.05)
             status = "출발 준비"
         elif gap_coast_on:
             status = "간격 여유 코스팅"
-        elif (not self._go_after_lead_active) and (v_kph >= 25.0) and \
-                (not city_launch_window) and (not self._under_asst_on):
-            target_norm = max(target_norm, 1.25)
+        else:
             status = "일반 주행"
 
-        if accel_capped > 0.10:
-            bump = min(0.25, 0.40 * max(0.0, accel_capped) / max(0.10, a_pos_max))
-            target_norm = max(target_norm, 1.00 + bump)
-
-        target_norm = min(max(target_norm, 0.0), UI_COMMA_PDEDAL_MAX)
+        # === 게이지 계산: 최종 명령 비율 기반 ===
+        # cmd_norm: 최종 가속 / (가속 상한) → 0.0~1.0
+        cmd_norm = 0.0
+        if a_pos_max > 1e-6:
+            cmd_norm = max(0.0, float(accel_capped)) / max(0.10, float(a_pos_max))
+        # UI target_norm은 1.00을 기준으로, 가속이 있을수록 최대 1.30까지 상승
+        target_norm = min(UI_COMMA_PDEDAL_MAX, 1.00 + 0.30 * min(1.0, cmd_norm))
+        # 아주 작은 명령이면 상태도 명확히
+        if cmd_norm < 0.05 and not (bool(self._go_after_lead_active) or city_launch_window):
+            status = "가속 명령 없음(플래너)"
 
         def _assign_attr(obj, name, value):
             try:
@@ -1458,11 +1478,13 @@ class Controls:
         changed = (getattr(self, "_last_comma_pedal_status", None) != status) or \
                   (getattr(self, "_last_comma_pedal_target", None) != float(target_norm))
 
-        _assign_attr(self, "comma_pedal_target", float(target_norm))  # legacy(raw)
-        _assign_attr(self, "comma_pedal_target_raw", float(target_norm))  # new(raw)
+        _assign_attr(self, "comma_pedal_target", float(target_norm))      # 0.00~1.30
+        _assign_attr(self, "comma_pedal_target_raw", float(target_norm))  # 동일
         _assign_attr(self, "commaPedalStatus", status)
 
-        pct = int(round(min(150.0, max(0.0, target_norm * 100.0))))
+        # 퍼센트는 '명령 비율' 자체로 0~150% 매핑 (UI 오해 방지)
+        pct = int(round(min(150.0, max(0.0, cmd_norm * 150.0))))
+
         _assign_attr(self, "comma_pedal_target_pct", int(pct))
 
         heartbeat_due = (getattr(self, "_ui_params_last_put_t", -1.0) < 0.0) or \
@@ -1471,9 +1493,10 @@ class Controls:
         if P is not None and (changed or heartbeat_due):
             try:
                 P.put("CommaPedalStatus", status)
-                P.put("CommaPedalTarget", str(pct))  # UI(0~150)
-                P.put("CommaPedalTargetPct", str(pct))  # 동등
-                P.put("CommaPedalTargetRaw", f"{float(target_norm):.3f}")  # 0.00~1.25
+                P.put("CommaPedalTarget", str(pct))               # 0~150 (명령 비율)
+                P.put("CommaPedalTargetPct", str(pct))            # 동등
+                P.put("CommaPedalTargetRaw", f"{float(target_norm):.3f}")  # 0.00~1.30
+
                 _assign_attr(self, "_ui_params_last_put_t", now_s)
             except Exception:
                 pass
