@@ -1036,23 +1036,59 @@ class Controls:
             }
             return is_up, float(pitch_deg_local), float(grade_pct), meta
 
-        def _get_uphill_state_main():
-            try:
-                if hasattr(self, "get_uphill_state") and callable(self.get_uphill_state):
-                    val = self.get_uphill_state(speed_kph=float(v_kph), sm=self.sm)
-                    if isinstance(val, (list, tuple)) and len(val) >= 3:
-                        is_up = bool(val[0])
-                        pitch_deg_local = float(val[1])
-                        grade_pct_local = float(val[2])
-                        meta = val[3] if (len(val) >= 4 and isinstance(val[3], dict)) else {"source": "user_getter"}
-                        UPHILL_MAX_VKPH = _get_float_param("EBUpMaxVkph", 45.0)
-                        is_up = is_up and (v_kph <= UPHILL_MAX_VKPH)
-                        return is_up, pitch_deg_local, grade_pct_local, meta
-            except Exception:
-                pass
-            return _get_uphill_state_fallback()
+        # === 업힐 동적 임계 보정(Equinox 1.6D 전용 튜닝) ===
+        def _dyn_uphill_thresholds(vk):
+            # 속도별 엔터/엑싯 보간 (0–20–45–60 kph)
+            if vk <= 20.0:
+                enter, exit = 1.6, 1.0
+            elif vk <= 45.0:
+                # 20→45 : 1.6→1.9 / 1.0→1.3
+                t = (vk - 20.0) / 25.0
+                enter = 1.6 + 0.3 * t;
+                exit = 1.0 + 0.3 * t
+            elif vk <= 60.0:
+                # 45→60 : 1.9→2.2 / 1.3→1.6
+                t = (vk - 45.0) / 15.0
+                enter = 1.9 + 0.3 * t;
+                exit = 1.3 + 0.3 * t
+            else:
+                enter, exit = 2.2, 1.6
+            return float(enter), float(exit)
 
-        is_uphill, pitch_deg, grade_pct, uphill_meta = _get_uphill_state_main()
+        UPHILL_CONFIRM_S = 0.30
+        UPHILL_MAX_VKPH = _get_float_param("EBUpMaxVkph", 60.0)
+
+        # 칼만 pitch/grade 읽기(기존 코드 유지)
+        is_uphill, pitch_deg, grade_pct, uphill_meta = _get_uphill_state_fallback()
+        enter_deg, exit_deg = _dyn_uphill_thresholds(v_kph)
+
+        # grade 보조(OR) 조건
+        grade_enter_ok = (grade_pct is not None) and (grade_pct >= 3.5)
+        grade_exit_ok = (grade_pct is not None) and (grade_pct >= 2.5)
+
+        # 히스테리시스 + 지속성
+        if not hasattr(self, "_uph_confirm_t0"): self._uph_confirm_t0 = -1.0
+        uph_candidate = ((pitch_deg >= enter_deg) or grade_enter_ok) and (v_kph <= UPHILL_MAX_VKPH)
+
+        if uph_candidate:
+            if self._uph_confirm_t0 < 0.0: self._uph_confirm_t0 = now_s
+            confirmed = (now_s - self._uph_confirm_t0) >= UPHILL_CONFIRM_S
+        else:
+            self._uph_confirm_t0 = -1.0
+            confirmed = False
+
+        # 최종 업힐 플래그
+        is_uphill = bool(confirmed) or (getattr(self, "_grade_up", False) and (pitch_deg > exit_deg or grade_exit_ok))
+        # 상태 유지/해제
+        if not hasattr(self, "_grade_up"): self._grade_up = False
+        if confirmed:
+            self._grade_up = True
+        elif (pitch_deg <= exit_deg) and (not grade_exit_ok):
+            self._grade_up = False
+
+        # 메타 업데이트
+        uphill_meta = {"source": "fallback_kalman+dyn", "enter_deg": enter_deg, "exit_deg": exit_deg,
+                       "confirm_s": UPHILL_CONFIRM_S, "grade_enter_pct": 3.5, "grade_exit_pct": 2.5}
 
         # 튜닝 파라미터 (추가: 의도 필요 여부/최소 언더 속도미달)
         UPHILL_MIN_UNDER_KPH = _get_float_param("EBUpMinUnderKph", 1.0)
@@ -1096,15 +1132,24 @@ class Controls:
             if v_target_kph is not None:
                 trigger = False
 
+        # 오르막 조건이 풀리는 즉시 언더어시스트가 내려가서, 평지에서 “오르막 언더스피드 보조 활성”이 잔류하는 일을 막아줌
         under_prev = bool(self._under_asst_on)
         if trigger:
-            if self._under_asst_t0 < 0.0: self._under_asst_t0 = now_s
+            if self._under_asst_t0 < 0.0:
+                self._under_asst_t0 = now_s
             if (now_s - self._under_asst_t0) >= delay_s:
                 self._under_asst_on = True
         else:
             self._under_asst_t0 = -1.0
-            if under_kph < 0.8 or (not valid_target and v_target_kph is not None) or standstill_like or (
-            not controls_enabled):
+            # [FIX] 오르막 해제 또는 오르막 속도 상한 초과 시 즉시 종료
+            _UP_MAX = _get_float_param("EBUpMaxVkph", 45.0) if P else 45.0
+            force_off_uphill = (not is_uphill) or (v_kph > _UP_MAX)
+
+            if force_off_uphill \
+                    or (under_kph < 0.8) \
+                    or ((not valid_target) and (v_target_kph is not None)) \
+                    or standstill_like \
+                    or (not controls_enabled):
                 if self._under_asst_on:
                     self._under_last_end_t = now_s
                 self._under_asst_on = False
@@ -1202,7 +1247,9 @@ class Controls:
         gap_coast_on = False
         if lead_present and (d_rel is not None):
             need_dist = max(2.0, (float(tr_s) if tr_s is not None else desired_tr) * v_mps + 0.5)
-            if (d_rel >= need_dist) and (not go_window) and (not city_launch_window) and (not self._under_asst_on):
+            # [FIX] 25km/h 미만에서만 간격 코스팅 허용 → [25km/h 이상은] '일반 주행' 보장
+            if (d_rel >= need_dist) and (v_kph < 25.0) and (not go_window) and (not city_launch_window) and (
+            not self._under_asst_on):
                 gap_coast_on = True
 
         # ---------- EB 유효 플래그 ----------
@@ -1557,64 +1604,100 @@ class Controls:
 
     # [크루즈 MAX 속도 설정] #
     def cal_max_speed(self, frame: int, vEgo, sm, CS):
+        """
+        커브 제한 속도 계산을 cal_max_speed에 통합.
+        - 커브 제한 하강을 '하강만 레이트 제한' + 소프트밴드로 부드럽게 적용
+        - 운전자가 브레이크 직접 제어(+ 콤마페달 가속) 환경에서 고속 커브 진입시 '확 잡히는' 느낌 완화
+        - 반환값/동작은 기존 cal_max_speed와 동일
+        """
 
+        # ===== 1) 커브 기반 모델 속도 계산 + 하강만 레이트 제한 =====
+        lateralPlan = sm['lateralPlan']
+        if len(lateralPlan.curvatures) == CONTROL_N:
+            curv = lateralPlan.curvatures[-1]
+
+            # 기존 최대 횡가속 모델 (vEgo: m/s)
+            a_y_max = 2.975 - vEgo * 0.0375
+            v_curvature = sqrt(a_y_max / max(abs(curv), 1e-4))
+
+            # 기존 민감도(유지)
+            factor = 0.7
+            model_speed = v_curvature * 0.7 * factor  # m/s
+
+            # 제한 후보(없으면 255 유지): 현재속도 대비 3 m/s 여유가 있을 때만 제한
+            if model_speed < (vEgo - 3.0):
+                target_ms = float(max(model_speed, MIN_CURVE_SPEED))
+            else:
+                target_ms = 255.0
+        else:
+            target_ms = 255.0
+
+        # 필터 상태 초기화
+        if not hasattr(self, "_curve_ms_filt"):
+            self._curve_ms_filt = target_ms
+
+        # 제한 해제는 즉시 반영, 하강만 레이트 제한
+        if target_ms >= 255.0:
+            self._curve_ms_filt = 255.0
+            self.curve_speed_ms = 255.0
+        else:
+            # 고속일수록 더 천천히 떨어지게 (km/h/s): 60→120km/h에서 7→5
+            v_kph_now = vEgo * CV.MS_TO_KPH
+            max_fall_kph_s = interp(v_kph_now, [60.0, 80.0, 120.0], [7.0, 6.0, 5.0])
+            max_fall_ms_step = max_fall_kph_s * CV.KPH_TO_MS * DT_CTRL
+
+            if self._curve_ms_filt > target_ms:
+                self._curve_ms_filt = max(target_ms, self._curve_ms_filt - max_fall_ms_step)
+            else:
+                self._curve_ms_filt = target_ms
+
+            self.curve_speed_ms = float(self._curve_ms_filt)
+
+        # ===== 2) 도로 제한속도 모듈 조회 =====
         road_speed_limiter = get_road_speed_limiter()
-
         apply_limit_speed, road_limit_speed, left_dist, first_started, max_speed_log = \
             road_speed_limiter_get_max_speed(vEgo, self.is_metric)
+        # apply_limit_speed: 클러스터 단위 (m/s→CLU 변환계수: self.speed_conv_to_clu)
 
-        # print("apply_limit_speed : ", apply_limit_speed)
-        # print("road_limit_speed : ", road_limit_speed)
-        # print("left_dist : ", left_dist)
-        # print("first_started : ", first_started)
-        # print("max_speed_log : ", max_speed_log)
-
-        curv_limit = 0
-        # min_curve_speed = 0.
-        # if float((CS.vEgo * 3.6) > 10.):
-        #    min_curve_speed = float((CS.vEgo * 3.6) - 10.)  # km 변환
-
-        self.cal_curve_speed(sm, vEgo, frame)
-        if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
-            max_speed_clu = min(self.v_cruise_kph * CV.KPH_TO_MS, self.curve_speed_ms) * self.speed_conv_to_clu
-            curv_limit = int(max_speed_clu)
-        else:
-            max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
-
-        if road_speed_limiter.roadLimitSpeed is not None:
-            camSpeedFactor = clip(road_speed_limiter.roadLimitSpeed.camSpeedFactor, 1.0, 1.1)
-            self.over_speed_limit = road_speed_limiter.roadLimitSpeed.camLimitSpeedLeftDist > 0 and \
-                                    0 < road_limit_speed * camSpeedFactor < vEgo + 2
-        else:
-            self.over_speed_limit = False
-
-
-
+        # 카메라 제한 과속 여부 계산(통일된 단위 사용)
         rl = road_speed_limiter.roadLimitSpeed
         if rl is not None:
             camSpeedFactor = clip(rl.camSpeedFactor, 1.0, 1.1)
-            # camLimitSpeed는 kph 가정, 비교는 m/s 로 통일
             rl_ms = rl.camLimitSpeed * CV.KPH_TO_MS
-            self.over_speed_limit = (rl.camLimitSpeedLeftDist > 0) and \
-                                    (0 < rl_ms * camSpeedFactor < (vEgo + 2.0))
+            self.over_speed_limit = (rl.camLimitSpeedLeftDist > 0) and (0 < rl_ms * camSpeedFactor < (vEgo + 2.0))
         else:
             self.over_speed_limit = False
-        # ==================== 커브 속도 계산 [END] ====================== #
 
-        max_speed_log = ""
+        # ===== 3) 커브 제한 적용 (소프트밴드로 부드럽게) → 클러스터 단위 계산 =====
+        if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
+            # 소프트밴드(km/h): 60→120km/h에서 6→9
+            softband_kph = interp(v_kph_now, [60.0, 80.0, 100.0, 120.0], [6.0, 7.0, 8.0, 9.0])
+            curve_limit_ms = float(self.curve_speed_ms + softband_kph * CV.KPH_TO_MS)
 
-        if apply_limit_speed >= self.kph_to_clu(V_CRUISE_MIN):  # 크루즈 최저 속도보다 큰 경우 설정
+            # 크루즈 설정속도(v_cruise_kph)를 m/s로 변환 후 커브 제한과 최소 선택
+            cruise_ms = self.v_cruise_kph * CV.KPH_TO_MS
+            max_speed_ms = min(cruise_ms, curve_limit_ms)
 
-            # 크루즈 초기 설정 속도 (PSK)
-            # controls.v_cruise_kph : 크루즈 설정 속도
+            max_speed_clu = max_speed_ms * self.speed_conv_to_clu
+            curv_limit_flag = True
+        else:
+            # 커브 제한 미적용: 단순히 크루즈 설정속도 사용
+            max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
+            curv_limit_flag = False
+
+        # ===== 4) 도로제한속도 적용 및 알림/초기화 =====
+        min_set_speed_clu = self.kph_to_clu(V_CRUISE_MIN)
+        if apply_limit_speed >= min_set_speed_clu:
+            # 초기 진입 보정(단위 수정: CLU를 사용)
             if first_started:
-                self.max_speed_clu = vEgo
-                # self.max_speed_clu = self.v_cruise_kph
+                self.max_speed_clu = vEgo * self.speed_conv_to_clu  # ← 단위 일치
 
+            # 최종 상한: 도로제한 vs 커브/크루즈
             max_speed_clu = min(max_speed_clu, apply_limit_speed)
 
-            # if self.v_cruise_kph > apply_limit_speed:
-            if vEgo > apply_limit_speed:
+            # 감속 알림 판단(단위 일치: vEgo[m/s] vs apply_limit_speed[CLU] → m/s로 환산)
+            apply_limit_speed_ms = apply_limit_speed / max(1e-6, self.speed_conv_to_clu)
+            if vEgo > apply_limit_speed_ms:
                 if not self.slowing_down_alert and not self.slowing_down:
                     self.slowing_down_sound_alert = True
                     self.slowing_down = True
@@ -1625,12 +1708,10 @@ class Controls:
             self.slowing_down_alert = False
             self.slowing_down = False
 
+        # ===== 5) 출력 갱신 =====
+        self.update_max_speed(int(max_speed_clu + 0.5), CS, curv_limit_flag and (int(max_speed_clu) != 0))
 
-        self.update_max_speed(int(max_speed_clu + 0.5), CS,
-                              curv_limit != 0 and curv_limit == int(max_speed_clu))
-        # print("update_max_speed() value : ", self.max_speed_clu)
-
-        return road_limit_speed, left_dist, max_speed_log
+        return road_limit_speed, left_dist, (max_speed_log or "")
 
     def update_max_speed(self, max_speed, CS, limited_curv):
         if not CS.cruiseState.enabled or self.max_speed_clu <= 0:
