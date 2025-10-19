@@ -991,7 +991,8 @@ class Controls:
             return True
 
         controls_enabled = _controls_enabled()
-        valid_target = (v_target_kph is not None) and (0.0 < v_target_kph < 190.0) and (v_target_kph >= v_kph + 2.0)
+        # 1) 문턱 낮추기: +2.0kph → +0.8~1.0kph
+        valid_target = (v_target_kph is not None) and (0.0 < v_target_kph < 190.0) and (v_target_kph >= v_kph + 1.0)
         standstill_like = (v_kph < 2.0)
         debounce_ok = ((now_s - getattr(self, "_under_last_end_t", -10.0)) >= 2.0)
 
@@ -1038,25 +1039,19 @@ class Controls:
 
         # === 업힐 동적 임계 보정(Equinox 1.6D 전용 튜닝) ===
         def _dyn_uphill_thresholds(vk):
-            # 속도별 엔터/엑싯 보간 (0–20–45–60 kph)
+            # 기존 대비 진입/해제 각각 -0.4° 정도 낮춤
             if vk <= 20.0:
-                enter, exit = 1.6, 1.0
+                enter, exit = 1.2, 0.8
             elif vk <= 45.0:
-                # 20→45 : 1.6→1.9 / 1.0→1.3
-                t = (vk - 20.0) / 25.0
-                enter = 1.6 + 0.3 * t;
-                exit = 1.0 + 0.3 * t
+                t = (vk - 20.0) / 25.0; enter = 1.2 + 0.3 * t;  exit = 0.8 + 0.3 * t
             elif vk <= 60.0:
-                # 45→60 : 1.9→2.2 / 1.3→1.6
-                t = (vk - 45.0) / 15.0
-                enter = 1.9 + 0.3 * t;
-                exit = 1.3 + 0.3 * t
+                t = (vk - 45.0) / 15.0; enter = 1.5 + 0.3 * t;  exit = 1.1 + 0.3 * t
             else:
-                enter, exit = 2.2, 1.6
+                enter, exit = 1.8, 1.4
             return float(enter), float(exit)
 
         UPHILL_CONFIRM_S = 0.30
-        UPHILL_MAX_VKPH = _get_float_param("EBUpMaxVkph", 60.0)
+        UPHILL_MAX_VKPH = 60.0   # 오르막 언더스피드 보조
 
         # 칼만 pitch/grade 읽기(기존 코드 유지)
         is_uphill, pitch_deg, grade_pct, uphill_meta = _get_uphill_state_fallback()
@@ -1108,7 +1103,7 @@ class Controls:
         delay_s = 0.7 if severe else 1.2
 
         # 오르막 전용 트리거: 오르막  (최소 속도미달)  (가속 의도)
-        pos_acc_intent = (raw_accel_in is not None and raw_accel_in > 0.03) if UPHILL_REQUIRE_POS_ACCEL else True
+        pos_acc_intent = True  # 먼저 진입 허용 후 미세 튜닝
         uphill_trigger = (
                 is_uphill and
                 ((under_kph >= UPHILL_MIN_UNDER_KPH) or
@@ -1126,11 +1121,9 @@ class Controls:
             severe = True
             delay_s = 0.7
 
-        # 기존의 활성화/비활성화 조건 유지
-        if (not controls_enabled) or (not valid_target and v_target_kph is not None) or standstill_like or (
-        not debounce_ok):
-            if v_target_kph is not None:
-                trigger = False
+        # 2) 게이트 제거: 오르막 트리거는 under_kph로 판단하도록
+        if (not controls_enabled) or standstill_like or (not debounce_ok):
+            trigger = False
 
         # 오르막 조건이 풀리는 즉시 언더어시스트가 내려가서, 평지에서 “오르막 언더스피드 보조 활성”이 잔류하는 일을 막아줌
         under_prev = bool(self._under_asst_on)
@@ -1142,7 +1135,7 @@ class Controls:
         else:
             self._under_asst_t0 = -1.0
             # [FIX] 오르막 해제 또는 오르막 속도 상한 초과 시 즉시 종료
-            _UP_MAX = _get_float_param("EBUpMaxVkph", 45.0) if P else 45.0
+            _UP_MAX = 60.0
             force_off_uphill = (not is_uphill) or (v_kph > _UP_MAX)
 
             if force_off_uphill \
