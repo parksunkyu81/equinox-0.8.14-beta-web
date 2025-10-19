@@ -1428,8 +1428,9 @@ class Controls:
             target_norm = max(target_norm, 1.05 if (1.0 + 0.02 * boost_pct) >= 1.0 else 1.00)
             status = "오르막 언더스피드 보조 활성"
 
-        if bool(self._go_after_lead_active):
-            target_norm = max(target_norm, 1.30)
+        # 앞차 존재 시에도 GO 상태 라벨/타깃 적용
+        if bool(self._go_after_lead_active) or bool(lead_present):
+            target_norm = max(target_norm, 1.28)
             status = "앞차 출발 추종 활성"
         elif (v_kph < 1.0) and self._lead_stop_confirm and (not brake_pedal):
             target_norm = max(target_norm, 1.05)
