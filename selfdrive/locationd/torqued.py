@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-통합 torqued.py (개선본 · 2025-10-10)
+통합 torqued.py (개선본 · 2025-10-19, 로그 기반 튠 통합)
 - 버킷 유효성 판단 버그 수정(AND -> OR)
 - HB(하트비트) 중복 로깅 방지(1Hz 스로틀)
 - dict 순서 의존 제거
@@ -9,6 +9,7 @@
 - 수집 가드 로직 가독성/안정성 개선
 - 도심 친화 수집 완화 및 0축(스티어≈0) 노이즈 억제 추가
 - 적응형 decay(변동성 기반) 옵션 추가
+- ★ 로그(2025-10-18~19) 기반 latAF/마찰 튠값 기본치 및 sanity 범위 고정
 """
 
 import os
@@ -38,8 +39,8 @@ FIT_POINTS_TOTAL_QLOG = 600
 
 MIN_VEL = 4.0                    # m/s (≈14.4 km/h) was 5.0
 FRICTION_FACTOR = 1.35           # 마찰 과대 추정 완화 스케일
-FACTOR_SANITY = 0.6              # latAccelFactor 허용폭(±60%)
-FRICTION_SANITY = 0.7            # was 0.6, 마찰 허용폭(±70%)
+FACTOR_SANITY = 0.6              # (잔존) 퍼센트 sanity (범용 백업용)
+FRICTION_SANITY = 0.7            # (잔존) 퍼센트 sanity (범용 백업용)
 STEER_MIN_THRESHOLD = 0.007      # was 0.010
 
 MIN_FILTER_DECAY = 50            # was 40
@@ -59,7 +60,16 @@ MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # secs
 
-VERSION = 2  # bump to invalidate old caches
+# ===== 로그 기반 튠값(2025-10-19) =====
+# liveValid=1 구간에서의 로버스트 통계값(중앙값/10,90백분위) — 업로드된 CSV 전체 기준
+TUNED_LAT_AF_BASE = 1.27805
+TUNED_LAT_AF_MIN  = 1.16098
+TUNED_LAT_AF_MAX  = 1.33253
+TUNED_FRIC_BASE   = 0.18902
+TUNED_FRIC_MIN    = 0.18236
+TUNED_FRIC_MAX    = 0.21198
+
+VERSION = 3  # bump to invalidate old caches (이전 캐시 무효화)
 
 
 def slope2rot(slope: float) -> np.ndarray:
@@ -152,9 +162,9 @@ class TorqueEstimator:
     self.resets = 0.0
 
     if CP.lateralTuning.which() == 'torque':
-      self.offline_friction = float(CP.lateralTuning.torque.friction)
-      # 기본 latAccelFactor 20% 상향
-      self.offline_latAccelFactor = float(CP.lateralTuning.torque.latAccelFactor) * 1.2
+      # 부팅 기본치: 로그 기반 값으로 안정화
+      self.offline_friction = float(TUNED_FRIC_BASE)
+      self.offline_latAccelFactor = float(TUNED_LAT_AF_BASE)
 
     self._init_logger()
     self._last_hb_ts = 0  # HB 스로틀링
@@ -168,10 +178,12 @@ class TorqueEstimator:
       'points': []
     }
     self.decay = MIN_FILTER_DECAY
-    self.min_lataccel_factor = (1.0 - FACTOR_SANITY) * self.offline_latAccelFactor
-    self.max_lataccel_factor = (1.0 + FACTOR_SANITY) * self.offline_latAccelFactor
-    self.min_friction = (1.0 - FRICTION_SANITY) * self.offline_friction
-    self.max_friction = (1.0 + FRICTION_SANITY) * self.offline_friction
+
+    # sanity 범위: 실측 하/상한 고정
+    self.min_lataccel_factor = float(TUNED_LAT_AF_MIN)
+    self.max_lataccel_factor = float(TUNED_LAT_AF_MAX)
+    self.min_friction = float(TUNED_FRIC_MIN)
+    self.max_friction = float(TUNED_FRIC_MAX)
 
     # try to restore cached params
     try:
@@ -188,14 +200,22 @@ class TorqueEstimator:
               'latAccelOffset': float(cache_ltp.latAccelOffsetFiltered),
               'frictionCoefficient': float(cache_ltp.frictionCoefficientFiltered),
             })
+          else:
+            # 캐시가 invalid → 로그 기반 값으로 안전 초기화
+            initial_params.update({
+              'latAccelFactor': float(TUNED_LAT_AF_BASE),
+              'latAccelOffset': 0.0,
+              'frictionCoefficient': float(TUNED_FRIC_BASE),
+            })
           if hasattr(cache_ltp, 'points') and len(cache_ltp.points) > 0:
             initial_params['points'] = cache_ltp.points
             self.filtered_points.load_points(initial_params['points'])
-          self.decay = float(cache_ltp.decay)
+          self.decay = float(getattr(cache_ltp, 'decay', MIN_FILTER_DECAY))
           cloudlog.info("[LTP] restored torque params from cache")
     except Exception:
       cloudlog.exception("failed to restore cached torque params")
       try:
+        params = Params()
         params.remove("LiveTorqueCarParams"); params.remove("LiveTorqueParameters")
       except Exception:
         pass
@@ -373,13 +393,11 @@ class TorqueEstimator:
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
 
         # ===== 0축 노이즈 억제(소조향) =====
-        # 스티어가 매우 작을 때, 모델 기반 lat_acc와 크게 어긋나면 skip
         added_flag = 0
         if abs(steer) < 0.02:
           model_latacc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
           if abs(lateral_acc - model_latacc) > 0.25:
-            # 노이즈로 간주하고 학습 제외
-            pass
+            pass  # 노이즈로 간주 → 학습 제외
           else:
             if (not bool(np.any(steer_override))) and (vego > MIN_VEL) and \
                (abs(steer) > STEER_MIN_THRESHOLD) and \
