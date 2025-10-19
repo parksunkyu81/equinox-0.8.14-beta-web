@@ -584,6 +584,8 @@ class Controls:
         STALL_KICK_JERK_FLOOR = 1.40  # 킥 시 jerk 하한 상향
         STALL_A_POS_HARD_MAX = 1.90  # 기존 하드 캡과 동일
 
+        UI_COMMA_PDEDAL_MAX = 1.30  # 기본 1.30, 콤마 페달 130% 이상 보이게 설정
+
         # ---------- 유틸 ----------
         def _today_dir_name():
             return datetime.datetime.now().strftime("%Y-%m-%d")
@@ -1013,7 +1015,7 @@ class Controls:
 
             UPHILL_PITCH_ENTER = _get_float_param("EBUpPitchEnter", 1.8)  # °
             UPHILL_PITCH_EXIT = _get_float_param("EBUpPitchExit", 1.2)  # °
-            UPHILL_MAX_VKPH = _get_float_param("EBUpMaxVkph", 45.0)  # km/h
+            UPHILL_MAX_VKPH = 90.0  # km/h, 오르막 감지를 ‘적용할 수 있는 최대 주행속도’
 
             if not hasattr(self, "_grade_up"):
                 self._grade_up = False
@@ -1039,27 +1041,28 @@ class Controls:
 
         # === 업힐 동적 임계 보정(Equinox 1.6D 전용 튜닝) ===
         def _dyn_uphill_thresholds(vk):
-            # 기존 대비 진입/해제 각각 -0.4° 정도 낮춤
+            # 고속대 진입/해제 각각 -0.2° 완화
             if vk <= 20.0:
-                enter, exit = 1.2, 0.8
-            elif vk <= 45.0:
-                t = (vk - 20.0) / 25.0; enter = 1.2 + 0.3 * t;  exit = 0.8 + 0.3 * t
+                enter, exit = 1.1, 0.7
             elif vk <= 60.0:
-                t = (vk - 45.0) / 15.0; enter = 1.5 + 0.3 * t;  exit = 1.1 + 0.3 * t
+                t = (vk - 20.0) / 40.0
+                enter = 1.1 + 0.3 * t  # 1.1→1.4
+                exit = 0.7 + 0.3 * t  # 0.7→1.0
             else:
-                enter, exit = 1.8, 1.4
+                enter, exit = 1.6, 1.2  # 기존 1.8/1.4 → 1.6/1.2
             return float(enter), float(exit)
 
         UPHILL_CONFIRM_S = 0.30
-        UPHILL_MAX_VKPH = 60.0   # 오르막 언더스피드 보조
+        UPHILL_MAX_VKPH = 90.0   # 오르막 언더스피드 보조
 
         # 칼만 pitch/grade 읽기(기존 코드 유지)
         is_uphill, pitch_deg, grade_pct, uphill_meta = _get_uphill_state_fallback()
         enter_deg, exit_deg = _dyn_uphill_thresholds(v_kph)
 
         # grade 보조(OR) 조건
-        grade_enter_ok = (grade_pct is not None) and (grade_pct >= 3.5)
-        grade_exit_ok = (grade_pct is not None) and (grade_pct >= 2.5)
+        # 2.8% ~ 3.0% 정도의 현실적 오르막에서도 잘 들어옵
+        grade_enter_ok = (grade_pct is not None) and (grade_pct >= 2.8)
+        grade_exit_ok = (grade_pct is not None) and (grade_pct >= 3.0)
 
         # 히스테리시스 + 지속성
         if not hasattr(self, "_uph_confirm_t0"): self._uph_confirm_t0 = -1.0
@@ -1103,7 +1106,11 @@ class Controls:
         delay_s = 0.7 if severe else 1.2
 
         # 오르막 전용 트리거: 오르막  (최소 속도미달)  (가속 의도)
-        pos_acc_intent = True  # 먼저 진입 허용 후 미세 튜닝
+        pos_acc_intent = (not UPHILL_REQUIRE_POS_ACCEL) or (
+                (raw_accel_in is not None and raw_accel_in > 0.02) or
+                (scaled_accel > 0.02) or
+                (v_target_kph is not None and (v_target_kph - v_kph) > 0.5)
+        )
         uphill_trigger = (
                 is_uphill and
                 ((under_kph >= UPHILL_MIN_UNDER_KPH) or
@@ -1135,7 +1142,7 @@ class Controls:
         else:
             self._under_asst_t0 = -1.0
             # [FIX] 오르막 해제 또는 오르막 속도 상한 초과 시 즉시 종료
-            _UP_MAX = 60.0
+            _UP_MAX = 90.0
             force_off_uphill = (not is_uphill) or (v_kph > _UP_MAX)
 
             if force_off_uphill \
@@ -1273,7 +1280,7 @@ class Controls:
         go_grace_active = go_grace_active or (self._intent_go_t0 >= 0.0 and (now_s - self._intent_go_t0) <= 0.90)
 
         # ---------- Slew/Jerk & Caps ----------
-        def _level_caps(eb_level_, is_hw, v_kph_):
+        def _level_caps_local(eb_level_, is_hw, v_kph_):
             if v_kph_ < 12.0:
                 a_max = 1.95
             elif v_kph_ < 40.0:
@@ -1284,7 +1291,7 @@ class Controls:
             jerk = 1.15 if v_kph_ < 20.0 else (1.10 if v_kph_ < 60.0 else 1.00)
             return a_max, jerk
 
-        a_max, jerk_max = _level_caps(max(1, eb_level), bool(is_highway), v_kph)
+        a_max, jerk_max = _level_caps_local(max(1, eb_level), bool(is_highway), v_kph)
         jerk_floor = max(0.90, (1.10 if v_kph < 20.0 else (1.00 if v_kph >= 60.0 else 1.10)) + jerk_floor_add)
         if city_launch_window:                       jerk_floor = max(jerk_floor, 1.35); a_max = min(1.90,
                                                                                                      a_max * pos_cap_gain)
@@ -1292,6 +1299,13 @@ class Controls:
                                                                                                       a_max * pos_cap_gain)
         if self._hw_eb_resume_active and is_highway:  jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
         if self._under_asst_on and v_kph < 20.0:      jerk_floor = max(jerk_floor, 1.30)
+
+        # ▼▼▼ 여기 추가 ▼▼▼
+        # Auto boost on uphill under-speed (before slew/caps)
+        if self._under_asst_on and scaled_accel > 0.0:
+            auto_gain = _get_float_param("EBUpAutoBoostGain", 1.10)  # 기본 +10%
+            scaled_accel *= auto_gain
+        # ▲▲▲ 여기 추가 ▲▲▲
 
         prev = _to_float(self._accel_prev, 0.0)
         JERK_UP_GAIN, JERK_DN_GAIN = 1.6, 1.2
@@ -1317,6 +1331,12 @@ class Controls:
                 a_neg_max = a_max
             else:
                 a_pos_max, a_neg_max = a_max, a_max
+
+        # ▼▼▼ 여기 추가 ▼▼▼
+        # Small headroom so auto boost isn’t immediately capped
+        if self._under_asst_on:
+            a_pos_max *= _get_float_param("EBUpAutoPosCap", 1.10)  # 기본 +10%
+        # ▲▲▲ 여기 추가 ▲▲▲
 
         if ((1.0 + 0.02 * boost_pct) < 1.0) and (not city_launch_window) and (not go_window):
             a_pos_max *= max(0.80, (1.0 + 0.02 * boost_pct))
@@ -1425,7 +1445,7 @@ class Controls:
             bump = min(0.25, 0.40 * max(0.0, accel_capped) / max(0.10, a_pos_max))
             target_norm = max(target_norm, 1.00 + bump)
 
-        target_norm = min(max(target_norm, 0.0), 1.25)
+        target_norm = min(max(target_norm, 0.0), UI_COMMA_PDEDAL_MAX)
 
         def _assign_attr(obj, name, value):
             try:
