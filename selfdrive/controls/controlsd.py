@@ -1002,13 +1002,22 @@ class Controls:
         # rad -> deg
         pitch_deg = pitch_rad * CV.RAD_TO_DEG
 
-        # 튜닝 파라미터 (Params에서 읽도록 함)
-        UPHILL_PITCH_DEG = 1.5        # 기본: 1.5도
-        UPHILL_MIN_UNDER_KPH = 1.0    # 오르막일 때 허용 최소 gap(kph)
-        UPHILL_MAX_VKPH = 40.0        # 이 속도 이상이면 오르막 보정 무시
+        # 튜닝 파라미터 (히스테리시스 적용)
+        UPHILL_PITCH_ENTER = 1.8      # 오르막 진입 문턱(°)
+        UPHILL_PITCH_EXIT  = 1.2      # 오르막 이탈 문턱(°)
+        UPHILL_MAX_VKPH    = 45.0     # 고속에선 언덕 보조 비활성
+        UPHILL_MIN_UNDER_KPH = 1.0    # 오르막에서 허용할 최소 속도미달(kph)
+        UPHILL_REQUIRE_POS_ACCEL = True  # 가속 의도가 있을 때만 켜기(잡음 차단)
 
-        # pitch 부호는 플랫폼에 따라 다를 수 있음: 여기서는 pitch_deg >= threshold 를 오르막으로 간주
-        is_uphill = (pitch_deg >= UPHILL_PITCH_DEG) and (v_kph <= UPHILL_MAX_VKPH)
+        # 오르막 상태 히스테리시스
+        if not hasattr(self, "_grade_up"):
+            self._grade_up = False
+        if pitch_deg >= UPHILL_PITCH_ENTER:
+            self._grade_up = True
+        elif pitch_deg <= UPHILL_PITCH_EXIT:
+            self._grade_up = False
+
+        is_uphill = bool(self._grade_up) and (v_kph <= UPHILL_MAX_VKPH)
 
         # 기존 언더스피드 지표 계산 (로컬로 계산하여 위치 독립)
         under_kph = max(0.0, float(v_target_kph or 0.0) - float(v_kph))
@@ -1018,24 +1027,29 @@ class Controls:
         SEVERE_KPH, SEVERE_RATIO = 5.0, 0.12
         MILD_KPH, MILD_RATIO = 2.0, 0.06
 
-        # 기본 trigger(원래 로직)
-        trigger = (under_kph >= MILD_KPH) and (ratio >= MILD_RATIO)
+        # 기본 언더스피드 지표(참고용)
+        base_under = (under_kph >= MILD_KPH) and (ratio >= MILD_RATIO)
         severe = (under_kph >= SEVERE_KPH) or (ratio >= SEVERE_RATIO)
         delay_s = 0.7 if severe else 1.2
 
-        # 오르막 보정: 오르막이면 작은 under_kph도 트리거로 허용
-        uphill_trigger = False
-        if is_uphill:
-            uphill_trigger = (
-                    (under_kph >= UPHILL_MIN_UNDER_KPH) or
-                    ((v_target_kph is None) and lead_present and (v_rel is not None) and (v_rel > 0.05))
-            )
+        # 오르막 전용 트리거: 오르막  (최소 속도미달)  (가속 의도)
+        pos_acc_intent = (raw_accel_in is not None and raw_accel_in > 0.03)
+        if not UPHILL_REQUIRE_POS_ACCEL:
+            pos_acc_intent = True
+        uphill_trigger = (
+            is_uphill and
+            ((under_kph >= UPHILL_MIN_UNDER_KPH) or
+             # v_target이 없고 앞차가 출발한 경우도 "오르막일 때만" 허용
+             ((v_target_kph is None) and lead_present and (v_rel is not None) and (v_rel > 0.05)))
+            and pos_acc_intent
+        )
 
-        # 결합: 기존 trigger OR uphill_trigger
-        trigger = trigger or uphill_trigger
+        # ✅ 최종: 오르막일 때만 언더스피드 보조 활성
+        trigger = uphill_trigger
 
-        # 특수 케이스: v_target_kph가 없고 앞차가 가는 경우(원래 코드와 동일한 보정)
-        if (v_target_kph is None) and lead_present and (v_rel is not None) and (v_rel > 0.05) and (v_kph < 20.0):
+        # (제한) 특수 케이스도 오르막일 때만 허용
+        if is_uphill and (v_target_kph is None) and lead_present and (v_rel is not None) and (v_rel > 0.05) and (
+                v_kph < 20.0):
             trigger = True;
             severe = True;
             delay_s = 0.7
@@ -1301,8 +1315,9 @@ class Controls:
             target_norm = max(target_norm, 1.08);
             status = "고속도로 엔진브레이크 재개 활성"
         elif self._under_asst_on:
-            target_norm = max(target_norm, 1.05 if (1.0 + 0.02 * boost_pct) >= 1.0 else 1.00);
-            status = "속도부족 보조 활성(언더스피드 보조 활성)"
+            # 오르막 전용 표기(평지/내리막에선 켜지지 않음)
+            target_norm = max(target_norm, 1.05 if (1.0 + 0.02 * boost_pct) >= 1.0 else 1.00)
+            status = "오르막 언더스피드 보조 활성"
 
         if bool(self._go_after_lead_active):
             target_norm = max(target_norm, 1.30);
@@ -1383,7 +1398,8 @@ class Controls:
             # --- 🟢 추가: 오르막 관련 로그 필드 ---
             "pitch_deg": round(float(pitch_deg), 2),  # 실시간 pitch 각도 (°)
             "is_uphill": bool(is_uphill),  # 오르막 여부
-            "uphill_trigger": bool(uphill_trigger)  # 오르막 트리거로 언더어시스트 켜졌는지 여부
+            "uphill_trigger": bool(uphill_trigger),  # 오르막 트리거로 언더어시스트 켜졌는지 여부
+            "pos_acc_intent": bool(pos_acc_intent)   # 가속 의도 확인(디버그)
         }
 
         if LOG_ACCEL_ZERO:
@@ -1516,15 +1532,34 @@ class Controls:
         #    min_curve_speed = float((CS.vEgo * 3.6) - 10.)  # km 변환
 
         self.cal_curve_speed(sm, vEgo, frame)
-        if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
-            # 현재 크루즈 설정 속도 기준 -10 km/h
-            target_kph = max(self.v_cruise_kph - 10.0, MIN_SET_SPEED_KPH)
 
-            # (옵션) 커브 안전속도(모델)보다 빠르지 않게 상한
+        # --- 고속도로 우선 감속 로직 ---
+        is_highway = bool(self.sm['roadLimitSpeed'].isHighway)
+        current_kph = vEgo * CV.MS_TO_KPH
+
+        if is_highway:
+            if current_kph >= 70.0:
+                # 고속도로 + 70km/h 이상 → 크루즈 -15km/h
+                target_kph = max(self.v_cruise_kph - 15.0, MIN_SET_SPEED_KPH)
+            else:
+                # 고속도로 + 70km/h 미만 → 55km/h로 고정
+                target_kph = max(55.0, MIN_SET_SPEED_KPH)
+
+            max_speed_clu = self.kph_to_clu(target_kph)
+            curv_limit = int(max_speed_clu)
+
+        # --- 일반도로 (기존 커브 감속 유지) ---
+        elif self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
+            # 기존: 커브 감속 → 55km/h
+            target_kph = max(55.0, MIN_SET_SPEED_KPH)
+
+            # (옵션: 커브 안전속도 상한 적용하려면 아래 주석 해제)
             # target_kph = min(target_kph, self.curve_speed_ms * CV.MS_TO_KPH)
 
             max_speed_clu = self.kph_to_clu(target_kph)
             curv_limit = int(max_speed_clu)
+
+        # 기본 유지
         else:
             max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
 
