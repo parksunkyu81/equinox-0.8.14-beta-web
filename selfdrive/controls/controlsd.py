@@ -554,6 +554,9 @@ class Controls:
           * GO 직후 제동등 지연 무시 그레이스(최대 0.9s)
           * FIX: '의도(부스트/플래너/언더어시스트/GO)' 기반 그레이스를 브레이크등 클램프에도 공통 적용
           * REMOVED: EB_GO_RELEASE_GRACE(가속 그레이스 타이머) 전면 제거
+        - 평지 언더스피드나 “오르막 확정 전” 상태도 주기적으로(0.30s) 기록
+           (/data/openpilot/eb_logs/<YYYY-MM-DD>/under_asst_pretrigger.jsonl)
+
         """
 
         import os, json, datetime, math
@@ -829,26 +832,76 @@ class Controls:
             return default
 
         def _read_tr_info():
+            """
+            레이더 없이도 즉시 GO를 잡는 버전.
+            - dynamicFollowData.mpcTR는 그대로 사용(없으면 None)
+            - longitudinalPlan.hasLead로 리드 존재 보강
+            - longitudinalPlan.speeds/accels의 근미래 상승을 감지하면 v_rel 프록시(>0.015)로 설정
+            - 앞차가 조금만 움직여도(vRel > 0) 바로 GO 조건을 만족해 지연 없이 가속을 시작
+
+            Returns:
+                lead_present (bool), tr (float|None), v_rel (float|None), d_rel (None)
+            """
             lead_present, tr, v_rel, d_rel = False, None, None, None
+
+            def _get(obj, name, default=None):
+                try:
+                    if hasattr(obj, name):
+                        return getattr(obj, name)
+                    if isinstance(obj, dict):
+                        return obj.get(name, default)
+                except Exception:
+                    pass
+                return default
+
+            # 1) TR 읽기 (있으면 사용)
             try:
                 dfd = self.sm.get('dynamicFollowData', None)
-                if dfd is not None: tr = _get_mpcTR(dfd, default=None)
-            except:
+                if dfd is not None:
+                    tr = _get_mpcTR(dfd, default=None)
+            except Exception:
                 pass
 
-            for topic in ('longitudinalPlan',):
-                try:
-                    msg = self.sm.get(topic, None)
-                    if msg is not None:
-                        for k in ('hasLead',):
-                            if (hasattr(msg, k) and bool(getattr(msg, k))) or (
-                                    isinstance(msg, dict) and bool(msg.get(k, False))):
-                                lead_present = True
-                                raise StopIteration
-                except StopIteration:
-                    break
-                except:
-                    pass
+            # 2) 플래너 기반 GO 감지 & 리드 보강
+            try:
+                lp = self.sm.get('longitudinalPlan', None)
+                cs = self.sm.get('carState', None)
+                v_now = float(_get(cs, 'vEgo', 0.0))  # m/s
+
+                if lp is not None:
+                    # 리드 존재 플래그(보강)
+                    has_lead = bool(_get(lp, 'hasLead', False))
+                    if has_lead:
+                        lead_present = True
+
+                    speeds = list(_get(lp, 'speeds', [])) or []
+                    accels = list(_get(lp, 'accels', [])) or []
+
+                    # --- 즉시 GO 판단(근미래 ~0.3~0.5s 구간 가정) ---
+                    i0, i1 = 0, min(6, len(speeds) - 1)
+
+                    go_by_speed = False
+                    if speeds and i1 > i0:
+                        v_future_peak = max(speeds[i0:i1 + 1])
+                        # 현재 대비 근미래 속도가 의미 있게 증가?
+                        go_by_speed = (v_future_peak - v_now) > 0.20  # m/s
+
+                    go_by_accel = False
+                    if accels:
+                        a_future_peak = max(accels[:min(6, len(accels))])
+                        go_by_accel = a_future_peak > 0.05  # m/s^2
+
+                    planner_go = bool(go_by_speed or go_by_accel)
+
+                    # ★ v_rel 프록시: planner가 GO면 바로 GO 스위치 통과시키기
+                    if planner_go:
+                        v_rel = 0.03  # GO_VREL_TH(0.015)보다 살짝 크게
+                    else:
+                        v_rel = None
+
+            except Exception:
+                pass
+
             return lead_present, tr, v_rel, d_rel
 
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
@@ -1064,14 +1117,13 @@ class Controls:
             return float(enter), float(exit)
 
         UPHILL_CONFIRM_S = 0.30
-        UPHILL_MAX_VKPH = 90.0   # 오르막 언더스피드 보조
+        UPHILL_MAX_VKPH = 90.0  # 오르막 언더스피드 보조
 
         # 칼만 pitch/grade 읽기(기존 코드 유지)
         is_uphill, pitch_deg, grade_pct, uphill_meta = _get_uphill_state_fallback()
         enter_deg, exit_deg = _dyn_uphill_thresholds(v_kph)
 
         # grade 보조(OR) 조건
-        # 2.8% ~ 3.0% 정도의 현실적 오르막에서도 잘 들어옵
         grade_enter_ok = (grade_pct is not None) and (grade_pct >= 2.8)
         grade_exit_ok = (grade_pct is not None) and (grade_pct >= 3.0)
 
@@ -1142,6 +1194,53 @@ class Controls:
         # 2) 게이트 제거: 오르막 트리거는 under_kph로 판단하도록
         if (not controls_enabled) or standstill_like or (not debounce_ok):
             trigger = False
+
+        # --- Under-speed pretrigger logging (flat or not-confirmed uphill) ---
+        # 보조(under_asst_on)가 아직 켜지지 않았더라도, '기본 언더' 상황이면 로그로 남긴다.
+        if LOG_UNDER_ASST and (not self._under_asst_on) and base_under:
+            # 과도 출력 방지를 위한 0.30s 쓰로틀
+            if not hasattr(self, "_under_pre_last_t"):
+                self._under_pre_last_t = -1.0
+            if (self._under_pre_last_t < 0.0) or ((now_s - self._under_pre_last_t) >= 0.30):
+                self._under_pre_last_t = now_s
+
+                # 디렉터리 확보: 기존 under_log_dir 재사용, 없으면 새로 생성
+                try:
+                    dirpath = getattr(self, "_under_log_dir", None)
+                except Exception:
+                    dirpath = None
+                if not dirpath:
+                    dirpath = _ensure_day_dir()
+                    try:
+                        self._under_log_dir = dirpath
+                    except Exception:
+                        pass
+
+                # 바로 _write_jsonl이 아니라, 선언 순서에 안전한 _write_jsonl의 내부 구현을 직접 사용
+                _write_jsonl(dirpath, "under_asst_pretrigger.jsonl", {
+                    "t": now_s,
+                    "is_highway": bool(is_highway),
+                    "v_kph": float(v_kph),
+                    "v_target_kph": float(v_target_kph) if v_target_kph is not None else None,
+                    "under_kph": float(under_kph),
+                    "ratio": float(ratio),
+                    # 오르막 판정 관련 #
+                    "is_uphill": bool(is_uphill),
+                    "pitch_deg": round(float(pitch_deg), 2),
+                    "grade_pct": round(float(grade_pct), 2),
+                    # 의도/게이트 상태 #
+                    "pos_acc_intent": bool(pos_acc_intent),
+                    "controls_enabled": bool(controls_enabled),
+                    "standstill_like": bool(standstill_like),
+                    "debounce_ok": bool(debounce_ok),
+                    # 현재 트리거 평가(지금 당장 켜질 조건인지) #
+                    "trigger_would_engage": bool(trigger),
+                    # 대기 시간(디바운스/지연 판단용) #
+                    "pending_since_s": (now_s - self._under_asst_t0) if getattr(self, "_under_asst_t0",
+                                                                                -1.0) >= 0.0 else None,
+                    "delay_s": float(delay_s),
+                    "note": "base under-speed detected; assist not engaged (flat or waiting confirm)"
+                })
 
         # 오르막 조건이 풀리는 즉시 언더어시스트가 내려가서, 평지에서 “오르막 언더스피드 보조 활성”이 잔류하는 일을 막아줌
         under_prev = bool(self._under_asst_on)
@@ -1260,7 +1359,7 @@ class Controls:
             need_dist = max(2.0, (float(tr_s) if tr_s is not None else desired_tr) * v_mps + 0.5)
             # [FIX] 25km/h 미만에서만 간격 코스팅 허용 → [25km/h 이상은] '일반 주행' 보장
             if (d_rel >= need_dist) and (v_kph < 25.0) and (not go_window) and (not city_launch_window) and (
-            not self._under_asst_on):
+                    not self._under_asst_on):
                 gap_coast_on = True
 
         # ---------- EB 유효 플래그 ----------
@@ -1289,6 +1388,11 @@ class Controls:
 
         # 의도/GO 브레이크등 그레이스
         go_grace_active = go_grace_active or (self._intent_go_t0 >= 0.0 and (now_s - self._intent_go_t0) <= 0.90)
+
+        # 🔧 로그용 의도 플래그 연결(누락 보완)
+        intent_go_flag = bool(
+            intent_go_now or intent_go_from_boost or go_window or city_launch_window or self._under_asst_on
+        )
 
         # ---------- Slew/Jerk & Caps ----------
         def _level_caps_local(eb_level_, is_hw, v_kph_):
@@ -1402,9 +1506,9 @@ class Controls:
         near_zero_accel = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
         # 수요가 확실할 때만 (속도오차/플래너/GO/언더어시스트)
         demand_go_strong = (
-            (controls_enabled and v_target_kph is not None and (v_target_kph - v_kph) >= 3.0) or
-            (raw_accel_in is not None and raw_accel_in > 0.03) or
-            go_window or city_launch_window or self._under_asst_on
+                (controls_enabled and v_target_kph is not None and (v_target_kph - v_kph) >= 3.0) or
+                (raw_accel_in is not None and raw_accel_in > 0.03) or
+                go_window or city_launch_window or self._under_asst_on
         )
         if (not brake_pedal) and near_zero_accel and demand_go_strong and (v_kph <= STALL_KICK_MAX_SPEED):
             # 영역별 파라미터 선택
@@ -1478,7 +1582,7 @@ class Controls:
         changed = (getattr(self, "_last_comma_pedal_status", None) != status) or \
                   (getattr(self, "_last_comma_pedal_target", None) != float(target_norm))
 
-        _assign_attr(self, "comma_pedal_target", float(target_norm))      # 0.00~1.30
+        _assign_attr(self, "comma_pedal_target", float(target_norm))  # 0.00~1.30
         _assign_attr(self, "comma_pedal_target_raw", float(target_norm))  # 동일
         _assign_attr(self, "commaPedalStatus", status)
 
@@ -1493,8 +1597,8 @@ class Controls:
         if P is not None and (changed or heartbeat_due):
             try:
                 P.put("CommaPedalStatus", status)
-                P.put("CommaPedalTarget", str(pct))               # 0~150 (명령 비율)
-                P.put("CommaPedalTargetPct", str(pct))            # 동등
+                P.put("CommaPedalTarget", str(pct))  # 0~150 (명령 비율)
+                P.put("CommaPedalTargetPct", str(pct))  # 동등
                 P.put("CommaPedalTargetRaw", f"{float(target_norm):.3f}")  # 0.00~1.30
 
                 _assign_attr(self, "_ui_params_last_put_t", now_s)
