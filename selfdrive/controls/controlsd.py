@@ -574,7 +574,7 @@ class Controls:
 
         # [PATCH] 새 튜닝 상수들 (완화/킥)
         BRAKE_LIGHT_CLAMP_KPH_ERR = 1.5
-        PLANNER_PUSH_TH = 0.06
+        PLANNER_PUSH_TH = 0.06  # 0.06 → 0.02(민감)
         ZERO_HOLD_S = 0.20
         MIN_POS_AFTER_RELEASE = 0.22
 
@@ -816,7 +816,7 @@ class Controls:
 
         brake_pedal = _brake_pedal_now()
         brake_light = _brake_light_now()
-        GO_BRAKE_LIGHT_GRACE = 0.90
+        GO_BRAKE_LIGHT_GRACE = 2.0   # 0.90 → 2.0초
         go_grace_active = (getattr(self, "_go_detect_t0", -1.0) >= 0.0) and (
                 (now_s - self._go_detect_t0) <= GO_BRAKE_LIGHT_GRACE)
 
@@ -943,8 +943,21 @@ class Controls:
             if v_rel > GO_VREL_TH: go_trigger = True
             if (v_kph < 3.0) and (v_rel > SNG_VREL_TH): go_trigger = True
 
-        planner_push = (raw_accel_in is not None) and (raw_accel_in > 0.02)
+        planner_push = (raw_accel_in is not None) and (raw_accel_in > PLANNER_PUSH_TH)
         if planner_push: go_trigger = True
+
+        # ## ★ PATCH: SNG 즉시 출발 빠른 경로
+        # controls_enabled 대신 self.enabled(현재 OP 활성화 여부) 사용
+        if (v_kph < 1.0) and (getattr(self, "enabled", True)) and (not brake_pedal) and (
+                (raw_accel_in is not None and raw_accel_in > PLANNER_PUSH_TH) or
+                ((speed_err is not None) and (speed_err > 1.0))
+        ):
+            # 가고 싶은 의도가 분명하면 go_window 즉시 암(arm)
+            if self._go_detect_t0 < 0.0:
+                self._go_detect_t0 = now_s
+            if not self._go_after_lead_active:
+                self._go_after_lead_active = True
+                self._go_active_t0 = now_s
 
         if lead_present and (d_rel is not None):
             hist = getattr(self, "_go_drel_hist", [])
@@ -1054,10 +1067,12 @@ class Controls:
         scaled_accel = after_gain
 
         go_window = bool(self._go_after_lead_active)
+        # ## ★ PATCH: GO 윈도우 가속 바닥 보강(저크는 아래 Slew/Jerk 섹션에서 반영)
         if go_window:
             if soft_gain_pre < 0.999:
                 after_gain = raw_accel_in * (final_gain / max(1e-3, soft_gain_pre))
-            if after_gain < 0.34: after_gain = 0.34
+            if after_gain < 0.40:
+                after_gain = 0.40  # 0.40 기본
             engine_brake_on = False
             scaled_accel = after_gain
 
@@ -1403,7 +1418,7 @@ class Controls:
         jerk_floor = max(0.90, (1.10 if v_kph < 20.0 else (1.00 if v_kph >= 60.0 else 1.10)) + jerk_floor_add)
         if city_launch_window:                       jerk_floor = max(jerk_floor, 1.35); a_max = min(1.90,
                                                                                                      a_max * pos_cap_gain)
-        if go_window:                                 jerk_floor = max(jerk_floor, 1.45); a_max = min(1.90,
+        if go_window:                                 jerk_floor = max(jerk_floor, 1.60); a_max = min(1.90,
                                                                                                       a_max * pos_cap_gain)
         if self._hw_eb_resume_active and is_highway:  jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
         if self._under_asst_on and v_kph < 20.0:      jerk_floor = max(jerk_floor, 1.30)
@@ -1468,23 +1483,16 @@ class Controls:
         else:
             self._eb_last_state = False
 
-            if brake_light and (not (go_grace_active or intent_go_now or intent_go_from_boost)) \
-                    and (not (go_window or self._under_asst_on or city_launch_window)):
-                allow_release = False
-                if v_target_kph is not None and (v_target_kph - v_kph) > BRAKE_LIGHT_CLAMP_KPH_ERR:
-                    allow_release = True
-                if raw_accel_in is not None and raw_accel_in > PLANNER_PUSH_TH:
-                    allow_release = True
-                if not (allow_release and (v_kph < 8.0)):
-                    accel_capped = max(-0.60, min(0.0, accel_capped))
-            else:
-                intent_go = ((v_target_kph is not None and (v_target_kph - v_kph) > 1.0) or
-                             (lead_present and (v_rel is not None and v_rel > 0.05)) or
-                             go_window or city_launch_window or self._under_asst_on)
-                if (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= ZERO_HOLD_S):
-                    if is_highway or (not intent_go):
-                        if accel_capped > 0.0:
-                            accel_capped = min(accel_capped, max(zero_hold_plus, MIN_POS_AFTER_RELEASE))
+            # 브레이크등 상태와 무관하게 출발 의도/제로홀드 처리만 남김
+            intent_go = ((v_target_kph is not None and (v_target_kph - v_kph) > 1.0) or
+                         (lead_present and (v_rel is not None and v_rel > 0.05)) or
+                         go_window or city_launch_window or self._under_asst_on)
+
+            # 브레이크 해제 직후 제로홀드 완충만 적용
+            if (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= ZERO_HOLD_S):
+                if is_highway or (not intent_go):
+                    if accel_capped > 0.0:
+                        accel_capped = min(accel_capped, max(zero_hold_plus, MIN_POS_AFTER_RELEASE))
 
         # [PATCH] Stall-Kicker 확장
         near_zero_accel = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
@@ -1594,7 +1602,7 @@ class Controls:
             "t": now_s, "is_highway": bool(is_highway), "v_kph": float(v_kph),
             "v_target": float(v_target_kph) if v_target_kph is not None else None,
             "EB_on": bool(engine_brake_on), "raw_in": float(raw_accel_in),
-            "scaled": float(scaled_accel), "slewed": float(prev + (accel_slewed - prev)), "capped": float(accel_capped),
+            "scaled": float(scaled_accel), "slewed": float(accel_slewed), "capped": float(accel_capped),
             "a_max": float(a_max), "a_pos_max": float(a_pos_max), "a_neg_max": float(a_neg_max),
             "jerk_floor": float(jerk_floor), "jerk_max": float(jerk_max),
             "launch": bool(city_launch_window), "go_window": bool(go_window),
@@ -1699,8 +1707,7 @@ class Controls:
             v_curvature = sqrt(a_y_max / max(abs(curv), 1e-4))
 
             # 민감도를 전반적으로 높이기 위해 계수 낮춤 (0.85 → 0.7)
-            factor = 0.7
-            model_speed = v_curvature * 0.7 * factor
+            model_speed = v_curvature * 0.7
 
             # 현재 속도보다 여유 있게 감속 개입 (3 m/s 여유)
             if model_speed < (v_ego - 3.0):
