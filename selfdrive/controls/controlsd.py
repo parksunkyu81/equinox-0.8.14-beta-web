@@ -1098,9 +1098,16 @@ class Controls:
             return True
 
         controls_enabled = _controls_enabled()
-        valid_target = (v_target_kph is not None) and (0.0 < v_target_kph < 190.0) and (v_target_kph >= v_kph + 1.0)
         standstill_like = (v_kph < 2.0)
         debounce_ok = ((now_s - getattr(self, "_under_last_end_t", -10.0)) >= 2.0)
+
+        valid_target = (v_target_kph is not None) and (0.0 < v_target_kph < 190.0)
+        if not valid_target:
+            v_target_kph = None
+
+        # 아래 언더 계산도 가드
+        under_kph = max(0.0, v_target_kph - v_kph) if v_target_kph is not None else 0.0
+        ratio = (under_kph / max(1.0, v_target_kph)) if v_target_kph is not None else 0.0
 
         # ----------------- 오르막 정보 읽기 -----------------
         def _get_uphill_state_fallback():
@@ -1115,7 +1122,7 @@ class Controls:
 
             pitch_deg_local = pitch_rad * RAD_TO_DEG
 
-            UPHILL_PITCH_ENTER = _get_float_param("EBUpPitchEnter", 1.8)  # °
+            UPHILL_PITCH_ENTER = _get_float_param("EBUpPitchEnter", 1.6)  # °
             UPHILL_PITCH_EXIT = _get_float_param("EBUpPitchExit", 1.2)  # °
             UPHILL_MAX_VKPH = 90.0
 
@@ -1190,7 +1197,12 @@ class Controls:
         SEVERE_KPH, SEVERE_RATIO = 5.0, 0.12
         MILD_KPH, MILD_RATIO = 2.0, 0.06
 
-        base_under = (under_kph >= MILD_KPH) and (ratio >= MILD_RATIO)
+        # 정차시(standstill_like) 일반 평지에서는 pretrigger 로그 생략
+        base_under = (v_target_kph is not None) and (under_kph >= MILD_KPH) and (ratio >= MILD_RATIO)
+
+        if standstill_like and not is_uphill:
+            base_under = False
+
         severe = (under_kph >= SEVERE_KPH) or (ratio >= SEVERE_RATIO)
         delay_s = 0.7 if severe else 1.2
 
@@ -1254,6 +1266,16 @@ class Controls:
                     "pending_since_s": (now_s - self._under_asst_t0) if getattr(self, "_under_asst_t0",
                                                                                 -1.0) >= 0.0 else None,
                     "delay_s": float(delay_s),
+                    # 차량의 기울기(피치) 각도를 “도(deg)”로 나타낸 값이에요. 차가 언덕을 올라가는 방향(차의 앞부분이 올라감)이면
+                    # 보통 양(+)의 값, 내려가면 음(–)의 값
+                    # 속도 부족량(under_kph ≥ EBUpMinUnderKph) + 가속 의지(플래너/드라이버 요청) + 글로벌 게이트가
+                    # 모두 충족될 때 최종적으로 [언더 스피드 보조(on)]
+                    "pitch_deg": float(pitch_deg),
+                    # 동적 오르막 진입 각도 임계값(실제 사용)
+                    "EBUpPitchEnterEff": float(enter_deg),
+                    # 파라미터 원본(설정값)
+                    "EBUpPitchEnterParam": float(_get_float_param("EBUpPitchEnter", 1.6)),
+                    "EBUpMinUnderKph": float(UPHILL_MIN_UNDER_KPH),
                     "note": "base under-speed detected; assist not engaged (flat or waiting confirm)"
                 })
 
