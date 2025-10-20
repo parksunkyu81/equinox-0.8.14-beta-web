@@ -19,6 +19,19 @@ import gc
 import logging
 import subprocess
 
+"""
+- MANUAL_BRAKE_MODE=True로 시작하되, 필요시 False로 토글하며 A/B 체감 비교해보세요.
+
+- 로그에서 traffic_decision 응답의 globalDfMod, GlideAggressiveness, JerkLimit, dyntr.trGuard 가 바뀌는지 확인.
+
+- 혼잡 도심 (≤30km/h, 지체/정체) 시 가속 완화·코스팅 증가, df 상한 1.58 근처로 눌리는지 체크.
+
+- 고속 원활 구간에서 jerk 상한이 2.10으로 캡되는지 확인.
+
+- /update_params의 accelBoost 저장 정상 동작(들여쓰기 버그 수정) 확인.
+"""
+
+
 # ====== KST를 최상단에서 정의(부팅 직후 엔드포인트 호출 대비) ======
 KST = timezone(timedelta(hours=9))
 
@@ -84,6 +97,9 @@ DISTANCE_ADVANCE_RATIO = 1.00  # (구버전 상수; 현재는 사용하지 않�
 # ===============================================================================#
 
 R_EARTH = 6378137.0  # meters
+
+# === Manual Brake mode(콤마페달=가속만) ===
+MANUAL_BRAKE_MODE = True
 
 def _geo_to_local_xy_m(lat, lon, lat0, lon0):
     """
@@ -2760,9 +2776,12 @@ def decide_params_from_traffic(tr):
     # (3) DistanceAdvanceRatio 배율 보정
     adv_pct    = int(clip(P.get("DistanceAdvanceRatio", 0), -40, 40))
     adv_ratio  = adv_pct / 100.0
-    ADV_TR_GAIN_POS = 0.50
+
+    # 권장(수동 제동 모드 톤다운):
+    # 효과: +40% 에서도 (df-1) 확대가 1.48배 → 1.32배 수준으로 완화. 추종이 덜 공격적으로 변합니다.
+    ADV_TR_GAIN_POS = 0.55   # 선행(거리)은 여전히 체감 나도록
     ADV_TR_GAIN_NEG = 0.35
-    ADV_DF_GAIN_POS = 1.20
+    ADV_DF_GAIN_POS = 0.80   # df 영향 완화 (기존 1.20 → 0.80)
     ADV_DF_GAIN_NEG = 0.60
     tr_scale = 1.0
     df_scale = 1.0
@@ -2824,7 +2843,19 @@ def decide_params_from_traffic(tr):
         jerk *= 1.06
     elif v_kph < 12.0 and not is_hw:
         jerk *= 1.03
-    jerk = clip(jerk, 1.60, 3.20)
+    # === Manual Brake 보정(혼잡/저속에서 '가속 완화 & 코스팅 미리')
+    if MANUAL_BRAKE_MODE:
+        if not is_hw and cong >= 3:
+            # 도심 지체/정체: 급가속 억제, 코스팅 소폭↑
+            jerk *= 0.92
+            glide = 0.04
+        elif is_hw and cong >= 3:
+            # 고속 지체/정체: 가속 더 부드럽게
+            jerk *= 0.95
+            glide = 0.02
+    # 최종 캡 재적용(수동 제동에 맞춘 보수적 상한)
+    jerk  = clip(jerk, 1.60, 2.40 if not is_hw else 2.10)
+    glide = clip(glide, 0.38, 0.70)
 
     # 3) AgilityBump: 공격성 지표/선행/신뢰도를 반영
     #    기본 0.02~0.15, aggr_idx(0..1)를 0.10 스팬으로 매핑, adv_ratio/w_eff 보정
@@ -2837,6 +2868,22 @@ def decide_params_from_traffic(tr):
         agility -= 0.01
     agility = clip(agility, 0.02, 0.15)
 
+    # 엔진브레이크 활성 시 스로틀-EB 충돌 방지(스로틀 완화 & 코스팅↑)
+    try:
+        eb_on = bool(get_is_engineBrake())
+    except Exception:
+        eb_on = False
+    if MANUAL_BRAKE_MODE and eb_on:
+        df    *= 0.94
+        glide = 0.04
+        df    = clip(df, ABS_GDF_MIN,   ABS_GDF_MAX)
+        glide = clip(glide, 0.38, 0.70)
+
+    # 도심 저속 혼잡에서 df 과도 상승 억제
+    if MANUAL_BRAKE_MODE and (not is_hw) and v_kph <= 30.0 and cong >= 3:
+        df = min(df, 1.58)
+
+
     # 문자열 포맷(일부 UI/저장 호환)
     ped = {
         "GlideAggressiveness": f"{glide:.2f}",
@@ -2848,7 +2895,8 @@ def decide_params_from_traffic(tr):
     }
 
     # -------------------- dyntr --------------------
-    CITY_TR_FACTOR = 0.80 if not is_hw else 1.00
+    # 수동 제동 모드에서는 도심에서도 TR 가드 완화하지 않음
+    CITY_TR_FACTOR = (1.00 if MANUAL_BRAKE_MODE else 0.80) if not is_hw else 1.00
     TR_ON, TR_OFF, TR_MIN = 1.20*CITY_TR_FACTOR, 1.60*CITY_TR_FACTOR, 0.50*CITY_TR_FACTOR
     dyn = {
         "DynTRCap": "auto" if is_hw else "city_bias",
@@ -3354,12 +3402,12 @@ def update_params():
 
             elif key == "accelBoost":
                 try:
-                   iv = int(round(float(val)))
+                    iv = int(round(float(val)))
                 except Exception:
-                   iv = 0
-                   iv = -20 if iv < -20 else (20 if iv > 20 else iv)
-                   data["accelBoost"] = iv
-                   put_param_safe("AccelBoost", iv)
+                    iv = 0
+                iv = -20 if iv < -20 else (20 if iv > 20 else iv)
+                data["accelBoost"] = iv
+                put_param_safe("AccelBoost", iv)
 
             elif key == "AgilityBump":
                 norm = _clamp_float(val, 0.00, 0.10, digits=2)
