@@ -1743,19 +1743,26 @@ class Controls:
         else:
             self.curve_speed_ms = 255.
 
-    # [크루즈 MAX 속도 설정] #
+    # [크루즈 MAX 속도 설정] START ============================================================== #
     def cal_max_speed(self, frame: int, vEgo, sm, CS):
         """
         커브 제한 속도 계산을 cal_max_speed에 통합.
         - 커브 제한 하강을 '하강만 레이트 제한' + 소프트밴드로 부드럽게 적용
+        - 커브 구간에서 횡가속(ay) 기반 최대 12% 추가 감속(CORNER_SLOW_PCT) 램프 적용
         - 운전자가 브레이크 직접 제어(+ 콤마페달 가속) 환경에서 고속 커브 진입시 '확 잡히는' 느낌 완화
         - 반환값/동작은 기존 cal_max_speed와 동일
         """
+        from math import sqrt
+
+        # 커브에서 약 10% 정도의 추가 감속을 적용하기 위한 상수값
+        CORNER_SLOW_PCT = 0.12  # 최대 10% 추가 감속 (0.0~0.20 권장)
+        CORNER_SLOW_MIN_AY = 0.8  # m/s^2: 이 수준의 횡가속부터 서서히 감속 시작
+        CORNER_SLOW_MAX_AY = 2.0  # m/s^2: 여기서 10% 풀로 적용
 
         # ===== 1) 커브 기반 모델 속도 계산 + 하강만 레이트 제한 =====
         lateralPlan = sm['lateralPlan']
         if len(lateralPlan.curvatures) == CONTROL_N:
-            curv = lateralPlan.curvatures[-1]
+            curv = float(lateralPlan.curvatures[-1])
 
             # 기존 최대 횡가속 모델 (vEgo: m/s)
             a_y_max = 2.975 - vEgo * 0.0375
@@ -1765,9 +1772,22 @@ class Controls:
             factor = 0.7
             model_speed = v_curvature * 0.7 * factor  # m/s
 
+            # [CORNER-10%] 횡가속 기반 추가 감속 램프
+            # ay_now = v^2 * |curv|
+            ay_now = (vEgo * vEgo) * abs(curv)
+
+            def _ramp_unit(x, lo, hi):
+                if hi <= lo:
+                    return 1.0 if x >= hi else 0.0
+                t = (x - lo) / (hi - lo)
+                return 0.0 if t <= 0.0 else (1.0 if t >= 1.0 else t)
+
+            slow_scale = _ramp_unit(ay_now, CORNER_SLOW_MIN_AY, CORNER_SLOW_MAX_AY)  # 0.0~1.0
+            model_speed_adj = model_speed * (1.0 - CORNER_SLOW_PCT * slow_scale)
+
             # 제한 후보(없으면 255 유지): 현재속도 대비 3 m/s 여유가 있을 때만 제한
-            if model_speed < (vEgo - 3.0):
-                target_ms = float(max(model_speed, MIN_CURVE_SPEED))
+            if model_speed_adj < (vEgo - 3.0):
+                target_ms = float(max(model_speed_adj, MIN_CURVE_SPEED))
             else:
                 target_ms = 255.0
         else:
@@ -1855,6 +1875,7 @@ class Controls:
 
         return road_limit_speed, left_dist, (max_speed_log or "")
 
+    # [크루즈 MAX 속도 설정] END ============================================================ #
     def update_max_speed(self, max_speed, CS, limited_curv):
         if not CS.cruiseState.enabled or self.max_speed_clu <= 0:
             self.max_speed_clu = max_speed
