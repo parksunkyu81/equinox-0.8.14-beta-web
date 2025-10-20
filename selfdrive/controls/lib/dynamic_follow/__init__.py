@@ -322,7 +322,16 @@ class DynamicFollow:
             self._gather_data()
 
         if not self.lead_data.status:
-            self.TR = DEFAULT_TR
+            # ★ no-lead 즉시 EB/FZ 해제 (잔류 방지)
+            self.engine_brake_active = False
+            self.force_accel_zero   = False
+            try:
+                self._eb_last_release_t = sec_since_boot()
+            except Exception:
+                pass
+            # TR은 부드럽게 기본값으로 복귀
+            prev = getattr(self, "TR", DEFAULT_TR)
+            self.TR = 0.7 * prev + 0.3 * DEFAULT_TR
         else:
             self._store_df_data()
             self.TR = self._get_TR()

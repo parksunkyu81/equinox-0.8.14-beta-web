@@ -658,10 +658,20 @@ class Controls:
                 return float(d)
 
         # ---------- EB 상태 ----------
+        # 리드가 없을 땐 EB 성향이 절대 적용되지 않음
         try:
             engine_brake_on = bool(self.sm['dynamicFollowData'].engineBrake)
-        except:
+        except Exception:
             engine_brake_on = False
+
+        # ★ 이중 가드: lead 없으면 EB 무효화 (잔류/스테일 신호 차단)
+        try:
+            lp = self.sm.get('longitudinalPlan', None)
+            has_lead = bool(getattr(lp, 'hasLead', False)) if lp is not None else None
+            if has_lead is False:
+                engine_brake_on = False
+        except Exception:
+            pass
 
         # ---------- 파라미터 ----------
         try:
@@ -701,9 +711,15 @@ class Controls:
         u = boost_pct / 20.0
 
         # Sticky/튜닝
-        ECO_STICKY_ON = _get_bool_param("EBSmartHold", True) if P else True
-        ECO_STICKY_HOLD_CITY = _get_float_param("EBSmartHoldS_City", 2.0) if P else 2.0
-        ECO_STICKY_HOLD_HWY = _get_float_param("EBSmartHoldS_Hwy", 1.2) if P else 1.2
+        #ECO_STICKY_ON = _get_bool_param("EBSmartHold", True) if P else True
+        #ECO_STICKY_HOLD_CITY = _get_float_param("EBSmartHoldS_City", 2.0) if P else 2.0
+        #ECO_STICKY_HOLD_HWY = _get_float_param("EBSmartHoldS_Hwy", 1.2) if P else 1.2
+
+        # EB가 꺼진 뒤에도 일정 시간 코스팅 성향을 유지하는 ‘스마트 홀드(Sticky EB)’
+        ECO_STICKY_ON = _get_bool_param("EBSmartHold", False) if P else False  # 기본 OFF 권장
+        ECO_STICKY_HOLD_CITY = _get_float_param("EBSmartHoldS_City", 0.8) if P else 0.8
+        ECO_STICKY_HOLD_HWY = _get_float_param("EBSmartHoldS_Hwy", 0.5) if P else 0.5
+
         ECO_GO_RAWACC_TH = _get_float_param("EBGoRawAccTh", 0.05) if P else 0.05
         ECO_GO_SPEEDERR_KPH = _get_float_param("EBGoSpeedErrKph", 2.5) if P else 2.5
         ECO_COAST_ONLY_MAX = _get_float_param("EBCoastOnlyMax", 0.75) if P else 0.75
