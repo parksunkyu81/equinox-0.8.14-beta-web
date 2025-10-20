@@ -24,7 +24,7 @@ import subprocess
 
 - 로그에서 traffic_decision 응답의 globalDfMod, GlideAggressiveness, JerkLimit, dyntr.trGuard 가 바뀌는지 확인.
 
-- 혼잡 도심 (≤30km/h, 지체/정체) 시 가속 완화·코스팅 증가, df 상한 1.58 근처로 눌리는지 체크.
+- 혼잡 도심 (≤30km/h, 지체/정체) 시 [가속 완화·코스팅 증가, df 상한 1.58] 근처로 눌리는지 체크.
 
 - 고속 원활 구간에서 jerk 상한이 2.10으로 캡되는지 확인.
 
