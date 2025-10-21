@@ -1150,21 +1150,124 @@ class Controls:
         ratio = (under_kph / max(1.0, v_target_kph)) if v_target_kph is not None else 0.0
 
         # ----------------- 오르막 정보 읽기 -----------------
-        def _get_uphill_state_fallback():
+        def _get_uphill_state_fallback(self):
+            """
+            pitch_deg_local이 0/None이어도 차량 거동 기반으로 언덕(상승) 추정.
+            - orientationNED 기반 pitch 자동 인덱스 학습/락 포함
+            - radarState가 있으면 앞차(거리/상대속도)로 서러것 오탐 억제
+            Returns:
+              is_up (bool), pitch_deg_local (float), grade_pct (float), meta (dict)
+            """
+            import math
+            from collections import deque
+
+            RAD_TO_DEG = 180.0 / math.pi
+
+            # ── 1) orientationNED 3축(rad) 취득 ─────────────────────────
+            ori_vals = None
             try:
                 kalman = self.sm.get('liveLocationKalman', None)
-                if kalman is not None and hasattr(kalman, "orientationNED") and len(kalman.orientationNED.value) > 1:
-                    pitch_rad = float(kalman.orientationNED.value[1])
+                if kalman is not None and hasattr(kalman, "orientationNED"):
+                    v = getattr(kalman.orientationNED, "value", None)
+                    if v is not None and len(v) >= 3:
+                        ori_vals = [float(v[0]), float(v[1]), float(v[2])]
+            except Exception:
+                ori_vals = None
+
+            # ── 2) 실주행 기반 pitch 인덱스 자동 학습/락 ─────────────────
+            if not hasattr(self, "_ori_hist"):
+                self._ori_hist = [deque(maxlen=300), deque(maxlen=300), deque(maxlen=300)]  # ≈15s@20Hz
+            if not hasattr(self, "_steer_hist"):
+                self._steer_hist = deque(maxlen=300)
+            if not hasattr(self, "_pitch_idx_locked"):
+                self._pitch_idx_locked = False
+            if not hasattr(self, "PITCH_IDX"):
+                self.PITCH_IDX = 1  # 기본 가정: (roll, pitch, yaw) = (0,1,2)
+
+            # 히스토리 업데이트(도 단위)
+            if ori_vals is not None:
+                ori_deg = [ov * RAD_TO_DEG for ov in ori_vals]
+                for i in range(3):
+                    self._ori_hist[i].append(ori_deg[i])
+
+            # 조향각(abs) 히스토리(roll 배제용)
+            steer_deg = None
+            try:
+                cs = self.sm.get('carState', None)
+                if cs is not None:
+                    if hasattr(cs, "steeringAngleDeg") and cs.steeringAngleDeg is not None:
+                        steer_deg = float(cs.steeringAngleDeg)
+                    elif hasattr(cs, "steeringAngle") and cs.steeringAngle is not None:
+                        steer_deg = float(cs.steeringAngle)
+            except Exception:
+                pass
+            if steer_deg is not None:
+                self._steer_hist.append(abs(steer_deg))
+
+            def _pearson_abs(x, y):
+                n = min(len(x), len(y))
+                if n < 40:
+                    return 1.0
+                xs, ys = list(x)[-n:], list(y)[-n:]
+                mx = sum(xs) / n;
+                my = sum(ys) / n
+                vx = sum((xi - mx) ** 2 for xi in xs)
+                vy = sum((yi - my) ** 2 for yi in ys)
+                if vx <= 1e-6 or vy <= 1e-6:
+                    return 1.0
+                cov = sum((xs[k] - mx) * (ys[k] - my) for k in range(n))
+                r = cov / math.sqrt(vx * vy)
+                return abs(r)
+
+            def _total_drift(x):
+                xs = list(x)
+                if len(xs) < 5:
+                    return 1e9
+                return sum(abs(xs[i] - xs[i - 1]) for i in range(1, len(xs)))
+
+            pitch_idx_used = int(self.PITCH_IDX)
+            pitch_idx_suggest, pitch_idx_conf = None, None
+
+            if (not self._pitch_idx_locked) and all(len(h) >= 120 for h in self._ori_hist):
+                steer_ready = (len(self._steer_hist) >= 120 and sum(self._steer_hist) > 5.0)
+                drifts = [_total_drift(self._ori_hist[i]) for i in range(3)]
+                maxd = max(drifts) if max(drifts) > 0 else 1.0
+                scores = []
+                for i in range(3):
+                    drift_norm = drifts[i] / maxd if maxd > 0 else 1.0  # yaw 크면 ↑
+                    corr = _pearson_abs(self._ori_hist[i], self._steer_hist) if steer_ready else 0.5  # roll 크면 ↑
+                    scores.append(0.6 * corr + 0.4 * drift_norm)  # 낮을수록 pitch 후보
+                pitch_idx_suggest = int(min(range(3), key=lambda i: scores[i]))
+                best, worst = min(scores), max(scores)
+                pitch_idx_conf = float(0.0 if worst <= 1e-6 else (worst - best) / max(1e-6, worst))
+                if pitch_idx_conf >= 0.45:
+                    self.PITCH_IDX = pitch_idx_suggest
+                    self._pitch_idx_locked = True
+                    pitch_idx_used = self.PITCH_IDX
                 else:
-                    pitch_rad = 0.0
+                    pitch_idx_used = int(self.PITCH_IDX)
+
+            # ── 3) pitch(rad) → deg, grade(%) ───────────────────────────
+            try:
+                pitch_rad = float(ori_vals[pitch_idx_used]) if ori_vals is not None else 0.0
             except Exception:
                 pitch_rad = 0.0
-
             pitch_deg_local = pitch_rad * RAD_TO_DEG
+            try:
+                grade_pct = math.tan(pitch_rad) * 100.0
+            except Exception:
+                grade_pct = 0.0
+
+            # ── 4) 임계/속도 상한 + 히스테리시스 ─────────────────────────
+            def _get_float_param(name, default):
+                try:
+                    return float(self.params.get(name, default)) if hasattr(self, "params") else default
+                except Exception:
+                    return default
 
             UPHILL_PITCH_ENTER = _get_float_param("EBUpPitchEnter", 1.6)  # °
             UPHILL_PITCH_EXIT = _get_float_param("EBUpPitchExit", 1.2)  # °
-            UPHILL_MAX_VKPH = 90.0
+            UPHILL_MAX_VKPH = _get_float_param("EBUpMaxVkph", 90.0)  # kph
 
             if not hasattr(self, "_grade_up"):
                 self._grade_up = False
@@ -1173,20 +1276,121 @@ class Controls:
             elif pitch_deg_local <= UPHILL_PITCH_EXIT:
                 self._grade_up = False
 
+            # 속도(kph)
+            v_kph = 0.0
+            try:
+                cs = self.sm.get('carState', None)
+                v_ms = None
+                if cs is not None:
+                    for name in ("vEgo", "vEgoRaw", "vEgoCluster"):
+                        if hasattr(cs, name) and getattr(cs, name) is not None:
+                            v_ms = float(getattr(cs, name));
+                            break
+                if v_ms is not None:
+                    v_kph = v_ms * 3.6
+            except Exception:
+                pass
+
             is_up = bool(self._grade_up) and (v_kph <= UPHILL_MAX_VKPH)
 
-            try:
-                grade_pct = math.tan(pitch_rad) * 100.0
-            except Exception:
-                grade_pct = 0.0
+            # ── 5) pitch==0/None일 때: 거동 기반 서러것 + 앞차 필터(옵션) ─────────
+            # 튜닝 파라미터
+            SURR_THROTTLE_MIN = 0.15  # 스로틀 최소
+            SURR_A_REQ_MIN = 0.20  # 요청 가속 최소 (m/s^2)
+            SURR_A_EGO_MAX = 0.15  # 실제 가속 상한 (m/s^2) — 느리게 오르는 상태
+            SURR_SPEED_SLOPE_MAX = 0.10  # 속도상승 기울기 상한 (kph/s)
+            SURR_WIN_SEC = 2.0  # 속도 추세 창 길이(초)
+            SURR_VKPH_MIN = 5.0  # 너무 저속 정체 구간 배제
+            SURR_LEAD_DIST_MIN = 25.0  # 앞차 최소 거리(m) — 가까우면 언덕 추정을 억제
+            SURR_VREL_MIN = -0.5  # 상대속도 하한(m/s) — 빠르게 닫히면 억제(음수는 접근)
+
+            def _as_bool(x):
+                if x is None: return None
+                if isinstance(x, bool): return x
+                try:
+                    return bool(int(x))
+                except Exception:
+                    s = str(x).lower()
+                    return True if s in ("true", "t", "yes", "y", "1") else (
+                        False if s in ("false", "f", "no", "n", "0") else None)
+
+            def _get(attr_tuple, default=None):
+                for obj_name, field in attr_tuple:
+                    obj = self.sm.get(obj_name, None)
+                    if obj is None: continue
+                    if hasattr(obj, field) and getattr(obj, field) is not None:
+                        try:
+                            return getattr(obj, field)
+                        except Exception:
+                            pass
+                return default
+
+            if (not is_up) and (pitch_deg_local is None or abs(pitch_deg_local) < 0.1):
+                # 입력·의도
+                pos_acc_intent = _get((("controlsState", "pos_acc_intent"),), False)
+                gas_pressed = _get((("carState", "gasPressed"),), False)
+                throttle = _get((("carState", "gas"), ("carState", "throttle")), None)
+                brake_pressed = _get((("carState", "brakePressed"),), False)
+
+                # 요청/실제 가속
+                a_req = _get(
+                    (("controlsState", "aTarget"), ("controlsState", "a_req"), ("longitudinalPlan", "aTarget")), None)
+                a_ego = _get((("carState", "aEgo"), ("carState", "aEgoRaw"), ("controlsState", "a_ego")), None)
+
+                # 앞차 정보(있으면 필터) — 없으면 None, 그 경우 통과
+                lead_dist = _get((("radarState", "leadOneDist"), ("radarState", "leadDist")), None)
+                lead_vrel = _get((("radarState", "leadOneVrel"), ("radarState", "leadVrel")), None)
+                try:
+                    lead_dist = float(lead_dist) if lead_dist is not None else None
+                except Exception:
+                    lead_dist = None
+                try:
+                    lead_vrel = float(lead_vrel) if lead_vrel is not None else None
+                except Exception:
+                    lead_vrel = None
+
+                lead_ok = (lead_dist is None or lead_dist >= SURR_LEAD_DIST_MIN) and (
+                            lead_vrel is None or lead_vrel >= SURR_VREL_MIN)
+
+                # 속도 추세(최근 SURR_WIN_SEC 평균 기울기)
+                if not hasattr(self, "_v_hist"):
+                    self._v_hist = deque(maxlen=max(5, int(SURR_WIN_SEC / float(getattr(self, "dt", 0.05)))))
+                self._v_hist.append(v_kph)
+
+                speed_slope = 0.0
+                if len(self._v_hist) >= 2:
+                    dt = (len(self._v_hist) - 1) * float(getattr(self, "dt", 0.05))
+                    dt = max(1e-3, dt)
+                    speed_slope = (self._v_hist[-1] - self._v_hist[0]) / dt  # kph/s
+
+                # 게이트
+                want_go = bool(
+                    _as_bool(pos_acc_intent) or gas_pressed or (throttle is not None and throttle >= SURR_THROTTLE_MIN))
+                no_brake = not _as_bool(brake_pressed)
+                a_req_ok = (a_req is None) or (float(a_req) >= SURR_A_REQ_MIN)
+                a_ego_low = (a_ego is None) or (float(a_ego) <= SURR_A_EGO_MAX)
+                v_ok = v_kph >= SURR_VKPH_MIN
+                speed_slow = (speed_slope <= SURR_SPEED_SLOPE_MAX)
+
+                surrogate_up = (want_go and no_brake and a_req_ok and a_ego_low and v_ok and speed_slow and lead_ok)
+
+                if surrogate_up:
+                    is_up = True  # 앞차 조건까지 통과 시 서러것으로 언덕 간주
 
             meta = {
-                "enter_deg": UPHILL_PITCH_ENTER,
-                "exit_deg": UPHILL_PITCH_EXIT,
-                "max_vkph": UPHILL_MAX_VKPH,
-                "source": "fallback_kalman",
+                "enter_deg": float(UPHILL_PITCH_ENTER),
+                "exit_deg": float(UPHILL_PITCH_EXIT),
+                "max_vkph": float(UPHILL_MAX_VKPH),
+                "source": "kalman_or_surrogate" if (
+                            pitch_deg_local is None or abs(pitch_deg_local) < 0.1) else "kalman",
+                "pitch_idx_used": int(self.PITCH_IDX),
+                "pitch_idx_locked": bool(getattr(self, "_pitch_idx_locked", False)),
+                # 앞차 메타(있으면 기록)
+                "lead_dist": (float(lead_dist) if 'lead_dist' in locals() and lead_dist is not None else None),
+                "lead_vrel": (float(lead_vrel) if 'lead_vrel' in locals() and lead_vrel is not None else None),
             }
-            return is_up, float(pitch_deg_local), float(grade_pct), meta
+
+            return bool(is_up), float(pitch_deg_local or 0.0), float(grade_pct), meta
 
         def _dyn_uphill_thresholds(vk):
             if vk <= 20.0:
