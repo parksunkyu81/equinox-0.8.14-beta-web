@@ -1563,7 +1563,7 @@ class Controls:
         elif self._under_asst_on:
             status = "오르막 언더스피드 보조 활성"
         elif self._go_after_lead_active:
-            status = "앞차 출발 추종 활성"
+            status = "앞차 출발 (부스트)"
         elif lead_present and (v_kph < 3.0) and (not brake_pedal):
             # 앞차는 보이지만 아직 출발 신호(고윈도우)는 없음 → 안정적인 대기 표기
             status = "대기 상태"
