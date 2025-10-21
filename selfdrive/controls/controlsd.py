@@ -916,14 +916,14 @@ class Controls:
 
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
 
-        # 리드 정지 확인(도심 저속에서만)
-        LEAD_STOP_DB_VREL, LEAD_STOP_DB_D = 0.03, 0.03
+        # 리드 정지 확인(도심 저속에서만) — d_rel 없이 v_rel만으로 안정 판정
+        # 앞차가 실제로 멈춰 있는 상태를 시간 기반으로 안정적으로 잡아 “대기/출발 준비”가 잘 유지됩니다.
+        LEAD_STOP_DB_VREL = 0.03  # m/s 상대속도 문턱
         if (not is_highway) and lead_present and (v_kph < 5.0):
-            cond_vrel = (v_rel is not None) and (abs(float(v_rel)) <= LEAD_STOP_DB_VREL)
-            cond_drel = (d_rel is not None) and (self._lead_stop_t0 >= 0.0) and \
-                        (abs(d_rel - (getattr(self, "_lead_drel_prev", d_rel))) <= LEAD_STOP_DB_D)
-            if cond_vrel and cond_drel:
-                if self._lead_stop_t0 < 0.0: self._lead_stop_t0 = now_s
+            cond_vrel = (v_rel is None) or (abs(float(v_rel)) <= LEAD_STOP_DB_VREL)
+            if cond_vrel:
+                if self._lead_stop_t0 < 0.0:
+                    self._lead_stop_t0 = now_s
                 self._lead_stop_confirm = ((now_s - self._lead_stop_t0) >= 0.80)
             else:
                 self._lead_stop_t0 = -1.0
@@ -990,7 +990,8 @@ class Controls:
         # 엣지 검출용 상태 저장
         self._go_trigger_prev = bool(go_trigger)
 
-        GO_DEBOUNCE_S = _get_float_param("GoDebounceS", 0.01)
+        # GO 진입 디바운스 기본값을 약간 키우면, 불필요한 GO 진입이 줄어듬
+        GO_DEBOUNCE_S = _get_float_param("GoDebounceS", 0.15)   # 기존 0.01 → 0.15 권장
         GO_ENTRY_MAX_KPH = _get_float_param("GoEntryMaxKph", 10.0)
         eff_debounce = 0.0 if v_kph <= 2.0 else GO_DEBOUNCE_S
 
@@ -1561,8 +1562,11 @@ class Controls:
             status = "고속도로 엔진브레이크 재개 활성"
         elif self._under_asst_on:
             status = "오르막 언더스피드 보조 활성"
-        elif bool(self._go_after_lead_active) or bool(lead_present):
+        elif self._go_after_lead_active:
             status = "앞차 출발 추종 활성"
+        elif lead_present and (v_kph < 3.0) and (not brake_pedal):
+            # 앞차는 보이지만 아직 출발 신호(고윈도우)는 없음 → 안정적인 대기 표기
+            status = "대기 상태"
         elif (v_kph < 1.0) and self._lead_stop_confirm and (not brake_pedal):
             status = "출발 준비"
         elif gap_coast_on:
@@ -1576,6 +1580,21 @@ class Controls:
         target_norm = min(UI_COMMA_PDEDAL_MAX, 1.00 + 0.30 * min(1.0, cmd_norm))
         if cmd_norm < 0.05 and not (bool(self._go_after_lead_active) or city_launch_window):
             status = "가속 명령 없음(플래너)"
+
+        # --- UI 상태 디바운스: 아주 짧은 깜빡임 방지 ---  ← 여기 추가
+        if not hasattr(self, "_ui_status_prev"):
+            self._ui_status_prev = status
+            self._ui_status_prev_t = now_s
+
+        DEBOUNCE_S = 0.25  # 250ms
+        if status != self._ui_status_prev:
+            if (now_s - self._ui_status_prev_t) < DEBOUNCE_S:
+                # 이전 상태를 잠시 유지해 깜빡임 방지
+                status = self._ui_status_prev
+            else:
+                # 새 상태로 전환 및 타임스탬프 갱신
+                self._ui_status_prev = status
+                self._ui_status_prev_t = now_s
 
         def _assign_attr(obj, name, value):
             try:
