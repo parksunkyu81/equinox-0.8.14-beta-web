@@ -745,20 +745,55 @@ class Controls:
         v_mps = v_kph / 3.6
 
         def _get_target_speed_kph():
+            # 1) 내부/컨트롤스테이트에 있는 크루즈 설정값 우선 사용
             for name in ("v_cruise_kph", "vCruise_kph", "set_speed_kph", "cruise_set_speed_kph"):
                 if hasattr(self, name):
                     try:
-                        return float(getattr(self, name))
-                    except:
+                        v = float(getattr(self, name))
+                        if 0.0 <= v < 200.0:
+                            return v
+                    except Exception:
                         pass
+
             try:
                 cs = self.sm.get('controlsState', None)
                 if cs is not None:
                     for key in ('vCruiseKph', 'v_cruise_kph', 'vCruise', 'v_cruise'):
-                        if hasattr(cs, key) and getattr(cs, key) is not None: return float(getattr(cs, key))
-                        if isinstance(cs, dict) and cs.get(key) is not None: return float(cs[key])
-            except:
+                        v = None
+                        if hasattr(cs, key):
+                            v = getattr(cs, key)
+                        elif isinstance(cs, dict):
+                            v = cs.get(key)
+                        if v is not None:
+                            v = float(v)
+                            if 0.0 <= v < 200.0:
+                                return v
+            except Exception:
                 pass
+
+            # 2) 폴백: 롱플랜의 근미래 속도 예측 사용 (m/s → kph)
+            try:
+                lp = self.sm.get('longitudinalPlan', None)
+                if lp is not None:
+                    speeds = None
+                    if hasattr(lp, 'speeds'):
+                        speeds = lp.speeds
+                    elif isinstance(lp, dict):
+                        speeds = lp.get('speeds')
+
+                    if speeds:
+                        # 앞 1~3개 중 유효값만 골라 보수적으로 최소값 사용
+                        head = speeds[:3] if len(speeds) >= 3 else speeds
+                        cand_ms = [float(s) for s in head if s is not None and float(s) >= 0.0]
+                        if cand_ms:
+                            v_ms = min(cand_ms)
+                            v_kph = v_ms * CV.MS_TO_KPH
+                            if 0.0 <= v_kph < 200.0:
+                                return v_kph
+            except Exception:
+                pass
+
+            # 3) 끝까지 못 구하면 None
             return None
 
         v_target_kph = _get_target_speed_kph()
@@ -1196,6 +1231,33 @@ class Controls:
         UPHILL_MIN_UNDER_KPH = _get_float_param("EBUpMinUnderKph", 1.0)
         UPHILL_REQUIRE_POS_ACCEL = _get_bool_param("EBUpRequirePosAccel", True)
 
+        # ============ Downhill detect (내리막 감지 & 코스팅 모드) ============ #
+        DNHILL_ON = True
+        DNH_ENTER = -1.3              # 진입 임계각(도)
+        DNH_EXIT = -0.8               # 해제 임계각(도)
+        DNH_CONFIRM_S = 0.30          # 연속 확인시간
+        DNH_MIN_VKPH = 25.0
+        DNH_COAST_ONLY_MAX = 0.45     # m/s^2
+        DNH_SPEED_ERR_TOL = 0.8       # kph
+
+        if not hasattr(self, "_dnh_confirm_t0"): self._dnh_confirm_t0 = -1.0
+        if not hasattr(self, "_downhill_coast_on"): self._downhill_coast_on = False
+
+        dnh_candidate = DNHILL_ON and (v_kph >= DNH_MIN_VKPH) and (pitch_deg <= DNH_ENTER)
+        if dnh_candidate:
+            if self._dnh_confirm_t0 < 0.0: self._dnh_confirm_t0 = now_s
+            dnh_confirmed = ((now_s - self._dnh_confirm_t0) >= DNH_CONFIRM_S)
+        else:
+            self._dnh_confirm_t0 = -1.0
+            dnh_confirmed = False
+
+        # 히스테리시스: 진입은 ENTER, 해제는 EXIT 기준
+        if dnh_confirmed:
+            self._downhill_coast_on = True
+        elif pitch_deg >= DNH_EXIT:
+            self._downhill_coast_on = False
+        # ================================================================ #
+
         under_kph = max(0.0, float(v_target_kph or 0.0) - float(v_kph))
         ratio = under_kph / max(1.0, float(v_target_kph or 0.0))
 
@@ -1429,6 +1491,17 @@ class Controls:
             intent_go_now or intent_go_from_boost or go_window or city_launch_window or self._under_asst_on
         )
 
+        # ---------- Downhill coasting enforcement ----------
+        self.downhill_effective = False
+        if self._downhill_coast_on and not (go_window or city_launch_window or self._under_asst_on or brake_pedal
+                                            or go_grace_active):
+            # 목표속도보다 느리게 달리는 중이면(언더) 가속을 막지 않음(회복 허용)
+            ok_to_coast = (v_target_kph is None) or (v_kph >= v_target_kph - DNH_SPEED_ERR_TOL)
+            if ok_to_coast:
+                # 양(+)가속을 0으로 클램프 → 코스팅/약한 감속만 허용
+                scaled_accel = min(scaled_accel, 0.0)
+                self.downhill_effective = True
+
         # ---------- Slew/Jerk & Caps ----------
         def _level_caps_local(eb_level_, is_hw, v_kph_):
             if v_kph_ < 12.0:
@@ -1490,8 +1563,13 @@ class Controls:
         if boosting_ui:
             a_pos_max *= (1.0 + 0.06 * min(1.0, u))
 
+        # (DOWNHILL) 내리막 코스팅일 땐 +가속 상한 0으로 고정
+        if self.downhill_effective:
+            a_pos_max = 0.0
+
         A_POS_HARD_MAX = STALL_A_POS_HARD_MAX
-        COAST_ONLY_MAX = ECO_COAST_ONLY_MAX if eb_effective_on else 0.60
+        COAST_ONLY_MAX = (DNH_COAST_ONLY_MAX if self.downhill_effective
+                            else (ECO_COAST_ONLY_MAX if eb_effective_on else 0.60))
         a_pos_max = min(a_pos_max, A_POS_HARD_MAX)
 
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
@@ -1566,6 +1644,8 @@ class Controls:
             status = "고속도로 엔진브레이크 재개 활성"
         elif self._under_asst_on:
             status = "오르막 언더스피드 보조 활성"
+        elif self.downhill_effective:
+            status = "내리막길 -> 콤마 페달 비활성화"  # ← 추가
         elif self._go_after_lead_active:
             status = "앞차 출발 (부스트)"
         elif lead_present and (v_kph < 3.0) and (not brake_pedal):
