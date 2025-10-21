@@ -70,6 +70,10 @@ SafetyModel = car.CarParams.SafetyModel
 IGNORED_SAFETY_MODES = [SafetyModel.silent, SafetyModel.noOutput]
 CSID_MAP = {"0": EventName.roadCameraError, "1": EventName.wideRoadCameraError, "2": EventName.driverCameraError}
 
+# 언덕 에서 가속 상승 비율 (20%)
+EBUpAutoBoostGain = 1.20
+EBUpAutoPosCap = 1.20
+
 class Controls:
 
     def kph_to_clu(self, kph):
@@ -1448,7 +1452,7 @@ class Controls:
 
         # Auto boost on uphill under-speed
         if self._under_asst_on and scaled_accel > 0.0:
-            auto_gain = _get_float_param("EBUpAutoBoostGain", 1.10)
+            auto_gain = EBUpAutoBoostGain
             scaled_accel *= auto_gain
 
         prev = _to_float(self._accel_prev, 0.0)
@@ -1477,7 +1481,7 @@ class Controls:
                 a_pos_max, a_neg_max = a_max, a_max
 
         if self._under_asst_on:
-            a_pos_max *= _get_float_param("EBUpAutoPosCap", 1.10)
+            a_pos_max *= EBUpAutoPosCap
 
         if ((1.0 + 0.02 * boost_pct) < 1.0) and (not city_launch_window) and (not go_window):
             a_pos_max *= max(0.80, (1.0 + 0.02 * boost_pct))
