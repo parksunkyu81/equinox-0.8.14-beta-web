@@ -1643,11 +1643,11 @@ class Controls:
         elif self._hw_eb_resume_active and is_highway:
             status = "고속도로 엔진브레이크 재개 활성"
         elif self._under_asst_on:
-            status = "오르막 언더스피드 보조 활성"
+            status = "오르막 -> 언더스피드 보조 활성"
         elif self.downhill_effective:
             status = "내리막길 -> 콤마 페달 비활성화"  # ← 추가
         elif self._go_after_lead_active:
-            status = "앞차 출발 (부스트)"
+            status = "앞차 출발 부스트"
         elif lead_present and (v_kph < 3.0) and (not brake_pedal):
             # 앞차는 보이지만 아직 출발 신호(고윈도우)는 없음 → 안정적인 대기 표기
             status = "대기 상태"
