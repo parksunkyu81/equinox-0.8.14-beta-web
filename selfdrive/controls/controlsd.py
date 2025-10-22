@@ -2963,11 +2963,7 @@ class Controls:
         controlsState.minTR = float(Params().get("minTR", encoding="utf8"))
         #print("minTR ========= : ", float(Params().get("minTR", encoding="utf8")))
         # controlsState.dynamicTRMode = int(self.sm['longitudinalPlan'].dynamicTRMode)
-        try:
-            _dtr_raw = Params().get("DynamicTRGap", encoding="utf8")
-            controlsState.dynamicTRMode = int(float(_dtr_raw)) if _dtr_raw not in (None, "") else 0
-        except Exception:
-            controlsState.dynamicTRMode = 0
+        controlsState.dynamicTRMode = Params().get("DynamicTRGap", encoding="utf8")
         controlsState.globalDfMod = float(Params().get("globalDfMod", encoding="utf8"))
         #print("globalDfMod ========= : ", float(Params().get("globalDfMod", encoding="utf8")))
         # self.sm['liveTorqueParameters']
