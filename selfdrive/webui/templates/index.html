@@ -205,6 +205,12 @@ input, select, textarea, button {
   font-size: 16px;
 }
 
+/* Road Status 섹션을 레이어 바로 아래로 붙이기 */
+#roadstatus_section { padding-top: 0; margin-top: 0; }
+#roadstatus_section .roadstatus-title { margin: 0 0 6px; line-height: 1.2; }
+/* 버튼 영역도 추가 여백 제거(선택) */
+#roadstatus_buttons { margin-top: 0; }
+
 /* Road Status: 2개씩 한 줄 배치 (세로 간격 50%로 축소) */
 #roadstatus_buttons {
   display: flex;
@@ -219,6 +225,8 @@ input, select, textarea, button {
   flex: 1 1 calc(50% - 4px);          /* (100% - column-gap)/2 */
   min-width: 120px;
 }
+
+
 
 </style>
 </head>
@@ -779,17 +787,16 @@ async function setRoadStatus(val){
 }
 
 function ensureRoadStatusLayer(){
-  // 엔진브레이크 레벨 섹션 바로 아래에 RoadStatus 섹션 삽입
   const ebSel = document.getElementById("engineBrakeLevel_select");
   if (!ebSel) return;
   const ebBox = ebSel.closest(".section-box") || ebSel.parentElement;
-  if (!ebBox) return;
-  if (document.getElementById("roadstatus_section")) return; // 중복 방지
+  if (!ebBox || document.getElementById("roadstatus_section")) return;
+
   const sec = document.createElement("div");
   sec.className = "section-box";
   sec.id = "roadstatus_section";
   sec.innerHTML = `
-    <h3>도로 상태</h3>
+    <h3 class="roadstatus-title">도로 상태</h3>
     <div id="roadstatus_buttons"></div>
   `;
   ebBox.parentNode.insertBefore(sec, ebBox.nextSibling);
