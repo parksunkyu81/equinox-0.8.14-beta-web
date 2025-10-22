@@ -560,6 +560,7 @@ class Controls:
           * REMOVED: EB_GO_RELEASE_GRACE(가속 그레이스 타이머) 전면 제거
         - 평지 언더스피드나 “오르막 확정 전” 상태도 주기적으로(0.30s) 기록
            (/data/openpilot/eb_logs/<YYYY-MM-DD>/under_asst_pretrigger.jsonl)
+        - 비전 기반 즉시 GO + EB/Sticky 차단 + 바닥가속 0.45로, 앞차가 움직이면 즉시 출발하도록 설계 (2025-10-22)
         """
 
         import os, json, datetime, math
@@ -578,7 +579,7 @@ class Controls:
 
         # [PATCH] 새 튜닝 상수들 (완화/킥)
         BRAKE_LIGHT_CLAMP_KPH_ERR = 1.5
-        PLANNER_PUSH_TH = 0.06  # 0.06 → 0.02(민감)
+        PLANNER_PUSH_TH = 0.02  # 정지 직후 약한 +가속도 GO로 인정
         ZERO_HOLD_S = 0.20
         MIN_POS_AFTER_RELEASE = 0.22
 
@@ -886,16 +887,50 @@ class Controls:
 
         def _read_tr_info():
             """
-            레이더 없이도 즉시 GO를 잡는 버전.
-            - dynamicFollowData.mpcTR는 그대로 사용(없으면 None)
-            - longitudinalPlan.hasLead로 리드 존재 보강
-            - longitudinalPlan.speeds/accels의 근미래 상승을 감지하면 v_rel 프록시(>0.015)로 설정
-            - 앞차가 조금만 움직여도(vRel > 0) 바로 GO 조건을 만족해 지연 없이 가속을 시작
+            비전 기반 즉시 GO:
+            - modelV2.leads[0]의 v(상대속도), x(거리)를 직접 사용(가능하면 이것을 최우선)
+            - 없으면 longitudinalPlan의 speeds/accels로 프록시 보강
 
             Returns:
                 lead_present (bool), tr (float|None), v_rel (float|None), d_rel (None)
             """
             lead_present, tr, v_rel, d_rel = False, None, None, None
+            now_local = now_s  # 외부 now_s 사용
+
+            # 0) modelV2 기반 즉시 리드/상대속도
+            try:
+                m2 = self.sm.get('modelV2', None)
+                if m2 is not None and hasattr(m2, 'leads') and len(m2.leads) > 0:
+                    L0 = m2.leads[0]
+                    prob = float(getattr(L0, 'prob', 0.0))
+                    if prob >= 0.35:
+                        lead_present = True
+                        xv = getattr(L0, 'x', None)
+                        vv = getattr(L0, 'v', None)
+                        # x(거리), v(상대속도) 안전 캐스트
+                        try:
+                            d_rel = float(xv) if xv is not None else None
+                        except:
+                            d_rel = None
+                        try:
+                            v_rel = float(vv) if vv is not None else None
+                        except:
+                            v_rel = None
+                        # v가 없으면 x 미분으로 프록시
+                        if v_rel is None and d_rel is not None:
+                            if not hasattr(self, "_mlead_x_prev"):
+                                self._mlead_x_prev, self._mlead_t_prev = d_rel, now_local
+                            else:
+                                dt = max(1e-3, now_local - float(getattr(self, "_mlead_t_prev", now_local)))
+                                v_rel_proxy = (d_rel - float(getattr(self, "_mlead_x_prev", d_rel))) / dt
+                                v_rel = float(v_rel_proxy)
+                                self._mlead_x_prev, self._mlead_t_prev = d_rel, now_local
+                    else:
+                        # 확률 낮으면 상태 초기화
+                        self._mlead_x_prev = None
+                        self._mlead_t_prev = None
+            except Exception:
+                pass
 
             def _get(obj, name, default=None):
                 try:
@@ -915,7 +950,7 @@ class Controls:
             except Exception:
                 pass
 
-            # 2) 플래너 기반 GO 감지 & 리드 보강
+            # 2) 플래너 기반 보강(모델 값이 없을 때만)
             try:
                 lp = self.sm.get('longitudinalPlan', None)
                 cs = self.sm.get('carState', None)
@@ -934,19 +969,17 @@ class Controls:
                     go_by_speed = False
                     if speeds and i1 > i0:
                         v_future_peak = max(speeds[i0:i1 + 1])
-                        go_by_speed = (v_future_peak - v_now) > 0.20  # m/s
+                        go_by_speed = (v_future_peak - v_now) > 0.10  # 완화
 
                     go_by_accel = False
                     if accels:
                         a_future_peak = max(accels[:min(6, len(accels))])
-                        go_by_accel = a_future_peak > 0.05  # m/s^2
+                        go_by_accel = a_future_peak > 0.03  # 완화
 
-                    planner_go = bool(go_by_speed or go_by_accel)
-
-                    if planner_go:
-                        v_rel = 0.03
-                    else:
-                        v_rel = None
+                    if v_rel is None:
+                        planner_go = bool(go_by_speed or go_by_accel)
+                        if planner_go:
+                            v_rel = 0.03  # 플래너 프록시
 
             except Exception:
                 pass
@@ -972,8 +1005,9 @@ class Controls:
             self._lead_stop_confirm = False
 
         # ---------- GO-AFTER-LEAD ----------
-        GO_VREL_TH, GO_DREL_RISE, GO_RISE_WIN = 0.015, 0.20, 0.30
-        SNG_VREL_TH, SNG_DREL_RISE, SNG_RISE_WIN = 0.005, 0.10, 0.25
+        # 비전(SNG) 민감도 상향
+        GO_VREL_TH, GO_DREL_RISE, GO_RISE_WIN = 0.010, 0.15, 0.25
+        SNG_VREL_TH, SNG_DREL_RISE, SNG_RISE_WIN = 0.003, 0.08, 0.20
 
         go_trigger = False
         drel_rise = None
@@ -1011,6 +1045,12 @@ class Controls:
         go_rising = bool(go_trigger) and not bool(getattr(self, "_go_trigger_prev", False))
         if go_rising:
             self._go_detect_t0 = now_s
+            # 정지(SNG) 즉시 윈도우 오픈  EB/Sticky 즉시 해제
+            if v_kph <= 2.5 and not self._go_after_lead_active:
+                self._go_after_lead_active = True
+                self._go_active_t0 = now_s
+            engine_brake_on = False
+            self._eb_eco_hold_t0 = -1.0  # sticky 끊기
             if LOG_LEAD_GO:
                 if getattr(self, "_leadgo_dir", None) is None:
                     self._leadgo_dir = _ensure_day_dir()
@@ -1030,7 +1070,7 @@ class Controls:
         self._go_trigger_prev = bool(go_trigger)
 
         # GO 진입 디바운스 기본값을 약간 키우면, 불필요한 GO 진입이 줄어듬
-        GO_DEBOUNCE_S = _get_float_param("GoDebounceS", 0.15)   # 기존 0.01 → 0.15 권장
+        GO_DEBOUNCE_S = _get_float_param("GoDebounceS", 0.05)
         GO_ENTRY_MAX_KPH = _get_float_param("GoEntryMaxKph", 10.0)
         eff_debounce = 0.0 if v_kph <= 2.0 else GO_DEBOUNCE_S
 
@@ -1111,8 +1151,8 @@ class Controls:
         if go_window:
             if soft_gain_pre < 0.999:
                 after_gain = raw_accel_in * (final_gain / max(1e-3, soft_gain_pre))
-            if after_gain < 0.40:
-                after_gain = 0.40  # 0.40 기본
+            if after_gain < 0.45:
+                after_gain = 0.45  # 초기 바닥가속 상향(더 즉각 출발)
             engine_brake_on = False
             scaled_accel = after_gain
 
