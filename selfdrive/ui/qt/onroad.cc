@@ -1653,7 +1653,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   }
 
   // 도로 상태
-  QString roadStatusStr = controls_state.getRoadStatus();
+  QString roadStatusStr = QString::fromUtf8(controls_state.getRoadStatus().cStr());
 
   int engineBrakeLevel = controls_state.getEngineBrakeLevel();
 
