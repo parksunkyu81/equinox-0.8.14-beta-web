@@ -1719,6 +1719,9 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     ? ROAD_STATUS_LABELS[window.currentRoadStatus]
     : (window.currentRoadStatus || '-');
 
+  console.log("window.ROAD_STATUS_LABELS : " + window.ROAD_STATUS_LABELS);
+
+
   if (gpsData && gpsData.lat != null && gpsData.lon != null) {
     const lat = Number(gpsData.lat);
     const lon = Number(gpsData.lon);
