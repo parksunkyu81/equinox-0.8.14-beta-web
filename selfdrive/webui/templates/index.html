@@ -209,6 +209,11 @@ input, select, textarea, button {
 #roadstatus_buttons {
   display:flex; flex-wrap:wrap; gap:10px;       /* 8px → 4px */
 }
+#roadstatus_buttons > button {
+  /* 2열 기준: 가로 간격 8px 고려한 너비 계산 */
+  flex:1 1 calc((100% - 8px)/2);
+  min-width:120px;
+}
 
 </style>
 </head>
