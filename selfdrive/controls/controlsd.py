@@ -229,10 +229,6 @@ class Controls:
         self.active_cam = False
         self.over_speed_limit = False
 
-        # scc smoother
-        self.is_cruise_enabled = False
-        self.applyMaxSpeed = 0
-
         self.mismatch_counter = 0
         self.cruise_mismatch_counter = 0
         self.can_rcv_error_counter = 0
@@ -1913,10 +1909,10 @@ class Controls:
 
         if P is not None and (changed or heartbeat_due):
             try:
-                P.put("CommaPedalStatus", status)
-                P.put("CommaPedalTarget", str(pct))
-                P.put("CommaPedalTargetPct", str(pct))
-                P.put("CommaPedalTargetRaw", f"{float(target_norm):.3f}")
+                put_nonblocking("CommaPedalStatus", status)
+                put_nonblocking("CommaPedalTarget", str(pct))
+                put_nonblocking("CommaPedalTargetPct", str(pct))
+                put_nonblocking("CommaPedalTargetRaw", f"{float(target_norm):.3f}")
                 _assign_attr(self, "_ui_params_last_put_t", now_s)
             except Exception:
                 pass
@@ -2602,7 +2598,13 @@ class Controls:
 
             #actuators.accel = self.LoC.update(self.active, CS, long_plan, pid_accel_limits, t_since_plan)
             acc = self.LoC.update(self.active, CS, long_plan, pid_accel_limits, t_since_plan)
-            actuators.accel = float(acc)
+            try:
+                acc = float(acc)
+                if not math.isfinite(acc):
+                    acc = 0.0
+            except Exception:
+                acc = 0.0
+            actuators.accel = acc
             self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
             # ======================================================================================= #
 
@@ -2961,7 +2963,11 @@ class Controls:
         controlsState.minTR = float(Params().get("minTR", encoding="utf8"))
         #print("minTR ========= : ", float(Params().get("minTR", encoding="utf8")))
         # controlsState.dynamicTRMode = int(self.sm['longitudinalPlan'].dynamicTRMode)
-        controlsState.dynamicTRMode = Params().get("DynamicTRGap", encoding="utf8")
+        try:
+            _dtr_raw = Params().get("DynamicTRGap", encoding="utf8")
+            controlsState.dynamicTRMode = int(float(_dtr_raw)) if _dtr_raw not in (None, "") else 0
+        except Exception:
+            controlsState.dynamicTRMode = 0
         controlsState.globalDfMod = float(Params().get("globalDfMod", encoding="utf8"))
         #print("globalDfMod ========= : ", float(Params().get("globalDfMod", encoding="utf8")))
         # self.sm['liveTorqueParameters']
