@@ -1718,6 +1718,13 @@ class Controls:
             self._auto_boost_scale = max(getattr(self, "_auto_boost_scale", 1.0), float(auto_gain))
             self._under_auto_peak = max(getattr(self, "_under_auto_peak", 1.0), float(auto_gain))
 
+        # GO/런치 창에서는 초기 램프업을 강하게
+        force_go_peak = (self._go_after_lead_active or city_launch_window) and not brake_pedal
+        if force_go_peak and not self.downhill_effective:
+            # 초반 가속 끌어올리기: 저크 바닥 상향 + 목표 가속 바닥 끌어올림
+            jerk_floor = max(jerk_floor, 2.2)
+            scaled_accel = max(scaled_accel, 0.90 * a_max * 1.30)
+
         prev = _to_float(self._accel_prev, 0.0)
         JERK_UP_GAIN, JERK_DN_GAIN = 1.6, 1.2
         jerk_up = jerk_floor * JERK_UP_GAIN
@@ -1761,6 +1768,11 @@ class Controls:
         COAST_ONLY_MAX = (DNH_COAST_ONLY_MAX if self.downhill_effective
                           else (ECO_COAST_ONLY_MAX if eb_effective_on else 0.60))
         a_pos_max = min(a_pos_max, A_POS_HARD_MAX)
+
+        # GO/런치 창에서는 +가속 상한을 30% 높여 실제로 130%가 나오도록
+        force_go_peak = (self._go_after_lead_active or city_launch_window) and not brake_pedal
+        if force_go_peak and not self.downhill_effective:
+            a_pos_max = min(A_POS_HARD_MAX, max(a_pos_max, 1.30 * a_max))
 
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
         if accel_capped < 0.0:
@@ -1850,7 +1862,19 @@ class Controls:
         cmd_norm = 0.0
         if 'a_pos_max' in locals() and a_pos_max > 1e-6:
             cmd_norm = max(0.0, float(accel_capped)) / max(0.10, float(a_pos_max))
-        target_norm = min(UI_COMMA_PDEDAL_MAX, 1.00 + 0.30 * min(1.0, cmd_norm))
+        target_norm = min(UI_COMMA_PDEDAL_MAX, UI_COMMA_PDEDAL_MAX * min(1.0, cmd_norm))
+
+        if (accel_capped <= 0.0) or brake_pedal:
+            target_norm = 0.0
+
+        # lead-GO 발생 후 짧은 시간(UI 전용) 강제로 130% 보여주기
+        UI_GO_PEAK_S = _get_float_param("UiGoPeakS", 0.6)  # 필요 시 파라미터로 조정 가능(기본 0.6s)
+        force_ui_peak = (getattr(self, "_lead_go_t0", -1.0) >= 0.0) and ((now_s - self._lead_go_t0) <= UI_GO_PEAK_S)
+
+        if force_ui_peak and not brake_pedal:
+            # UI용 노멀라이즈 값(= 1.30)으로 즉시 고정
+            target_norm = UI_COMMA_PDEDAL_MAX  # 1.30 (=130%)
+
         if cmd_norm < 0.05 and not (bool(self._go_after_lead_active) or city_launch_window):
             status = "가속 명령 없음(플래너)"
 
@@ -1882,6 +1906,10 @@ class Controls:
         _assign_attr(self, "commaPedalStatus", status)
 
         pct = int(round(min(150.0, max(0.0, cmd_norm * 150.0))))
+        # GO/런치 창에서는 UI 퍼센트를 130으로 고정
+        force_go_peak = (self._go_after_lead_active or city_launch_window) and not brake_pedal
+        if force_go_peak:
+            pct = 130
         _assign_attr(self, "comma_pedal_target_pct", int(pct))
 
         heartbeat_due = (getattr(self, "_ui_params_last_put_t", -1.0) < 0.0) or \
