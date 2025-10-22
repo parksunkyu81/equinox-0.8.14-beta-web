@@ -585,6 +585,7 @@ class Controls:
         PLANNER_PUSH_TH = 0.02  # 정지 직후 약한 +가속도 GO로 인정
         ZERO_HOLD_S = 0.20
         MIN_POS_AFTER_RELEASE = 0.22
+        GO_LAUNCH_MIN_ACCEL = 0.90  # 출발 직후 보장 바닥가속(기존 0.45의 2배)
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
         STALL_KICK_DEBOUNCE_LOW = 0.6
@@ -1169,12 +1170,12 @@ class Controls:
         scaled_accel = after_gain
 
         go_window = bool(self._go_after_lead_active)
-        # ## ★ PATCH: GO 윈도우 가속 바닥 보강
+        # ## ★ PATCH: GO 윈도우 가속 바닥 보강 (2배로 상향: 0.45 → 0.90)
         if go_window:
             if soft_gain_pre < 0.999:
                 after_gain = raw_accel_in * (final_gain / max(1e-3, soft_gain_pre))
-            if after_gain < 0.45:
-                after_gain = 0.45  # 초기 바닥가속 상향
+            if after_gain < GO_LAUNCH_MIN_ACCEL:
+                after_gain = GO_LAUNCH_MIN_ACCEL  # 초기 바닥가속 2배 상향
             engine_brake_on = False
             scaled_accel = after_gain
 
@@ -1695,10 +1696,10 @@ class Controls:
 
         a_max, jerk_max = _level_caps_local(max(1, eb_level), bool(is_highway), v_kph)
         jerk_floor = max(0.90, (1.10 if v_kph < 20.0 else (1.00 if v_kph >= 60.0 else 1.10)) + jerk_floor_add)
-        if city_launch_window:                       jerk_floor = max(jerk_floor, 1.35); a_max = min(1.90,
-                                                                                                     a_max * pos_cap_gain)
-        if go_window:                                 jerk_floor = max(jerk_floor, 1.60); a_max = min(1.90,
-                                                                                                      a_max * pos_cap_gain)
+        # GO 윈도우에서 상승 램프 가속: jerk 하한 2.40으로 상향 (기존 1.60), 0 → 0.90 m/s² 도달 시간: 0.90 / 3.84 ≈ [0.234 s]
+        GO_JERK_FLOOR = _get_float_param("GoJerkFloor", 2.40)
+        if city_launch_window:                       jerk_floor = max(jerk_floor, 1.35); a_max = min(1.90, a_max * pos_cap_gain)
+        if go_window:                                 jerk_floor = max(jerk_floor, GO_JERK_FLOOR); a_max = min(1.90, a_max * pos_cap_gain)
         if self._hw_eb_resume_active and is_highway:  jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
         if self._under_asst_on and v_kph < 20.0:      jerk_floor = max(jerk_floor, 1.30)
 
