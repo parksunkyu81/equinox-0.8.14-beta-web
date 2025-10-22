@@ -1709,7 +1709,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
   let commaPedalStatus = "";
 
   // 도로 상태(한글 라벨) 계산
-  const roadTypeText = (window.ROAD_STATUS_LABELS && ROAD_STATUS_LABELS[window.currentRoadStatus])
+  const roadStatusTypeText = (window.ROAD_STATUS_LABELS && ROAD_STATUS_LABELS[window.currentRoadStatus])
     ? ROAD_STATUS_LABELS[window.currentRoadStatus]
     : (window.currentRoadStatus || '-');
 
@@ -1740,7 +1740,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">도로 :</strong> <span id="profile_roadtype" style="color:#fff;">${roadTypeText}</span><br>
     <strong style="color:orange;">콤마 페달 상태 :</strong> <span id="profile_pedal" style="color:#fff;">${(commaPedalStatus && String(commaPedalStatus).trim()) || '-'}</span><br>
     <strong style="color:orange;">현재 속도 :</strong> <span id="profile_speed" style="color:#fff;">${speedText}</span>&nbsp;
-    <strong style="color:orange;">도로 :</strong> <span id="profile_roadtype" style="color:#fff;">${roadTypeText}</span>
+    <strong style="color:orange;">도로 :</strong> <span id="profile_roadtype" style="color:#fff;">${roadStatusTypeText}</span>
   `;
 
   removeProfileRoadStatus();
