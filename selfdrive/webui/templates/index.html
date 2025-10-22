@@ -204,21 +204,6 @@ html, body {
 input, select, textarea, button {
   font-size: 16px;
 }
-
-/* Road Status: 2개씩 한 줄 배치 (버튼 간격 50% 축소) */
-#roadstatus_buttons {
-  display:flex; flex-wrap:wrap; gap:10px;       /* 8px → 4px */
-}
-#roadstatus_buttons > button {
-  /* 2열 기준: 가로 간격 8px 고려한 너비 계산 */
-  flex:1 1 calc((100% - 8px)/2);
-  min-width:120px;
-}
-
-/* 엔진 브레이크 레벨 ↔ 도로 상태 레이어 사이 여백 50% 축소
-   기본 .section-box가 margin-bottom:15px 이라 인접 형제 간 세로 마진이 15px로 보임.
-   아래에서 roadstatus_section에 음수 마진을 주어 체감 간격을 약 7~8px로 절반 축소. */
-#roadstatus_section { margin-top:-8px; }
 </style>
 </head>
 <body>
