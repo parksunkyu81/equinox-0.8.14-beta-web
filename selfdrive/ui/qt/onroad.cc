@@ -1661,7 +1661,10 @@ void NvgWindow::drawDebugText(QPainter &p) {
                          .arg(accel_profile)
                          .arg(distance_profile);
   QString strTR; strTR.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
-  QString strRoad; strRoad.sprintf("Road type : %1, Road status : %1", isHighwayStr, roadStatusStr);
+  QString strRoad;
+  strRoad.sprintf("Road type : %s, Road status : %s",
+                  qPrintable(isHighwayStr),
+                  qPrintable(roadStatusStr));
   //QString strIsHighway = QString("Road type : %1").arg(isHighwayStr);
 
   QString strEngineBrakeLevel; strEngineBrakeLevel.sprintf("Engine Brake Level : %d", engineBrakeLevel);
