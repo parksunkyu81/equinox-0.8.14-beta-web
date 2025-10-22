@@ -306,6 +306,8 @@ class Controls:
         self.prof = Profiler(False)  # off by default
         self.commaPedalStatus = "Default"
 
+        self.roadStatus = ""
+
     # ================== EB 함수 시작 ======================== #
     # 레벨별 엔진브레이크 통합 처리
     # - EB ON 시 가속/콤마페달 감쇠, EB OFF 직후 소프트 리커버리
@@ -1401,6 +1403,7 @@ class Controls:
 
         # RoadStatus 힌트 읽기
         road_status = _read_road_status()
+        self.roadStatus = road_status
 
         if not hasattr(self, "_uph_confirm_t0"): self._uph_confirm_t0 = -1.0
         uph_candidate = (((pitch_deg >= enter_deg) or grade_enter_ok) and (v_kph <= UPHILL_MAX_VKPH)) \
@@ -2984,6 +2987,8 @@ class Controls:
         controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
         # comma pedal status (20251017)
         controlsState.commaPedalStatus = self.commaPedalStatus
+        # Road status (20251022)
+        controlsState.roadStatus = self.roadStatus
         controlsState.totalCameraOffset = totalCameraOffset
 
         lat_tuning = self.CP.lateralTuning.which()

@@ -1652,13 +1652,17 @@ void NvgWindow::drawDebugText(QPainter &p) {
         isHighwayStr = "city drive";
   }
 
+  // 도로 상태
+  QString roadStatusStr = controls_state.getRoadStatus();
+
   int engineBrakeLevel = controls_state.getEngineBrakeLevel();
 
   QString strProfile = QString("Accel profile : %1, Distance profile : %2")
                          .arg(accel_profile)
                          .arg(distance_profile);
   QString strTR; strTR.sprintf("min_tr : %.2f, tr_safety_scale : %.2f", min_tr, tr_safety_scale);
-  QString strIsHighway = QString("Road type : %1").arg(isHighwayStr);
+  QString strRoad; strRoad.sprintf("Road type : %1, Road status : %1", isHighwayStr, roadStatusStr);
+  //QString strIsHighway = QString("Road type : %1").arg(isHighwayStr);
 
   QString strEngineBrakeLevel; strEngineBrakeLevel.sprintf("Engine Brake Level : %d", engineBrakeLevel);
 
@@ -1692,7 +1696,7 @@ void NvgWindow::drawDebugText(QPainter &p) {
   // 4) 도로 정보 (주황색)
   bottom_y += 60;
   textRect = QRect(text_x, bottom_y, textWidth, textHeight);
-  p.drawText(textRect, Qt::AlignLeft, strIsHighway);
+  p.drawText(textRect, Qt::AlignLeft, strRoad);
 
   // 5) 엔진브레이크 레벨 (주황색)
   bottom_y += 60;
