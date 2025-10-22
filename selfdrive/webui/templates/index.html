@@ -806,7 +806,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const r = await fetch("/get_params",{cache:"no-store"});
       if (r.ok){
         const p = await r.json();
-        const init = (p && typeof p.RoadStatus === "string") ? p.RoadStatus : (localStorage.getItem("RoadStatus") || "uphill");
+        const init = (p && typeof p.RoadStatus === "string") ? p.RoadStatus : (localStorage.getItem("RoadStatus") || "normal");
         window.currentRoadStatus = String(init).toLowerCase();
       }
     }catch(_){}
