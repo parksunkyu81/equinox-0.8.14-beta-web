@@ -1173,8 +1173,16 @@ class Controls:
         if go_window:
             if soft_gain_pre < 0.999:
                 after_gain = raw_accel_in * (final_gain / max(1e-3, soft_gain_pre))
-            if after_gain < 0.45:
-                after_gain = 0.45  # 초기 바닥가속 상향
+            # GO 초기가속 바닥 상향 (속도/지형 힌트 포함)
+            go_floor = 0.60
+            if v_kph < 5.0:
+                go_floor = 0.80  # 거의 정지 출발은 더 세게
+            elif v_kph < 15.0:
+                go_floor = 0.70
+            if (locals().get('is_uphill', False)) or (locals().get('v_rel') is not None and v_rel > 0.05):
+                go_floor = 0.10  # 오르막/리드 가속시 조금 더
+            after_gain = max(after_gain, go_floor)
+
             engine_brake_on = False
             scaled_accel = after_gain
 
@@ -1836,7 +1844,7 @@ class Controls:
             status = "출발 준비"
         elif gap_coast_on:
             status = "간격 여유 코스팅"
-        else:
+        elif v_kph > 0.0:
             status = "일반 주행"
 
         cmd_norm = 0.0
