@@ -206,10 +206,11 @@ input, select, textarea, button {
 }
 
 /* Road Status 섹션을 레이어 바로 아래로 붙이기 */
-#roadstatus_section { padding-top: 10; margin-top: 10; }
-#roadstatus_section .roadstatus-title { margin: 0 0 6px; line-height: 1.2; }
-/* 버튼 영역도 추가 여백 제거(선택) */
-#roadstatus_buttons { margin-top: 14; }
+#roadstatus_section { padding-top: 10px; margin-top: 10px; } /* px 누락 보정 */
+#roadstatus_section .roadstatus-title {
+  margin: 0 0 calc(6px + 5%);
+  line-height: 1.2;
+}
 
 #roadstatus_section .roadstatus-title { color: #16a34a; } /* 녹색 */
 
