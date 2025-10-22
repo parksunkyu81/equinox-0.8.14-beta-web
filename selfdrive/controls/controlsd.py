@@ -561,16 +561,19 @@ class Controls:
         - 평지 언더스피드나 “오르막 확정 전” 상태도 주기적으로(0.30s) 기록
            (/data/openpilot/eb_logs/<YYYY-MM-DD>/under_asst_pretrigger.jsonl)
         - 비전 기반 즉시 GO + EB/Sticky 차단 + 바닥가속 0.45로, 앞차가 움직이면 즉시 출발하도록 설계 (2025-10-22)
+        - NEW: RoadStatus 통합(수동 힌트) — normal/uphill/downhill/lowspeed
         """
 
         import os, json, datetime, math
 
-        # --- RAD↔DEG 변환 (openpilot Conversions 사용, 실패시 폴백) ---
+        # --- Conversions (openpilot Conversions 사용, 실패시 폴백) ---
         try:
             from common.conversions import Conversions as CV
-            RAD_TO_DEG = CV.RAD_TO_DEG  # 180/pi
+            RAD_TO_DEG = CV.RAD_TO_DEG
+            MS_TO_KPH = CV.MS_TO_KPH
         except Exception:
             RAD_TO_DEG = 180.0 / math.pi
+            MS_TO_KPH = 3.6
 
         # ---------- 로깅 토글 ----------
         LOG_UNDER_ASST = True
@@ -716,9 +719,9 @@ class Controls:
         u = boost_pct / 20.0
 
         # Sticky/튜닝
-        #ECO_STICKY_ON = _get_bool_param("EBSmartHold", True) if P else True
-        #ECO_STICKY_HOLD_CITY = _get_float_param("EBSmartHoldS_City", 2.0) if P else 2.0
-        #ECO_STICKY_HOLD_HWY = _get_float_param("EBSmartHoldS_Hwy", 1.2) if P else 1.2
+        # ECO_STICKY_ON = _get_bool_param("EBSmartHold", True) if P else True
+        # ECO_STICKY_HOLD_CITY = _get_float_param("EBSmartHoldS_City", 2.0) if P else 2.0
+        # ECO_STICKY_HOLD_HWY = _get_float_param("EBSmartHoldS_Hwy", 1.2) if P else 1.2
 
         # EB가 꺼진 뒤에도 일정 시간 코스팅 성향을 유지하는 ‘스마트 홀드(Sticky EB)’
         ECO_STICKY_ON = _get_bool_param("EBSmartHold", False) if P else False  # 기본 OFF 권장
@@ -729,6 +732,26 @@ class Controls:
         ECO_GO_SPEEDERR_KPH = _get_float_param("EBGoSpeedErrKph", 2.5) if P else 2.5
         ECO_COAST_ONLY_MAX = _get_float_param("EBCoastOnlyMax", 0.75) if P else 0.75
         ECO_POS_SCALE_EXTRA = _get_float_param("EBPosCapExtra", 0.95) if P else 0.95
+
+        # 언더어시스트 자동 부스트/캡 (빠진 상수 보강)
+        EBUpAutoBoostGain = _get_float_param("EBUpAutoBoostGain", 1.10)
+        EBUpAutoPosCap = _get_float_param("EBUpAutoPosCap", 1.25)
+
+        # RoadStatus 통합: normal/uphill/downhill/lowspeed
+        def _read_road_status():
+            try:
+                if hasattr(self, "_road_status") and callable(self._road_status):
+                    s = self._road_status()
+                else:
+                    try:
+                        s = (P.get("RoadStatus", encoding="utf8") if P else "") or "normal"
+                    except Exception:
+                        s = "normal"
+                s = str(s).strip().lower()
+                mapping = {"일반도로": "normal", "오르막": "uphill", "내리막": "downhill", "저속": "lowspeed"}
+                return mapping.get(s, s if s in ("normal", "uphill", "downhill", "lowspeed") else "normal")
+            except Exception:
+                return "normal"
 
         # 토글 반영
         self._log_enable_under_asst = LOG_UNDER_ASST
@@ -788,7 +811,7 @@ class Controls:
                         cand_ms = [float(s) for s in head if s is not None and float(s) >= 0.0]
                         if cand_ms:
                             v_ms = min(cand_ms)
-                            v_kph = v_ms * CV.MS_TO_KPH
+                            v_kph = v_ms * MS_TO_KPH
                             if 0.0 <= v_kph < 200.0:
                                 return v_kph
             except Exception:
@@ -856,7 +879,7 @@ class Controls:
 
         brake_pedal = _brake_pedal_now()
         brake_light = _brake_light_now()
-        GO_BRAKE_LIGHT_GRACE = 2.0   # 0.90 → 2.0초
+        GO_BRAKE_LIGHT_GRACE = 2.0  # 0.90 → 2.0초
         go_grace_active = (getattr(self, "_go_detect_t0", -1.0) >= 0.0) and (
                 (now_s - self._go_detect_t0) <= GO_BRAKE_LIGHT_GRACE)
 
@@ -989,7 +1012,6 @@ class Controls:
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
 
         # 리드 정지 확인(도심 저속에서만) — d_rel 없이 v_rel만으로 안정 판정
-        # 앞차가 실제로 멈춰 있는 상태를 시간 기반으로 안정적으로 잡아 “대기/출발 준비”가 잘 유지됩니다.
         LEAD_STOP_DB_VREL = 0.03  # m/s 상대속도 문턱
         if (not is_highway) and lead_present and (v_kph < 5.0):
             cond_vrel = (v_rel is None) or (abs(float(v_rel)) <= LEAD_STOP_DB_VREL)
@@ -1041,7 +1063,7 @@ class Controls:
             if drel_rise > GO_DREL_RISE: go_trigger = True
             if (v_kph < 3.0) and (drel_rise > SNG_DREL_RISE): go_trigger = True
 
-        # ★★★ 라이징엣지에서만 시작 로그 기록 (기존 가드 제거) ★★★
+        # ★★★ 라이징엣지에서만 시작 로그 기록 ★★★
         go_rising = bool(go_trigger) and not bool(getattr(self, "_go_trigger_prev", False))
         if go_rising:
             self._go_detect_t0 = now_s
@@ -1069,7 +1091,7 @@ class Controls:
         # 엣지 검출용 상태 저장
         self._go_trigger_prev = bool(go_trigger)
 
-        # GO 진입 디바운스 기본값을 약간 키우면, 불필요한 GO 진입이 줄어듬
+        # GO 진입 디바운스/제한
         GO_DEBOUNCE_S = _get_float_param("GoDebounceS", 0.05)
         GO_ENTRY_MAX_KPH = _get_float_param("GoEntryMaxKph", 10.0)
         eff_debounce = 0.0 if v_kph <= 2.0 else GO_DEBOUNCE_S
@@ -1081,7 +1103,7 @@ class Controls:
             self._go_after_lead_active = True
             self._go_active_t0 = now_s
 
-        # 윈도우 종료 시 end 로그 + 상태 리셋
+        # 윈도우 종료
         if self._go_after_lead_active and (((now_s - self._go_active_t0) > 3.0) or (v_kph > 25.0)):
             self._go_after_lead_active = False
             self._go_detect_t0 = -1.0
@@ -1147,12 +1169,12 @@ class Controls:
         scaled_accel = after_gain
 
         go_window = bool(self._go_after_lead_active)
-        # ## ★ PATCH: GO 윈도우 가속 바닥 보강(저크는 아래 Slew/Jerk 섹션에서 반영)
+        # ## ★ PATCH: GO 윈도우 가속 바닥 보강
         if go_window:
             if soft_gain_pre < 0.999:
                 after_gain = raw_accel_in * (final_gain / max(1e-3, soft_gain_pre))
             if after_gain < 0.45:
-                after_gain = 0.45  # 초기 바닥가속 상향(더 즉각 출발)
+                after_gain = 0.45  # 초기 바닥가속 상향
             engine_brake_on = False
             scaled_accel = after_gain
 
@@ -1164,8 +1186,7 @@ class Controls:
             pos = pos * accel_gain_coef * k_extra
             scaled_accel = pos + neg
 
-        # ---------- Under-speed ----------
-        # ---------- Under-speed (언더스피드) + Uphill 보정 통합 ----------
+        # ---------- Under-speed + Uphill 보정 ----------
         def _controls_enabled():
             try:
                 cs = self.sm.get('controlsState', None)
@@ -1190,7 +1211,7 @@ class Controls:
         ratio = (under_kph / max(1.0, v_target_kph)) if v_target_kph is not None else 0.0
 
         # ----------------- 오르막 정보 읽기 -----------------
-        def _get_uphill_state_fallback(self):
+        def _get_uphill_state_fallback():
             """
             pitch_deg_local이 0/None이어도 차량 거동 기반으로 언덕(상승) 추정.
             - orientationNED 기반 pitch 자동 인덱스 학습/락 포함
@@ -1200,8 +1221,6 @@ class Controls:
             """
             import math
             from collections import deque
-
-            RAD_TO_DEG = 180.0 / math.pi
 
             # ── 1) orientationNED 3축(rad) 취득 ─────────────────────────
             ori_vals = None
@@ -1266,7 +1285,6 @@ class Controls:
                 return sum(abs(xs[i] - xs[i - 1]) for i in range(1, len(xs)))
 
             pitch_idx_used = int(self.PITCH_IDX)
-            pitch_idx_suggest, pitch_idx_conf = None, None
 
             if (not self._pitch_idx_locked) and all(len(h) >= 120 for h in self._ori_hist):
                 steer_ready = (len(self._steer_hist) >= 120 and sum(self._steer_hist) > 5.0)
@@ -1299,15 +1317,15 @@ class Controls:
                 grade_pct = 0.0
 
             # ── 4) 임계/속도 상한 + 히스테리시스 ─────────────────────────
-            def _get_float_param(name, default):
+            def _get_float_param_local(name, default):
                 try:
-                    return float(self.params.get(name, default)) if hasattr(self, "params") else default
+                    return float(P.get(name, encoding="utf8")) if P else default
                 except Exception:
                     return default
 
-            UPHILL_PITCH_ENTER = _get_float_param("EBUpPitchEnter", 1.6)  # °
-            UPHILL_PITCH_EXIT = _get_float_param("EBUpPitchExit", 1.2)  # °
-            UPHILL_MAX_VKPH = _get_float_param("EBUpMaxVkph", 90.0)  # kph
+            UPHILL_PITCH_ENTER = _get_float_param_local("EBUpPitchEnter", 1.6)  # °
+            UPHILL_PITCH_EXIT = _get_float_param_local("EBUpPitchExit", 1.2)  # °
+            UPHILL_MAX_VKPH = _get_float_param_local("EBUpMaxVkph", 90.0)  # kph
 
             if not hasattr(self, "_grade_up"):
                 self._grade_up = False
@@ -1316,118 +1334,18 @@ class Controls:
             elif pitch_deg_local <= UPHILL_PITCH_EXIT:
                 self._grade_up = False
 
-            # 속도(kph)
-            v_kph = 0.0
-            try:
-                cs = self.sm.get('carState', None)
-                v_ms = None
-                if cs is not None:
-                    for name in ("vEgo", "vEgoRaw", "vEgoCluster"):
-                        if hasattr(cs, name) and getattr(cs, name) is not None:
-                            v_ms = float(getattr(cs, name));
-                            break
-                if v_ms is not None:
-                    v_kph = v_ms * 3.6
-            except Exception:
-                pass
+            # 속도(kph) (보조)
+            v_kph_local = float(v_kph)
 
-            is_up = bool(self._grade_up) and (v_kph <= UPHILL_MAX_VKPH)
-
-            # ── 5) pitch==0/None일 때: 거동 기반 서러것 + 앞차 필터(옵션) ─────────
-            # 튜닝 파라미터
-            SURR_THROTTLE_MIN = 0.15  # 스로틀 최소
-            SURR_A_REQ_MIN = 0.20  # 요청 가속 최소 (m/s^2)
-            SURR_A_EGO_MAX = 0.15  # 실제 가속 상한 (m/s^2) — 느리게 오르는 상태
-            SURR_SPEED_SLOPE_MAX = 0.10  # 속도상승 기울기 상한 (kph/s)
-            SURR_WIN_SEC = 2.0  # 속도 추세 창 길이(초)
-            SURR_VKPH_MIN = 5.0  # 너무 저속 정체 구간 배제
-            SURR_LEAD_DIST_MIN = 25.0  # 앞차 최소 거리(m) — 가까우면 언덕 추정을 억제
-            SURR_VREL_MIN = -0.5  # 상대속도 하한(m/s) — 빠르게 닫히면 억제(음수는 접근)
-
-            def _as_bool(x):
-                if x is None: return None
-                if isinstance(x, bool): return x
-                try:
-                    return bool(int(x))
-                except Exception:
-                    s = str(x).lower()
-                    return True if s in ("true", "t", "yes", "y", "1") else (
-                        False if s in ("false", "f", "no", "n", "0") else None)
-
-            def _get(attr_tuple, default=None):
-                for obj_name, field in attr_tuple:
-                    obj = self.sm.get(obj_name, None)
-                    if obj is None: continue
-                    if hasattr(obj, field) and getattr(obj, field) is not None:
-                        try:
-                            return getattr(obj, field)
-                        except Exception:
-                            pass
-                return default
-
-            if (not is_up) and (pitch_deg_local is None or abs(pitch_deg_local) < 0.1):
-                # 입력·의도
-                pos_acc_intent = _get((("controlsState", "pos_acc_intent"),), False)
-                gas_pressed = _get((("carState", "gasPressed"),), False)
-                throttle = _get((("carState", "gas"), ("carState", "throttle")), None)
-                brake_pressed = _get((("carState", "brakePressed"),), False)
-
-                # 요청/실제 가속
-                a_req = _get(
-                    (("controlsState", "aTarget"), ("controlsState", "a_req"), ("longitudinalPlan", "aTarget")), None)
-                a_ego = _get((("carState", "aEgo"), ("carState", "aEgoRaw"), ("controlsState", "a_ego")), None)
-
-                # 앞차 정보(있으면 필터) — 없으면 None, 그 경우 통과
-                lead_dist = _get((("radarState", "leadOneDist"), ("radarState", "leadDist")), None)
-                lead_vrel = _get((("radarState", "leadOneVrel"), ("radarState", "leadVrel")), None)
-                try:
-                    lead_dist = float(lead_dist) if lead_dist is not None else None
-                except Exception:
-                    lead_dist = None
-                try:
-                    lead_vrel = float(lead_vrel) if lead_vrel is not None else None
-                except Exception:
-                    lead_vrel = None
-
-                lead_ok = (lead_dist is None or lead_dist >= SURR_LEAD_DIST_MIN) and (
-                            lead_vrel is None or lead_vrel >= SURR_VREL_MIN)
-
-                # 속도 추세(최근 SURR_WIN_SEC 평균 기울기)
-                if not hasattr(self, "_v_hist"):
-                    self._v_hist = deque(maxlen=max(5, int(SURR_WIN_SEC / float(getattr(self, "dt", 0.05)))))
-                self._v_hist.append(v_kph)
-
-                speed_slope = 0.0
-                if len(self._v_hist) >= 2:
-                    dt = (len(self._v_hist) - 1) * float(getattr(self, "dt", 0.05))
-                    dt = max(1e-3, dt)
-                    speed_slope = (self._v_hist[-1] - self._v_hist[0]) / dt  # kph/s
-
-                # 게이트
-                want_go = bool(
-                    _as_bool(pos_acc_intent) or gas_pressed or (throttle is not None and throttle >= SURR_THROTTLE_MIN))
-                no_brake = not _as_bool(brake_pressed)
-                a_req_ok = (a_req is None) or (float(a_req) >= SURR_A_REQ_MIN)
-                a_ego_low = (a_ego is None) or (float(a_ego) <= SURR_A_EGO_MAX)
-                v_ok = v_kph >= SURR_VKPH_MIN
-                speed_slow = (speed_slope <= SURR_SPEED_SLOPE_MAX)
-
-                surrogate_up = (want_go and no_brake and a_req_ok and a_ego_low and v_ok and speed_slow and lead_ok)
-
-                if surrogate_up:
-                    is_up = True  # 앞차 조건까지 통과 시 서러것으로 언덕 간주
+            is_up = bool(self._grade_up) and (v_kph_local <= UPHILL_MAX_VKPH)
 
             meta = {
                 "enter_deg": float(UPHILL_PITCH_ENTER),
                 "exit_deg": float(UPHILL_PITCH_EXIT),
                 "max_vkph": float(UPHILL_MAX_VKPH),
-                "source": "kalman_or_surrogate" if (
-                            pitch_deg_local is None or abs(pitch_deg_local) < 0.1) else "kalman",
+                "source": "kalman",
                 "pitch_idx_used": int(self.PITCH_IDX),
                 "pitch_idx_locked": bool(getattr(self, "_pitch_idx_locked", False)),
-                # 앞차 메타(있으면 기록)
-                "lead_dist": (float(lead_dist) if 'lead_dist' in locals() and lead_dist is not None else None),
-                "lead_vrel": (float(lead_vrel) if 'lead_vrel' in locals() and lead_vrel is not None else None),
             }
 
             return bool(is_up), float(pitch_deg_local or 0.0), float(grade_pct), meta
@@ -1452,8 +1370,12 @@ class Controls:
         grade_enter_ok = (grade_pct is not None) and (grade_pct >= 2.8)
         grade_exit_ok = (grade_pct is not None) and (grade_pct >= 3.0)
 
+        # RoadStatus 힌트 읽기
+        road_status = _read_road_status()
+
         if not hasattr(self, "_uph_confirm_t0"): self._uph_confirm_t0 = -1.0
-        uph_candidate = ((pitch_deg >= enter_deg) or grade_enter_ok) and (v_kph <= UPHILL_MAX_VKPH)
+        uph_candidate = (((pitch_deg >= enter_deg) or grade_enter_ok) and (v_kph <= UPHILL_MAX_VKPH)) \
+                        or (road_status == "uphill")
 
         if uph_candidate:
             if self._uph_confirm_t0 < 0.0: self._uph_confirm_t0 = now_s
@@ -1463,26 +1385,38 @@ class Controls:
             confirmed = False
 
         is_uphill = bool(confirmed) or (getattr(self, "_grade_up", False) and (pitch_deg > exit_deg or grade_exit_ok))
+
+        # RoadStatus 강제 반영
+        if road_status == "uphill":
+            is_uphill = True
+            self._grade_up = True
+        elif road_status == "downhill":
+            self._downhill_coast_on = True
+        elif road_status == "lowspeed" and not is_highway:
+            # 저속 힌트: GO 디바운스 약간 완화
+            GO_DEBOUNCE_S = min(GO_DEBOUNCE_S, 0.03)
+
         if not hasattr(self, "_grade_up"): self._grade_up = False
         if confirmed:
             self._grade_up = True
-        elif (pitch_deg <= exit_deg) and (not grade_exit_ok):
+        elif (pitch_deg <= exit_deg) and (not grade_exit_ok) and (road_status != "uphill"):
             self._grade_up = False
 
-        uphill_meta = {"source": "fallback_kalman+dyn", "enter_deg": enter_deg, "exit_deg": exit_deg,
-                       "confirm_s": UPHILL_CONFIRM_S, "grade_enter_pct": 3.5, "grade_exit_pct": 2.5}
+        uphill_meta = {"source": "fallback_kalman+dyn+roadstatus", "enter_deg": enter_deg, "exit_deg": exit_deg,
+                       "confirm_s": UPHILL_CONFIRM_S, "grade_enter_pct": 3.5, "grade_exit_pct": 2.5,
+                       "road_status": road_status}
 
         UPHILL_MIN_UNDER_KPH = _get_float_param("EBUpMinUnderKph", 1.0)
         UPHILL_REQUIRE_POS_ACCEL = _get_bool_param("EBUpRequirePosAccel", True)
 
-        # ============ Downhill detect (내리막 감지 & 코스팅 모드) ============ #
+        # ============ Downhill detect (내리막 감지 & 코스팅 모드) ============
         DNHILL_ON = True
-        DNH_ENTER = -1.3              # 진입 임계각(도)
-        DNH_EXIT = -0.8               # 해제 임계각(도)
-        DNH_CONFIRM_S = 0.30          # 연속 확인시간
+        DNH_ENTER = -1.3
+        DNH_EXIT = -0.8
+        DNH_CONFIRM_S = 0.30
         DNH_MIN_VKPH = 25.0
-        DNH_COAST_ONLY_MAX = 0.45     # m/s^2
-        DNH_SPEED_ERR_TOL = 0.8       # kph
+        DNH_COAST_ONLY_MAX = 0.45
+        DNH_SPEED_ERR_TOL = 0.8
 
         if not hasattr(self, "_dnh_confirm_t0"): self._dnh_confirm_t0 = -1.0
         if not hasattr(self, "_downhill_coast_on"): self._downhill_coast_on = False
@@ -1496,11 +1430,11 @@ class Controls:
             dnh_confirmed = False
 
         # 히스테리시스: 진입은 ENTER, 해제는 EXIT 기준
-        if dnh_confirmed:
+        if dnh_confirmed or (road_status == "downhill"):
             self._downhill_coast_on = True
-        elif pitch_deg >= DNH_EXIT:
+        elif pitch_deg >= DNH_EXIT and (road_status != "downhill"):
             self._downhill_coast_on = False
-        # ================================================================ #
+        # ================================================================
 
         under_kph = max(0.0, float(v_target_kph or 0.0) - float(v_kph))
         ratio = under_kph / max(1.0, float(v_target_kph or 0.0))
@@ -1510,7 +1444,6 @@ class Controls:
 
         # 정차시(standstill_like) 일반 평지에서는 pretrigger 로그 생략
         base_under = (v_target_kph is not None) and (under_kph >= MILD_KPH) and (ratio >= MILD_RATIO)
-
         if standstill_like and not is_uphill:
             base_under = False
 
@@ -1577,16 +1510,11 @@ class Controls:
                     "pending_since_s": (now_s - self._under_asst_t0) if getattr(self, "_under_asst_t0",
                                                                                 -1.0) >= 0.0 else None,
                     "delay_s": float(delay_s),
-                    # 차량의 기울기(피치) 각도를 “도(deg)”로 나타낸 값이에요. 차가 언덕을 올라가는 방향(차의 앞부분이 올라감)이면
-                    # 보통 양(+)의 값, 내려가면 음(–)의 값
-                    # 속도 부족량(under_kph ≥ EBUpMinUnderKph) + 가속 의지(플래너/드라이버 요청) + 글로벌 게이트가
-                    # 모두 충족될 때 최종적으로 [언더 스피드 보조(on)]
                     "pitch_deg": float(pitch_deg),
-                    # 동적 오르막 진입 각도 임계값(실제 사용)
                     "EBUpPitchEnterEff": float(enter_deg),
-                    # 파라미터 원본(설정값)
                     "EBUpPitchEnterParam": float(_get_float_param("EBUpPitchEnter", 1.6)),
                     "EBUpMinUnderKph": float(UPHILL_MIN_UNDER_KPH),
+                    "road_status": road_status,
                     "note": "base under-speed detected; assist not engaged (flat or waiting confirm)"
                 })
 
@@ -1630,7 +1558,8 @@ class Controls:
                     "is_uphill": bool(is_uphill),
                     "pitch_deg": round(float(pitch_deg), 2),
                     "grade_pct": round(float(grade_pct), 2),
-                    "src": (uphill_meta.get("source") if isinstance(uphill_meta, dict) else "")
+                    "src": (uphill_meta.get("source") if isinstance(uphill_meta, dict) else ""),
+                    "road_status": road_status
                 }
             })
         if LOG_UNDER_ASST and self._under_asst_on:
@@ -1647,7 +1576,8 @@ class Controls:
                     "grade_pct": round(float(grade_pct), 2),
                     "is_uphill": bool(is_uphill),
                     "uphill_trigger": bool(uphill_trigger),
-                    "pos_acc_intent": bool(pos_acc_intent)
+                    "pos_acc_intent": bool(pos_acc_intent),
+                    "road_status": road_status
                 })
         if LOG_UNDER_ASST and (not self._under_asst_on) and under_prev:
             dur = max(0.0, now_s - (self._under_session_t0 if self._under_session_t0 >= 0 else now_s))
@@ -1676,6 +1606,11 @@ class Controls:
             desired_tr *= 0.72
             desired_tr = max(0.0, desired_tr - (0.12 * max(0.0, 1.0 - min(v_kph, 35.0) / 35.0)))
             if lead_present: desired_tr = min(0.85, desired_tr)
+
+        # RoadStatus: 저속 힌트 시 살짝 보수화
+        if road_status == "lowspeed" and not is_highway:
+            desired_tr = max(0.6, desired_tr - 0.05)
+
         city_launch_window = (not is_highway) and self._launch_active and (v_kph <= 23.0) and lead_present
 
         # ---------- Sticky EB ----------
@@ -1702,7 +1637,7 @@ class Controls:
         if lead_present and (d_rel is not None):
             need_dist = max(2.0, (float(tr_s) if tr_s is not None else desired_tr) * v_mps + 0.5)
             if (d_rel >= need_dist) and (v_kph < 25.0) and (not go_window) and (not city_launch_window) and (
-            not self._under_asst_on):
+                    not self._under_asst_on):
                 gap_coast_on = True
 
         # ---------- EB 유효 플래그 ----------
@@ -1771,6 +1706,9 @@ class Controls:
         if self._under_asst_on and scaled_accel > 0.0:
             auto_gain = EBUpAutoBoostGain
             scaled_accel *= auto_gain
+            # 추적용 peak
+            self._auto_boost_scale = max(getattr(self, "_auto_boost_scale", 1.0), float(auto_gain))
+            self._under_auto_peak = max(getattr(self, "_under_auto_peak", 1.0), float(auto_gain))
 
         prev = _to_float(self._accel_prev, 0.0)
         JERK_UP_GAIN, JERK_DN_GAIN = 1.6, 1.2
@@ -1813,7 +1751,7 @@ class Controls:
 
         A_POS_HARD_MAX = STALL_A_POS_HARD_MAX
         COAST_ONLY_MAX = (DNH_COAST_ONLY_MAX if self.downhill_effective
-                            else (ECO_COAST_ONLY_MAX if eb_effective_on else 0.60))
+                          else (ECO_COAST_ONLY_MAX if eb_effective_on else 0.60))
         a_pos_max = min(a_pos_max, A_POS_HARD_MAX)
 
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
@@ -1889,11 +1827,10 @@ class Controls:
         elif self._under_asst_on:
             status = "오르막 -> 언더스피드 보조 활성"
         elif self.downhill_effective:
-            status = "내리막길 -> 콤마 페달 비활성화"  # ← 추가
+            status = "내리막길 -> 콤마 페달 비활성화"
         elif self._go_after_lead_active:
             status = "앞차 출발 부스트"
         elif lead_present and (v_kph < 3.0) and (not brake_pedal):
-            # 앞차는 보이지만 아직 출발 신호(고윈도우)는 없음 → 안정적인 대기 표기
             status = "대기 상태"
         elif (v_kph < 1.0) and self._lead_stop_confirm and (not brake_pedal):
             status = "출발 준비"
@@ -1903,24 +1840,22 @@ class Controls:
             status = "일반 주행"
 
         cmd_norm = 0.0
-        if a_pos_max > 1e-6:
+        if 'a_pos_max' in locals() and a_pos_max > 1e-6:
             cmd_norm = max(0.0, float(accel_capped)) / max(0.10, float(a_pos_max))
         target_norm = min(UI_COMMA_PDEDAL_MAX, 1.00 + 0.30 * min(1.0, cmd_norm))
         if cmd_norm < 0.05 and not (bool(self._go_after_lead_active) or city_launch_window):
             status = "가속 명령 없음(플래너)"
 
-        # --- UI 상태 디바운스: 아주 짧은 깜빡임 방지 ---  ← 여기 추가
+        # --- UI 상태 디바운스 ---
         if not hasattr(self, "_ui_status_prev"):
             self._ui_status_prev = status
             self._ui_status_prev_t = now_s
 
-        DEBOUNCE_S = 0.25  # 250ms
+        DEBOUNCE_S = 0.25
         if status != self._ui_status_prev:
             if (now_s - self._ui_status_prev_t) < DEBOUNCE_S:
-                # 이전 상태를 잠시 유지해 깜빡임 방지
                 status = self._ui_status_prev
             else:
-                # 새 상태로 전환 및 타임스탬프 갱신
                 self._ui_status_prev = status
                 self._ui_status_prev_t = now_s
 
@@ -1979,7 +1914,8 @@ class Controls:
             "boost_pct": float(boost_pct), "auto_boost": float(getattr(self, "_auto_boost_scale", 1.0)),
             "ui_status": status, "ui_target_norm": float(target_norm),
             "brake_pedal": bool(brake_pedal), "brake_light": bool(brake_light),
-            "go_grace_active": bool(go_grace_active)
+            "go_grace_active": bool(go_grace_active),
+            "road_status": road_status
         }
 
         if LOG_ACCEL_ZERO:
@@ -2019,7 +1955,7 @@ class Controls:
             if getattr(self, "_stall_active", False) and not stall_now_log:
                 dur = max(0.0, now_s - (getattr(self, "_stall_t0", now_s)))
                 rec = dict(snap)
-                rec["stall_duration_s"] = dur
+                rec["stall_duration_s"] = float(dur)
                 _stall_write("accel_zero_stall_end.jsonl", rec)
                 self._stall_active = False
                 self._stall_t0 = -1.0
