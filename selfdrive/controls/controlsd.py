@@ -1429,9 +1429,10 @@ class Controls:
             self._grade_up = True
         elif road_status == "downhill":
             self._downhill_coast_on = True
-        elif road_status == "lowspeed" and not is_highway:
+        #elif road_status == "lowspeed" and not is_highway:
             # 저속 힌트: GO 디바운스 약간 완화
-            GO_DEBOUNCE_S = min(GO_DEBOUNCE_S, 0.03)
+        #    GO_DEBOUNCE_S = min(GO_DEBOUNCE_S, 0.03)
+
 
         if not hasattr(self, "_grade_up"): self._grade_up = False
         if confirmed:
@@ -1644,9 +1645,9 @@ class Controls:
             desired_tr = max(0.0, desired_tr - (0.12 * max(0.0, 1.0 - min(v_kph, 35.0) / 35.0)))
             if lead_present: desired_tr = min(0.85, desired_tr)
 
-        # RoadStatus: 저속 힌트 시 살짝 보수화
-        if road_status == "lowspeed" and not is_highway:
-            desired_tr = max(0.6, desired_tr - 0.05)
+        # RoadStatus: 저속 힌트 시 살짝 보수화, TR 타이트화 끄기
+        #if road_status == "lowspeed" and not is_highway:
+        #    desired_tr = max(0.6, desired_tr - 0.05)
 
         city_launch_window = (not is_highway) and self._launch_active and (v_kph <= 23.0) and lead_present
 
