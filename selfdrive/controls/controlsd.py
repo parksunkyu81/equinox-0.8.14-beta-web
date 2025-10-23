@@ -617,7 +617,7 @@ class Controls:
         # 2.0 초 후: +9.15km / h
         # 3.0 초 후: +14.01km / h
 
-        GO_LAUNCH_MIN_ACCEL = 0.60   # 출발 직후 보장 바닥가속(기존 0.45의 2배)
+        GO_LAUNCH_MIN_ACCEL = 0.90     # 수정: 즉발 가속 강화
         GO_JERK_FLOOR = 2.40         # 초반 “끌어올리는 속도(반응속도)” 강화
         # ============================================================== #
 
@@ -635,6 +635,46 @@ class Controls:
 
         STALL_A_POS_HARD_MAX = 1.90
         UI_COMMA_PDEDAL_MAX = 1.30
+
+        # ===== Camera fast GO (SNG) thresholds =====
+        CAM_GO_PROB_MIN = 0.18  # 0.28 → 0.18 (정지에서 리드가 약한 환경 배려)
+        CAM_GO_VREL_TH = 0.003  # 0.004 → 0.003
+        CAM_GO_DREL_RISE = 0.03  # 0.05 → 0.03 (0.25s 윈도에서 3cm만 늘어나도 GO)
+        CAM_GO_WINDOW_MAX_S = 3.0  # GO 유지 최대 시간
+        CAM_GO_VKPH_MAX = 15.0    # 12 → 15 (초저속 구간 넓혀주기)
+
+        if not hasattr(self, "_cam_drel_hist"):
+            self._cam_drel_hist = []  # (t, d_rel) 최근 0.25s 보관
+
+        def _camera_fast_go(now_s, v_kph, brake_pedal):  # <<< 추가 (내부 헬퍼로)
+            """정차/초저속에서 카메라 리드만으로 즉시 GO를 여는 경로"""
+            try:
+                m2 = self.sm.get('modelV2', None)
+                if m2 is None or len(m2.leads) == 0:
+                    return False
+                # 가장 prob 높은 리드를 사용
+                L0 = max(m2.leads, key=lambda L: float(getattr(L, 'prob', 0.0) or 0.0))
+                prob = float(getattr(L0, 'prob', 0.0) or 0.0)
+                if prob < CAM_GO_PROB_MIN:
+                    return False
+
+                d_rel = float(getattr(L0, 'x', 0.0))  # 거리(+가 늘면 앞차가 멀어짐=출발)
+                v_rel = float(getattr(L0, 'v', 0.0))  # 상대속도(+면 앞차가 멀어짐)
+
+                # 최근 0.25s 창으로 d_rel 상승량 측정
+                self._cam_drel_hist.append((now_s, d_rel))
+                self._cam_drel_hist = [(t, x) for (t, x) in self._cam_drel_hist if (now_s - t) <= 0.25]
+                drel_rise = 0.0
+                if len(self._cam_drel_hist) >= 2:
+                    drel_rise = self._cam_drel_hist[-1][1] - self._cam_drel_hist[0][1]
+
+                # 정차/초저속 + 페달 미밟음 + (작은 v_rel 양수 or d_rel 상승) → 즉시 GO
+                if (v_kph <= CAM_GO_VKPH_MAX) and (not brake_pedal) and (
+                        (v_rel > CAM_GO_VREL_TH) or (drel_rise > CAM_GO_DREL_RISE)):
+                    return True
+            except Exception:
+                pass
+            return False
 
         # ---------- 유틸 ----------
         def _today_dir_name():
@@ -918,6 +958,16 @@ class Controls:
         go_grace_active = (getattr(self, "_go_detect_t0", -1.0) >= 0.0) and (
                 (now_s - self._go_detect_t0) <= GO_BRAKE_LIGHT_GRACE)
 
+        # --- Camera-based instant GO (정차/초저속에서만) ---  #
+        # 카메라 리드만으로 정차에서 바로 GO를 엽니다
+        if _camera_fast_go(now_s, v_kph, brake_pedal):
+            if self._go_detect_t0 < 0.0:
+                self._go_detect_t0 = now_s
+            if not self._go_after_lead_active:
+                self._go_after_lead_active = True
+                self._go_active_t0 = now_s
+            engine_brake_on = False  # EB 즉시 해제
+
         # ---------- EB-Resume(HW) ----------
         EB_RESUME_MAX_S, EB_RESUME_FLOOR, EB_RESUME_JERK_FLOOR = 2.0, 0.18, 1.20
         if is_highway and getattr(self, "_eb_state_prev", False) and (not engine_brake_on):
@@ -959,9 +1009,9 @@ class Controls:
             try:
                 m2 = self.sm.get('modelV2', None)
                 if m2 is not None and hasattr(m2, 'leads') and len(m2.leads) > 0:
-                    L0 = m2.leads[0]
-                    prob = float(getattr(L0, 'prob', 0.0))
-                    if prob >= 0.35:
+                    L0 = max(m2.leads, key=lambda L: float(getattr(L, 'prob', 0.0) or 0.0))
+                    prob = float(getattr(L0, 'prob', 0.0) or 0.0)
+                    if prob >= 0.20:  # 0.35 → 0.20
                         lead_present = True
                         xv = getattr(L0, 'x', None)
                         vv = getattr(L0, 'v', None)
@@ -984,9 +1034,13 @@ class Controls:
                                 v_rel = float(v_rel_proxy)
                                 self._mlead_x_prev, self._mlead_t_prev = d_rel, now_local
                     else:
-                        # 확률 낮으면 상태 초기화
-                        self._mlead_x_prev = None
-                        self._mlead_t_prev = None
+                        # >>> 여기 기존의 "확률 낮으면 상태 초기화" 부분을 아래로 교체하세요
+                        ttl = getattr(self, "_mlead_t_prev", None)
+                        if ttl is not None and (now_local - float(ttl)) <= 0.30:
+                            pass  # 최근 값 잠깐 더 믿음 (최대 0.3s 유지)
+                        else:
+                            self._mlead_x_prev = None
+                            self._mlead_t_prev = None
             except Exception:
                 pass
 
@@ -1078,11 +1132,10 @@ class Controls:
 
         # ## ★ PATCH: SNG 즉시 출발 빠른 경로
         # controls_enabled 대신 self.enabled(현재 OP 활성화 여부) 사용
-        if (v_kph < 1.0) and (getattr(self, "enabled", True)) and (not brake_pedal) and (
+        if (v_kph < 2.0) and self.enabled and (not brake_pedal) and (
                 (raw_accel_in is not None and raw_accel_in > PLANNER_PUSH_TH) or
-                ((speed_err is not None) and (speed_err > 1.0))
+                (speed_err is not None and speed_err > 0.5)  # 1.0 → 0.5
         ):
-            # 가고 싶은 의도가 분명하면 go_window 즉시 암(arm)
             if self._go_detect_t0 < 0.0:
                 self._go_detect_t0 = now_s
             if not self._go_after_lead_active:
@@ -1128,6 +1181,8 @@ class Controls:
 
         # GO 진입 디바운스/제한
         GO_DEBOUNCE_S = _get_float_param("GoDebounceS", 0.05)
+        if v_kph < 2.0:
+            GO_DEBOUNCE_S = 0.0
         GO_ENTRY_MAX_KPH = _get_float_param("GoEntryMaxKph", 10.0)
         eff_debounce = 0.0 if v_kph <= 2.0 else GO_DEBOUNCE_S
 
@@ -1950,10 +2005,11 @@ class Controls:
 
         pct = int(round(min(150.0, max(0.0, cmd_norm * 150.0))))
         # [SAFETY/UI] 브레이크 중(또는 GO 그레이스가 아닌 단순 브레이크등)에는 UI도 0%로 강제
-        if brake_pedal or (brake_light and not go_grace_active):
+        if brake_pedal or ((v_kph >= 7.0) and brake_light and not go_grace_active):
             pct = 0
             target_norm = 0.0
             status = "브레이크 중(안전게이트)"
+
         _assign_attr(self, "comma_pedal_target_pct", int(pct))
 
         heartbeat_due = (getattr(self, "_ui_params_last_put_t", -1.0) < 0.0) or \
@@ -2043,8 +2099,11 @@ class Controls:
 
         # ---------- APPLY ----------
         actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
-        # [SAFETY] 최종 보루: 브레이크 중엔 양()가속 절대 차단
-        if brake_pedal or (brake_light and not go_grace_active):
+        # [SAFETY] 페달만 하드게이트, 브레이크등은 저속(<7kph) 무시
+        if brake_pedal:
+            if actuators.accel > 0.0:
+                actuators.accel = 0.0
+        elif brake_light and (v_kph >= 7.0) and (not go_window):
             if actuators.accel > 0.0:
                 actuators.accel = 0.0
         self._accel_prev = float(actuators.accel)
