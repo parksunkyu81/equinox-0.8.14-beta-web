@@ -617,9 +617,8 @@ class Controls:
         # 2.0 초 후: +9.15km / h
         # 3.0 초 후: +14.01km / h
 
-        GO_LAUNCH_MIN_ACCEL = 0.90   # 출발 직후 보장 바닥가속(기존 0.45의 2배)
-
-        GO_JERK_FLOOR = 3.60         # 초반 “끌어올리는 속도(반응속도)” 강화
+        GO_LAUNCH_MIN_ACCEL = 0.60   # 출발 직후 보장 바닥가속(기존 0.45의 2배)
+        GO_JERK_FLOOR = 2.40         # 초반 “끌어올리는 속도(반응속도)” 강화
         # ============================================================== #
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
@@ -1803,7 +1802,11 @@ class Controls:
             self._hw_eb_resume_active = False
             self._go_after_lead_active = False
             self._go_after_lead_t0 = -1.0
+            # [SAFETY] 브레이크 페달 중 절대 가속 금지(2차 게이트, 내부 파이프라인용도 0~음수로 고정)
             accel_capped = max(-0.60, min(0.0, accel_capped))
+            scaled_accel = min(0.0, scaled_accel)
+            # GO 그레이스 무시(페달 직접 입력이 우선)
+            go_grace_active = False
         else:
             self._eb_last_state = False
 
@@ -1911,6 +1914,11 @@ class Controls:
         _assign_attr(self, "commaPedalStatus", status)
 
         pct = int(round(min(150.0, max(0.0, cmd_norm * 150.0))))
+        # [SAFETY/UI] 브레이크 중(또는 GO 그레이스가 아닌 단순 브레이크등)에는 UI도 0%로 강제
+        if brake_pedal or (brake_light and not go_grace_active):
+            pct = 0
+            target_norm = 0.0
+            status = "브레이크 중(안전게이트)"
         _assign_attr(self, "comma_pedal_target_pct", int(pct))
 
         heartbeat_due = (getattr(self, "_ui_params_last_put_t", -1.0) < 0.0) or \
@@ -2000,6 +2008,10 @@ class Controls:
 
         # ---------- APPLY ----------
         actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
+        # [SAFETY] 최종 보루: 브레이크 중엔 양()가속 절대 차단
+        if brake_pedal or (brake_light and not go_grace_active):
+            if actuators.accel > 0.0:
+                actuators.accel = 0.0
         self._accel_prev = float(actuators.accel)
         self._v_prev_kph = float(v_kph)
         self._eb_state_prev = bool(engine_brake_on)
@@ -2615,6 +2627,9 @@ class Controls:
                 acc = 0.0
             actuators.accel = acc
             self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
+            # [SAFETY] 브레이크 페달 중엔 절대 가속 금지(1차 게이트)
+            if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:
+                actuators.accel = 0.0
             # ======================================================================================= #
 
             # --- 속도별 가속 보정 적용 [PSK] --- #
