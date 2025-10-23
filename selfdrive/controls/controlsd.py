@@ -611,7 +611,16 @@ class Controls:
         PLANNER_PUSH_TH = 0.02  # 정지 직후 약한 +가속도 GO로 인정
         ZERO_HOLD_S = 0.20
         MIN_POS_AFTER_RELEASE = 0.22
-        GO_LAUNCH_MIN_ACCEL = 0.90  # 출발 직후 보장 바닥가속(기존 0.45의 2배)
+
+        # ================= [초반 가속 설정] ============================= #
+        # 1.0 초 후: +4.29km / h
+        # 2.0 초 후: +9.15km / h
+        # 3.0 초 후: +14.01km / h
+
+        GO_LAUNCH_MIN_ACCEL = 0.90   # 출발 직후 보장 바닥가속(기존 0.45의 2배)
+
+        GO_JERK_FLOOR = 3.60         # 초반 “끌어올리는 속도(반응속도)” 강화
+        # ============================================================== #
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
         STALL_KICK_DEBOUNCE_LOW = 0.6
@@ -1476,7 +1485,7 @@ class Controls:
             base_under = False
 
         severe = (under_kph >= SEVERE_KPH) or (ratio >= SEVERE_RATIO)
-        delay_s = 0.7 if severe else 1.2
+        delay_s = 0.5 if severe else 1.0  # 언더가 심하면(≥5 km/h 또는 비율 ≥0.12) 지연을 0.5초, 아니면 1.0초로 잡습니다.
 
         pos_acc_intent = (not UPHILL_REQUIRE_POS_ACCEL) or (
                 (raw_accel_in is not None and raw_accel_in > 0.02) or
@@ -1723,8 +1732,7 @@ class Controls:
 
         a_max, jerk_max = _level_caps_local(max(1, eb_level), bool(is_highway), v_kph)
         jerk_floor = max(0.90, (1.10 if v_kph < 20.0 else (1.00 if v_kph >= 60.0 else 1.10)) + jerk_floor_add)
-        # GO 윈도우에서 상승 램프 가속: jerk 하한 2.40으로 상향 (기존 1.60), 0 → 0.90 m/s² 도달 시간: 0.90 / 3.84 ≈ [0.234 s]
-        GO_JERK_FLOOR = _get_float_param("GoJerkFloor", 2.40)
+
         if city_launch_window:                       jerk_floor = max(jerk_floor, 1.35); a_max = min(1.90, a_max * pos_cap_gain)
         if go_window:                                 jerk_floor = max(jerk_floor, GO_JERK_FLOOR); a_max = min(1.90, a_max * pos_cap_gain)
         if self._hw_eb_resume_active and is_highway:  jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
