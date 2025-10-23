@@ -1738,6 +1738,11 @@ class Controls:
         if self._hw_eb_resume_active and is_highway:  jerk_floor = max(jerk_floor, EB_RESUME_JERK_FLOOR)
         if self._under_asst_on and v_kph < 20.0:      jerk_floor = max(jerk_floor, 1.30)
 
+        # ★ 여기 추가 (slew 계산 이전) ★
+        if self._under_asst_on and not brake_pedal:
+            UPHILL_JERK_MIN = _get_float_param("UPHILL_JERK_MIN", 1.20)
+            jerk_floor = max(jerk_floor, UPHILL_JERK_MIN)
+
         # Auto boost on uphill under-speed
         if self._under_asst_on and scaled_accel > 0.0:
             auto_gain = EBUpAutoBoostGain
@@ -1790,11 +1795,37 @@ class Controls:
                           else (ECO_COAST_ONLY_MAX if eb_effective_on else 0.60))
         a_pos_max = min(a_pos_max, A_POS_HARD_MAX)
 
+        # ★ 여기 추가 (accel_capped 계산 이전) ★
+        if self._under_asst_on and not brake_pedal:
+            UPHILL_MIN_POS_MAX = _get_float_param("UPHILL_MIN_POS_MAX", 0.90)
+            a_pos_max = max(a_pos_max, UPHILL_MIN_POS_MAX)
+
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
         if accel_capped < 0.0:
             accel_capped = max(accel_capped, -COAST_ONLY_MAX)
 
         # ---------- 브레이크/제로홀드 ----------
+
+        # === Uphill Assist: hard floor ===
+        UPHILL_MIN_ACCEL = _get_float_param("UPHILL_MIN_ACCEL", 0.55)  # 최소 +가속 보장 (m/s^2)
+        UPHILL_MIN_POS_MAX = _get_float_param("UPHILL_MIN_POS_MAX", 0.90)  # a_pos_max 하한
+        UPHILL_JERK_MIN = _get_float_param("UPHILL_JERK_MIN", 1.20)  # jerk 하한
+
+        # 언더 어시스트가 켜져 있고, 운전자가 브레이크 페달은 밟지 않는 동안만 강제
+        if self._under_asst_on and not brake_pedal:
+            # 1) 언덕 보조 중엔 코스팅 상한을 사실상 해제(양(+)가속만 보장; 음(-)가속 제한엔 영향 없음)
+            COAST_ONLY_MAX = 9e9
+
+            # 2) 상한과 jerk 하한을 끌어올려 '질식' 방지
+            a_pos_max = max(a_pos_max, UPHILL_MIN_POS_MAX)
+            jerk_floor = max(jerk_floor, UPHILL_JERK_MIN)
+
+            # 3) 바닥 가속 보장:
+            #    목표 대비 언더가 있거나(under_kph>0) 목표속도가 현재보다 크면(speed_err>0.5) 최소 가속을 보장
+            need_up = ((speed_err is not None and speed_err > 0.5) or (under_kph > 0.0))
+            if need_up and accel_capped < UPHILL_MIN_ACCEL:
+                accel_capped = min(a_pos_max, max(accel_capped, UPHILL_MIN_ACCEL))
+
         if brake_pedal:
             self._eb_last_state = True
             self._eb_release_t = now_s
@@ -1814,6 +1845,10 @@ class Controls:
             intent_go = ((v_target_kph is not None and (v_target_kph - v_kph) > 1.0) or
                          (lead_present and (v_rel is not None and v_rel > 0.05)) or
                          go_window or city_launch_window or self._under_asst_on)
+
+            # ★ 여기 추가 (캡핑 직전) ★
+            if self._under_asst_on and (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= ZERO_HOLD_S):
+                zero_hold_plus = max(0.10, zero_hold_plus - 0.10)
 
             # 브레이크 해제 직후 제로홀드 완충만 적용
             if (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= ZERO_HOLD_S):
