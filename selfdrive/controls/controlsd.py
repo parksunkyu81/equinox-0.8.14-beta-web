@@ -1918,10 +1918,10 @@ class Controls:
 
         if P is not None and (changed or heartbeat_due):
             try:
-                put_nonblocking("CommaPedalStatus", status)
-                put_nonblocking("CommaPedalTarget", str(pct))
-                put_nonblocking("CommaPedalTargetPct", str(pct))
-                put_nonblocking("CommaPedalTargetRaw", f"{float(target_norm):.3f}")
+                P.put("CommaPedalStatus", status)
+                P.put("CommaPedalTarget", str(pct))
+                P.put("CommaPedalTargetPct", str(pct))
+                P.put("CommaPedalTargetRaw", f"{float(target_norm):.3f}")
                 _assign_attr(self, "_ui_params_last_put_t", now_s)
             except Exception:
                 pass
