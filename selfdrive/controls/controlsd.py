@@ -1430,7 +1430,7 @@ class Controls:
         elif road_status == "downhill":
             self._downhill_coast_on = True
         #elif road_status == "lowspeed" and not is_highway:
-            # 저속 힌트: GO 디바운스 약간 완화
+            # 저속 힌트: GO 디바운스 약간 완화 (더 빨리 출발)
         #    GO_DEBOUNCE_S = min(GO_DEBOUNCE_S, 0.03)
 
 
