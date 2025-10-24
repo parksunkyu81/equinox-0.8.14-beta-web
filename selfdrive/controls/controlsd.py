@@ -39,7 +39,11 @@ from selfdrive.car.gm.values import SLOW_ON_CURVES, MIN_CURVE_SPEED
 # from decimal import Decimal
 from selfdrive.controls.lib.dynamic_follow.df_manager import dfManager
 from math import copysign
-from camera_lead_tracker import CameraLeadTracker
+
+try:
+  from .camera_lead_tracker import CameraLeadTracker   # package-relative
+except ImportError:
+  from selfdrive.controls.camera_lead_tracker import CameraLeadTracker  # fallback
 
 
 MIN_SET_SPEED_KPH = V_CRUISE_MIN
