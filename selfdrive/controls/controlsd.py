@@ -2140,17 +2140,58 @@ class Controls:
 
         # ---------- APPLY ----------
         actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
-        # [SAFETY PATCH] 운전자 브레이크(페달 또는 브레이크등) 시 양(+) 가속 명령을 항상 0으로 강제
-        if (brake_pedal or brake_light):
-            if actuators.accel > 0.0:
-                actuators.accel = 0.0
-                # 추가적으로 내부 상태도 양(+) 가속을 원천 차단
+
+        # [SAFETY PATCH v2] 브레이크/리드 근접 시 가속 완전 차단
+        # - 페달(brake_pedal) 입력이 있으면 속도와 무관하게 가속=0
+        # - 페달이 없고 브레이크등만 켜진 경우엔 (저속<25kph 또는 리드 TTC<2.5s/거리 부족)에서 가속=0
+        try:
+            _lead_present = bool(lead_present) if 'lead_present' in locals() else False
+            _v_rel = float(v_rel) if 'v_rel' in locals() and v_rel is not None else None
+            _d_rel = float(d_rel) if 'd_rel' in locals() and d_rel is not None else None
+            _desired_tr = float(desired_tr) if 'desired_tr' in locals() and desired_tr is not None else None
+
+            _ttc = None
+            if _lead_present and (_v_rel is not None) and (_d_rel is not None) and (_v_rel < 0.0):
+                closing = -_v_rel
+                if closing > 0.1:
+                    _ttc = _d_rel / closing  # seconds
+
+            _close_gate = bool(_lead_present and (
+                    (_ttc is not None and _ttc < 2.5) or
+                    (_d_rel is not None and _desired_tr is not None and _d_rel < max(0.5, _desired_tr * 0.9))
+            ))
+            _low_speed_gate = float(v_kph) < 25.0
+
+            _brake_pedal = bool(brake_pedal)
+            _brake_light = bool(brake_light)
+
+            if _brake_pedal:
+                # 운전자 브레이크 중에는 절대 가속을 보내지 않음
+                if actuators.accel > 0.0:
+                    actuators.accel = 0.0
+                accel_capped = min(accel_capped, 0.0)
+                scaled_accel = min(scaled_accel, 0.0)
+                go_grace_active = False
                 try:
-                    accel_capped = min(accel_capped, 0.0)
                     demand_go_strong = False
                     city_launch_window = False
                 except Exception:
                     pass
+            elif _brake_light and (_low_speed_gate or _close_gate):
+                # 브레이크등만 켜져도 저속/근접 상황에서는 가속 금지
+                if actuators.accel > 0.0:
+                    actuators.accel = 0.0
+                accel_capped = min(accel_capped, 0.0)
+                scaled_accel = min(scaled_accel, 0.0)
+                try:
+                    demand_go_strong = False
+                    city_launch_window = False
+                except Exception:
+                    pass
+        except Exception as _safety_ex:
+            # 안전 패치에서 예외가 나더라도 기존 로직이 동작하도록 무시
+            _ = _safety_ex
+
         self._accel_prev = float(actuators.accel)
         self._v_prev_kph = float(v_kph)
         self._eb_state_prev = bool(engine_brake_on)
