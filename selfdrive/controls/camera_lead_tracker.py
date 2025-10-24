@@ -4,8 +4,8 @@ from collections import deque
 from typing import Optional
 
 class CameraLeadTracker:
-    # Track strongest camera lead (modelV2.leads[*]) and produce smoothed distance/relative-velocity
-    # plus a quick fast-GO decision for standstill/low-speed scenarios without radar.
+    # 가장 강력한 카메라 리드(modelV2.leads[*])를 추적하고 매끄러운 거리/상대 속도를 생성합니다.
+    # 레이더 없이 정지/저속 상황에서도 빠른 GO 결정을 제공합니다.
     def __init__(
         self,
         prob_min: float = 0.20,
