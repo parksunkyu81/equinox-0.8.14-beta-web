@@ -39,6 +39,8 @@ from selfdrive.car.gm.values import SLOW_ON_CURVES, MIN_CURVE_SPEED
 # from decimal import Decimal
 from selfdrive.controls.lib.dynamic_follow.df_manager import dfManager
 from math import copysign
+from camera_lead_tracker import CameraLeadTracker
+
 
 MIN_SET_SPEED_KPH = V_CRUISE_MIN
 MAX_SET_SPEED_KPH = V_CRUISE_MAX
@@ -136,6 +138,15 @@ class Controls:
                 ignore_alive=ignore, ignore_avg_freq=['radarState', 'longitudinalPlan'])
 
         self.df_manager = dfManager()
+
+        # Camera-only fast-GO tracker (uses modelV2.leads only)
+        self.cam_lead = CameraLeadTracker(
+            prob_min=0.20,       # raise to 0.25~0.35 in bad visibility
+            vrel_th=0.004,       # m/s threshold for positive relative speed
+            drel_rise_th=0.05,   # m growth within short window
+            present_ttl_s=0.35,  # tolerate short flickers
+            vkph_go_max=15.0     # only at standstill/very low speed
+        )
 
         self.can_sock = can_sock
         if can_sock is None:
@@ -954,23 +965,40 @@ class Controls:
 
         brake_pedal = _brake_pedal_now()
         brake_light = _brake_light_now()
-        GO_BRAKE_LIGHT_GRACE = 2.0  # 0.90 → 2.0초
-        go_grace_active = (getattr(self, "_go_detect_t0", -1.0) >= 0.0) and (
-                (now_s - self._go_detect_t0) <= GO_BRAKE_LIGHT_GRACE)
 
-        # --- Camera-based instant GO (정차/초저속에서만) ---  #
-        # 카메라 리드만으로 정차에서 바로 GO를 엽니다
-        if _camera_fast_go(now_s, v_kph, brake_pedal):
+        GO_BRAKE_LIGHT_GRACE = 2.0
+        go_grace_active = (getattr(self, "_go_detect_t0", -1.0) >= 0.0) and (
+                (now_s - self._go_detect_t0) <= GO_BRAKE_LIGHT_GRACE
+        )
+
+        # --- Camera-based instant GO (정차/초저속) ---
+        cam_go = False
+        try:
+            cam = self.cam_lead.update(self.sm.get('modelV2', None), v_kph, brake_pedal, now_s)
+            cam_go = bool(cam.get("go_now", False))
+        except Exception:
+            cam_go = False
+
+        if not cam_go:
+            try:
+                cam_go = _camera_fast_go(now_s, v_kph, brake_pedal)
+            except Exception:
+                pass
+
+        if cam_go:
             if self._go_detect_t0 < 0.0:
                 self._go_detect_t0 = now_s
+            go_grace_active = True  # 첫 프레임부터 즉시 적용
+
             if not self._go_after_lead_active:
                 self._go_after_lead_active = True
                 self._go_active_t0 = now_s
-            engine_brake_on = False  # EB 즉시 해제
+            engine_brake_on = False
 
-        # ---------- EB-Resume(HW) ----------
+        # EB-Resume: GO 윈도우 중엔 켜지 않도록 가드(권장)
         EB_RESUME_MAX_S, EB_RESUME_FLOOR, EB_RESUME_JERK_FLOOR = 2.0, 0.18, 1.20
-        if is_highway and getattr(self, "_eb_state_prev", False) and (not engine_brake_on):
+        if is_highway and getattr(self, "_eb_state_prev", False) and (not engine_brake_on) and (
+        not self._go_after_lead_active):
             self._hw_eb_resume_active = True
             self._hw_eb_resume_t0 = now_s
         if self._hw_eb_resume_active and ((now_s - self._hw_eb_resume_t0) > EB_RESUME_MAX_S or engine_brake_on):
@@ -1795,7 +1823,7 @@ class Controls:
 
         # ★ 여기 추가 (slew 계산 이전) ★
         if self._under_asst_on and not brake_pedal:
-            UPHILL_JERK_MIN = _get_float_param("UPHILL_JERK_MIN", 1.20)
+            UPHILL_JERK_MIN = _get_float_param("UPHILL_JERK_MIN", 1.25)
             jerk_floor = max(jerk_floor, UPHILL_JERK_MIN)
 
         # Auto boost on uphill under-speed
@@ -1862,7 +1890,7 @@ class Controls:
         # ---------- 브레이크/제로홀드 ----------
 
         # === Uphill Assist: hard floor ===
-        UPHILL_MIN_ACCEL = _get_float_param("UPHILL_MIN_ACCEL", 0.55)  # 최소 +가속 보장 (m/s^2)
+        UPHILL_MIN_ACCEL = _get_float_param("UPHILL_MIN_ACCEL", 0.70)  # 최소 +가속 보장 (m/s^2)
         UPHILL_MIN_POS_MAX = _get_float_param("UPHILL_MIN_POS_MAX", 0.90)  # a_pos_max 하한
         UPHILL_JERK_MIN = _get_float_param("UPHILL_JERK_MIN", 1.20)  # jerk 하한
 
