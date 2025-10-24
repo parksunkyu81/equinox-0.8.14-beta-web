@@ -634,6 +634,9 @@ class Controls:
 
         GO_LAUNCH_MIN_ACCEL = 0.90     # 수정: 즉발 가속 강화
         GO_JERK_FLOOR = 2.40         # 초반 “끌어올리는 속도(반응속도)” 강화
+        # === Lead-departure conditional boost ===   # ← 여기에 딱 붙여서 추가
+        GO_LEAD_EXTRA_BOOST = 0.20  # “리드 출발 확인” 시 +20%
+        GO_LEAD_BOOST_MAX_S = 0.90  # 출발 후 0.9s까지만
         # ============================================================== #
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
@@ -1295,8 +1298,25 @@ class Controls:
         if go_window:
             if soft_gain_pre < 0.999:
                 after_gain = raw_accel_in * (final_gain / max(1e-3, soft_gain_pre))
-            if after_gain < GO_LAUNCH_MIN_ACCEL:
-                after_gain = GO_LAUNCH_MIN_ACCEL  # 초기 바닥가속 2배 상향
+
+            # (A) ← 여기! floor 체크 바로 위에 아래 블록을 넣어줘
+            # --- Lead-departure conditional +20% launch (first 0.9s only) ---
+            lead_departing = bool(
+                lead_present and (
+                        (v_rel is not None and v_rel > 0.0) or
+                        (drel_rise is not None and drel_rise > 0.02)  # 20cm/0.25s 수준
+                )
+            )
+            launch_gain = 1.0
+            if self._go_after_lead_active and ((now_s - self._go_active_t0) <= GO_LEAD_BOOST_MAX_S) and lead_departing:
+                launch_gain = (1.0 + GO_LEAD_EXTRA_BOOST)
+            GO_LAUNCH_MIN_ACCEL_EFF = GO_LAUNCH_MIN_ACCEL * launch_gain
+            GO_JERK_FLOOR_EFF = GO_JERK_FLOOR * launch_gain
+
+            # ⬇︎ 이 기존 floor 체크/대입은 ‘_EFF’로 바꿔줘
+            if after_gain < GO_LAUNCH_MIN_ACCEL_EFF:
+                after_gain = GO_LAUNCH_MIN_ACCEL_EFF  # 초기 바닥가속(효과값)
+
             engine_brake_on = False
             scaled_accel = after_gain
 
@@ -2131,13 +2151,38 @@ class Controls:
 
         # ---------- APPLY ----------
         actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
-        # [SAFETY] 페달만 하드게이트, 브레이크등은 저속(<7kph) 무시
-        if brake_pedal:
+
+        # [ANTI-BUMP @ <20kph] 저속·브레이크/근접 시 +가속 완전 차단
+        LOW_SPEED_BUMP_KPH = 20.0
+        TTC_CLAMP_S = 2.5  # 리드 닫힘 TTC 임계
+        CLOSE_TR_RATIO = 0.95  # 원하는 TR 대비 95% 미만이면 ‘가까움’
+
+        # lead_present, v_rel(상대속도), d_rel(거리), tr_s(목표 TR)는 위에서 읽어둔 값 사용
+        near_lead_close = bool(lead_present and (
+                (v_rel is not None and v_rel < 0.0 and d_rel is not None and (
+                            d_rel / max(0.1, -v_rel)) < TTC_CLAMP_S) or
+                (d_rel is not None and tr_s is not None and d_rel < max(0.5, tr_s * CLOSE_TR_RATIO))
+        ))
+
+        if (v_kph < LOW_SPEED_BUMP_KPH) and (brake_pedal or brake_light or near_lead_close):
+            # 1) 최종 명령 0으로 하드 클램프
             if actuators.accel > 0.0:
                 actuators.accel = 0.0
-        elif brake_light and (v_kph >= 7.0) and (not go_window):
-            if actuators.accel > 0.0:
-                actuators.accel = 0.0
+            # 2) 내부 값도 양(+)으로 복구되지 않도록 함께 '제로화'
+            try:
+                accel_capped = min(accel_capped, 0.0)
+                scaled_accel = min(scaled_accel, 0.0)
+                demand_go_strong = False
+                city_launch_window = False
+            except Exception:
+                pass
+            # 3) 저속 ‘툭’ 방지를 위해 저크 상한도 완화(너무 급하게 못 끌어올리게)
+            try:
+                jerk_floor = min(jerk_floor, 0.60)
+                jerk_max = min(jerk_max, 0.80)
+            except Exception:
+                pass
+
         self._accel_prev = float(actuators.accel)
         self._v_prev_kph = float(v_kph)
         self._eb_state_prev = bool(engine_brake_on)
