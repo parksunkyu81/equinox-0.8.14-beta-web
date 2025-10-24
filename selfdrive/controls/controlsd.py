@@ -632,10 +632,11 @@ class Controls:
         # 2.0 초 후: +9.15km / h
         # 3.0 초 후: +14.01km / h
 
-        GO_LAUNCH_MIN_ACCEL = 1.10  # 기존 0.90 → 1.10 (초반 바닥가속 강화)
-        GO_JERK_FLOOR = 2.40  # 초기 jerk 바닥 상향으로 초반 응답 빠르게
-        GO_LEAD_EXTRA_BOOST = 0.20  # 리드 확실 출발 시 +20%
-        GO_LEAD_BOOST_MAX_S = 0.90  # 0.9초만 보너스 허용
+        GO_LAUNCH_MIN_ACCEL = 0.90     # 수정: 즉발 가속 강화
+        GO_JERK_FLOOR = 2.40         # 초반 “끌어올리는 속도(반응속도)” 강화
+        # === Lead-departure conditional boost ===
+        GO_LEAD_EXTRA_BOOST = 0.20  # 리드 출발 확인 시 +20%
+        GO_LEAD_BOOST_MAX_S = 0.90  # 출발 후 0.9s만
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
         STALL_KICK_DEBOUNCE_LOW = 0.6
@@ -1235,8 +1236,7 @@ class Controls:
             self._go_active_t0 = now_s
 
         # 윈도우 종료
-        # [하드 종료] 저속(≤10kph)에서 운전자 제동이 들어오면 GO 윈도우 즉시 종료
-        if self._go_after_lead_active and (v_kph <= 10.0) and (brake_pedal or brake_light):
+        if self._go_after_lead_active and (((now_s - self._go_active_t0) > 3.0) or (v_kph > 25.0)):
             self._go_after_lead_active = False
             self._go_detect_t0 = -1.0
             self._go_active_t0 = -1.0
@@ -1302,7 +1302,7 @@ class Controls:
 
         go_window = bool(self._go_after_lead_active)
         # ## ★ PATCH: GO 윈도우 가속 바닥 보강 (2배로 상향: 0.45 → 0.90)
-        if go_window and not (brake_pedal or brake_light):
+        if go_window:
             if soft_gain_pre < 0.999:
                 after_gain = raw_accel_in * (final_gain / max(1e-3, soft_gain_pre))
             # --- Lead-departure conditional +20% launch (first 0.9s only) ---
@@ -1845,15 +1845,6 @@ class Controls:
                 scaled_accel = min(scaled_accel, 0.0)
                 self.downhill_effective = True
 
-        # --- [FIX] Low-speed brake override (≤10 kph) ---
-        LOW_BRK_OVRD_KPH = 10.0
-        low_brake_gate = bool((v_kph <= LOW_BRK_OVRD_KPH) and (brake_pedal or brake_light))
-        if low_brake_gate:
-            # 파이프라인 전구간에서 +가속이 살아나지 않도록 선제 차단
-            scaled_accel = min(scaled_accel, 0.0)
-            # 런치/GO 의도도 즉시 끊어둠(후단에서도 한 번 더 안전하게 끊음)
-            self._launch_active = False
-
         # ---------- Slew/Jerk & Caps ----------
         def _level_caps_local(eb_level_, is_hw, v_kph_):
             if v_kph_ < 12.0:
@@ -1936,9 +1927,6 @@ class Controls:
             UPHILL_MIN_POS_MAX = _get_float_param("UPHILL_MIN_POS_MAX", 0.90)
             a_pos_max = max(a_pos_max, UPHILL_MIN_POS_MAX)
 
-        # 저속 제동 게이트가 켜져 있으면 +가속 상한을 0으로 강제
-        if 'low_brake_gate' in locals() and low_brake_gate:
-            a_pos_max = 0.0
         accel_capped = min(a_pos_max, max(-a_neg_max, accel_slewed))
         if accel_capped < 0.0:
             accel_capped = max(accel_capped, -COAST_ONLY_MAX)
@@ -2188,14 +2176,6 @@ class Controls:
         except NameError:
             pass  # a_pos_max가 아직 없으면 건너뜀
         actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
-
-        # [SAFETY PATCH 강화] 저속 제동 시 양(+)가속 0 강제 + GO/런치 플래그 해제
-        if (brake_pedal or brake_light):
-            if actuators.accel > 0.0:
-                actuators.accel = 0.0
-            if v_kph <= 10.0:
-                self._go_after_lead_active = False
-                self._launch_active = False
 
         # --- ANTI-BUMP @ ≤20 kph: 브레이크/근접 시 +가속 절대 금지
         LOW_SPEED_ANTI_BUMP_KPH = 20.0
