@@ -39,11 +39,11 @@ from selfdrive.car.gm.values import SLOW_ON_CURVES, MIN_CURVE_SPEED
 # from decimal import Decimal
 from selfdrive.controls.lib.dynamic_follow.df_manager import dfManager
 from math import copysign
-
 try:
   from .camera_lead_tracker import CameraLeadTracker   # package-relative
 except ImportError:
   from selfdrive.controls.camera_lead_tracker import CameraLeadTracker  # fallback
+
 
 
 MIN_SET_SPEED_KPH = V_CRUISE_MIN
@@ -969,6 +969,15 @@ class Controls:
 
         brake_pedal = _brake_pedal_now()
         brake_light = _brake_light_now()
+        # --- SAFETY PATCH: cancel any GO window immediately on driver brake (pedal OR light)
+        if (brake_pedal or brake_light):
+            try:
+                self._go_after_lead_active = False
+                self._go_detect_t0 = -1.0
+                self._go_active_t0 = -1.0
+            except Exception:
+                pass
+
 
         GO_BRAKE_LIGHT_GRACE = 2.0
         go_grace_active = (getattr(self, "_go_detect_t0", -1.0) >= 0.0) and (
@@ -978,7 +987,7 @@ class Controls:
         # --- Camera-based instant GO (정차/초저속) ---
         cam_go = False
         try:
-            cam = self.cam_lead.update(self.sm.get('modelV2', None), v_kph, brake_pedal, now_s)
+            cam = self.cam_lead.update(self.sm.get('modelV2', None), v_kph, (brake_pedal or brake_light), now_s)
             cam_go = bool(cam.get("go_now", False))
         except Exception:
             cam_go = False
@@ -2131,13 +2140,17 @@ class Controls:
 
         # ---------- APPLY ----------
         actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
-        # [SAFETY] 페달만 하드게이트, 브레이크등은 저속(<7kph) 무시
-        if brake_pedal:
+        # [SAFETY PATCH] 운전자 브레이크(페달 또는 브레이크등) 시 양(+) 가속 명령을 항상 0으로 강제
+        if (brake_pedal or brake_light):
             if actuators.accel > 0.0:
                 actuators.accel = 0.0
-        elif brake_light and (v_kph >= 7.0) and (not go_window):
-            if actuators.accel > 0.0:
-                actuators.accel = 0.0
+                # 추가적으로 내부 상태도 양(+) 가속을 원천 차단
+                try:
+                    accel_capped = min(accel_capped, 0.0)
+                    demand_go_strong = False
+                    city_launch_window = False
+                except Exception:
+                    pass
         self._accel_prev = float(actuators.accel)
         self._v_prev_kph = float(v_kph)
         self._eb_state_prev = bool(engine_brake_on)
