@@ -1586,7 +1586,7 @@ class Controls:
         DNH_CONFIRM_S = 0.30
         DNH_MIN_VKPH = 25.0
         DNH_COAST_ONLY_MAX = 0.45
-        DNH_SPEED_ERR_TOL = 0.8
+        DNH_SPEED_ERR_TOL = 0.3
 
         if not hasattr(self, "_dnh_confirm_t0"): self._dnh_confirm_t0 = -1.0
         if not hasattr(self, "_downhill_coast_on"): self._downhill_coast_on = False
@@ -1845,7 +1845,10 @@ class Controls:
         if self._downhill_coast_on and not (go_window or city_launch_window or self._under_asst_on or brake_pedal
                                             or go_grace_active):
             # 목표속도보다 느리게 달리는 중이면(언더) 가속을 막지 않음(회복 허용)
-            ok_to_coast = (v_target_kph is None) or (v_kph >= v_target_kph - DNH_SPEED_ERR_TOL)
+            ok_to_coast = (v_target_kph is None) or (
+                    (v_kph >= v_target_kph - DNH_SPEED_ERR_TOL) and
+                    (not ((raw_accel_in is not None and raw_accel_in > PLANNER_PUSH_TH) or (scaled_accel > 0.05)))
+            )
             if ok_to_coast:
                 # 양(+)가속을 0으로 클램프 → 코스팅/약한 감속만 허용
                 scaled_accel = min(scaled_accel, 0.0)
@@ -1921,8 +1924,11 @@ class Controls:
 
         # (DOWNHILL) 내리막 코스팅일 땐 +가속 상한 0으로 고정
         if self.downhill_effective:
-            a_pos_max = 0.0
-
+            # 목표보다 느릴 땐 질식 방지: 아주 약한 회복 가속 허용
+            if (v_target_kph is not None) and (v_kph < v_target_kph - 0.3):
+                a_pos_max = max(a_pos_max, 0.20)  # gentle recapture floor
+            else:
+                a_pos_max = 0.0
         A_POS_HARD_MAX = STALL_A_POS_HARD_MAX
         COAST_ONLY_MAX = (DNH_COAST_ONLY_MAX if self.downhill_effective
                           else (ECO_COAST_ONLY_MAX if eb_effective_on else 0.60))
