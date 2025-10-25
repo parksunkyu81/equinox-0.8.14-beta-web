@@ -1254,14 +1254,24 @@ class Controls:
             self._go_after_lead_active = False
             self._go_detect_t0 = -1.0
             self._go_active_t0 = -1.0
+
             if LOG_LEAD_GO and getattr(self, "_lead_go_logged", False):
                 if getattr(self, "_leadgo_dir", None) is None:
                     self._leadgo_dir = _ensure_day_dir()
+
+                # 여기서 last_known_d_rel_at_depart, self._my_depart_t0 등은
+                # 위쪽에서 이미 업데이트/기록해놨다고 가정
                 _write_jsonl(self._leadgo_dir, "lead_go_end.jsonl", {
                     "event": "lead_go_end",
                     "t": now_s,
-                    "v_kph": float(v_kph)
+                    "v_kph": float(v_kph),
+                    "my_depart_delay_s": (
+                        None if getattr(self, "_my_depart_t0", -1.0) < 0.0
+                        else (self._my_depart_t0 - self._go_active_t0)
+                    ),
+                    "gap_at_depart_m": getattr(self, "_d_rel_at_my_depart", None)
                 })
+
             self._lead_go_logged = False
             self._lead_go_t0 = -1.0
 
