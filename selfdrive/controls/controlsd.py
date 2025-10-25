@@ -635,7 +635,7 @@ class Controls:
         GO_LAUNCH_MIN_ACCEL = 0.90     # 수정: 즉발 가속 강화
         GO_JERK_FLOOR = 2.40         # 초반 “끌어올리는 속도(반응속도)” 강화
         # === Lead-departure conditional boost ===
-        GO_LEAD_EXTRA_BOOST = 0.20  # 리드 출발 확인 시 +20%
+        GO_LEAD_EXTRA_BOOST = 0.30  # 리드 출발 확인 시 +30%
         GO_LEAD_BOOST_MAX_S = 0.90  # 출발 후 0.9s만
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
@@ -973,7 +973,7 @@ class Controls:
         brake_light = _brake_light_now()
 
         # --- DRIVER BRAKE (pedal OR light)
-        driver_brake = bool(brake_pedal or brake_light)
+        driver_brake = brake_pedal
 
         # 브레이크 입력이 들어오면 어떤 출발/런치 윈도우도 즉시 종료
         if driver_brake:
@@ -2217,9 +2217,6 @@ class Controls:
 
         # [SAFETY] 페달만 하드게이트, 브레이크등은 저속(<7kph) 무시
         if brake_pedal:
-            if actuators.accel > 0.0:
-                actuators.accel = 0.0
-        elif brake_light and (v_kph >= 7.0) and (not go_window):
             if actuators.accel > 0.0:
                 actuators.accel = 0.0
         self._accel_prev = float(actuators.accel)
