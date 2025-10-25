@@ -623,7 +623,6 @@ class Controls:
 
         # [PATCH] 새 튜닝 상수들 (완화/킥)
         BRAKE_LIGHT_CLAMP_KPH_ERR = 1.5
-        PLANNER_PUSH_TH = 0.02  # 정지 직후 약한 +가속도 GO로 인정
         ZERO_HOLD_S = 0.20
         MIN_POS_AFTER_RELEASE = 0.22
 
@@ -639,16 +638,6 @@ class Controls:
         GO_LEAD_BOOST_MAX_S = 2.00  # 출발 후 0.9s만
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
-        STALL_KICK_DEBOUNCE_LOW = 0.6
-        STALL_KICK_WINDOW_LOW = 1.0
-        STALL_KICK_MIN_SPEED = 15.0
-        STALL_KICK_MIN_ACCEL_LOW = 0.32
-        STALL_KICK_JERK_FLOOR_LOW = 1.40
-        STALL_KICK_DEBOUNCE_MID = 0.8
-        STALL_KICK_WINDOW_MID = 0.8
-        STALL_KICK_MAX_SPEED = 60.0
-        STALL_KICK_MIN_ACCEL_MID = 0.20
-        STALL_KICK_JERK_FLOOR_MID = 1.20
 
         STALL_A_POS_HARD_MAX = 1.90
         UI_COMMA_PDEDAL_MAX = 1.30
@@ -659,6 +648,27 @@ class Controls:
         CAM_GO_DREL_RISE = 0.03  # 0.05 → 0.03 (0.25s 윈도에서 3cm만 늘어나도 GO)
         CAM_GO_WINDOW_MAX_S = 3.0  # GO 유지 최대 시간
         CAM_GO_VKPH_MAX = 15.0    # 12 → 15 (초저속 구간 넓혀주기)
+
+        # ==================== [STALL RECOVERY PARAMS] ====================
+        # Speed bands for the stall recovery "kick"
+        STALL_KICK_MIN_SPEED = 10.0  # kph, below this considered low-speed
+        STALL_KICK_MAX_SPEED = 70.0  # kph, mid-band ceiling
+
+        # Low-speed tuning (more assertive to avoid hesitation)
+        STALL_KICK_DEBOUNCE_LOW = 0.60  # s of continuous stall before arming kick
+        STALL_KICK_WINDOW_LOW = 0.80  # s duration to keep the kick floor
+        STALL_KICK_MIN_ACCEL_LOW = 0.22  # m/s^2 minimum positive accel during kick
+        STALL_KICK_JERK_FLOOR_LOW = 1.20  # m/s^3 minimum jerk during kick
+
+        # Mid-speed tuning (gentler)
+        STALL_KICK_DEBOUNCE_MID = 0.80
+        STALL_KICK_WINDOW_MID = 0.60
+        STALL_KICK_MIN_ACCEL_MID = 0.18
+        STALL_KICK_JERK_FLOOR_MID = 1.00
+
+        # 플래너 푸시 임계값(플래너 의도를 "가속화하고 싶어함"으로 처리)
+        PLANNER_PUSH_TH = 0.05  # m/s^2
+        # ================================================================
 
         if not hasattr(self, "_cam_drel_hist"):
             self._cam_drel_hist = []  # (t, d_rel) 최근 0.25s 보관
@@ -745,6 +755,7 @@ class Controls:
                 ("_eb_eco_hold_t0", -1.0),
                 ("_intent_go_t0", -1.0),
                 ("_stall_kick_t0", -1.0), ("_stall_kicked_t0", -1.0),
+                ("_stall_kick_active", False), ("_stall_kick_floor_eff", 0.0),
                 # ★ 추가: lead-go 로깅 안정화용 상태
                 ("_go_trigger_prev", False),
                 ("_lead_go_logged", False),
@@ -1924,9 +1935,9 @@ class Controls:
 
         # (DOWNHILL) 내리막 코스팅일 땐 +가속 상한 0으로 고정
         if self.downhill_effective:
-            # 목표보다 느릴 땐 질식 방지: 아주 약한 회복 가속 허용
-            if (v_target_kph is not None) and (v_kph < v_target_kph - 0.3):
-                a_pos_max = max(a_pos_max, 0.20)  # gentle recapture floor
+            if getattr(self, "_stall_kick_active", False):
+                # 킥 창에서는 아주 약한 회복 가속이라도 허용
+                a_pos_max = max(a_pos_max, float(getattr(self, "_stall_kick_floor_eff", 0.20)))
             else:
                 a_pos_max = 0.0
         A_POS_HARD_MAX = STALL_A_POS_HARD_MAX
@@ -2180,6 +2191,71 @@ class Controls:
                 self._stall_active = False
                 self._stall_t0 = -1.0
                 self._stall_log_dir = None
+
+        # ===================== [STALL RECOVERY: 멍때림 즉시 회복] =====================
+        # 조건:
+        #  - 브레이크 페달 X
+        #  - 목표속도보다 확실히 느림(v_target - v_kph > 0.5 kph)
+        #  - 파이프라인 최종 가속(accel_capped)이 사실상 0 (near-zero)
+        #  - 플래너가 밀고 있거나(>PLANNER_PUSH_TH), 내리막 코스팅 강제 중
+        try:
+            near_zero_accel = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
+        except Exception:
+            near_zero_accel = False
+        under_target = (v_target_kph is not None) and (v_kph < (v_target_kph - 0.5))
+        planner_push = (raw_accel_in is not None) and (raw_accel_in > PLANNER_PUSH_TH)
+        kick_eligible = (not brake_pedal) and near_zero_accel and under_target and (
+                    planner_push or getattr(self, "downhill_effective", False))
+
+        # 스피드 구간별 킥 파라미터 선택
+        kick_debounce = 0.8;
+        kick_window = 0.6;
+        kick_floor = 0.18;
+        kick_jerk = 1.0
+        if v_kph <= STALL_KICK_MIN_SPEED:
+            kick_debounce = STALL_KICK_DEBOUNCE_LOW
+            kick_window = STALL_KICK_WINDOW_LOW
+            kick_floor = STALL_KICK_MIN_ACCEL_LOW
+            kick_jerk = STALL_KICK_JERK_FLOOR_LOW
+        elif v_kph <= STALL_KICK_MAX_SPEED:
+            kick_debounce = STALL_KICK_DEBOUNCE_MID
+            kick_window = STALL_KICK_WINDOW_MID
+            kick_floor = STALL_KICK_MIN_ACCEL_MID
+            kick_jerk = STALL_KICK_JERK_FLOOR_MID
+
+        # 디바운스: 멍때림이 일정 시간 지속될 때만 킥 무장
+        if kick_eligible:
+            if self._stall_kick_t0 < 0.0:
+                self._stall_kick_t0 = now_s
+            if (now_s - self._stall_kick_t0) >= kick_debounce and not self._stall_kick_active:
+                self._stall_kicked_t0 = now_s
+                self._stall_kick_active = True
+                self._stall_kick_floor_eff = float(kick_floor)
+        else:
+            self._stall_kick_t0 = -1.0
+
+        # 킥 활성 창: kick_window 동안 최소 가속/저크 바닥 보장
+        if self._stall_kick_active and (now_s - self._stall_kicked_t0) <= kick_window:
+            # 바닥 가속 보장(스케일전/후 둘 다 보호)
+            after_gain = max(after_gain, self._stall_kick_floor_eff)
+            scaled_accel = max(scaled_accel, self._stall_kick_floor_eff)
+            try:
+                jerk_floor = max(jerk_floor, kick_jerk)
+            except NameError:
+                pass
+        else:
+            # 창 종료
+            if self._stall_kick_active and (now_s - self._stall_kicked_t0) > kick_window:
+                self._stall_kick_active = False
+                self._stall_kicked_t0 = -1.0
+                self._stall_kick_floor_eff = 0.0
+        # ======================================================================
+
+        # 브레이크 들어오면 킥 즉시 종료(안전)
+        if brake_pedal and self._stall_kick_active:
+            self._stall_kick_active = False
+            self._stall_kicked_t0 = -1.0
+            self._stall_kick_floor_eff = 0.0
 
         # ---------- APPLY ----------
         # (launch 동안만) 양(+)가속 상한을 살짝 개방 (하드 맥스는 지킴)
