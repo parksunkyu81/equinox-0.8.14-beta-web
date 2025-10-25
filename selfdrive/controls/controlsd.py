@@ -627,15 +627,13 @@ class Controls:
         MIN_POS_AFTER_RELEASE = 0.22
 
         # ================= [초반 가속 설정] ============================= #
-        # 1.0 초 후: +4.29km / h
-        # 2.0 초 후: +9.15km / h
-        # 3.0 초 후: +14.01km / h
 
         GO_LAUNCH_MIN_ACCEL = 0.90     # 수정: 즉발 가속 강화
         GO_JERK_FLOOR = 2.40         # 초반 “끌어올리는 속도(반응속도)” 강화
+
         # === Lead-departure conditional boost ===
-        GO_LEAD_EXTRA_BOOST = 0.25  # 리드 출발 확인 시 +30%
-        GO_LEAD_BOOST_MAX_S = 2.00  # 출발 후 0.9s만
+        GO_LEAD_EXTRA_BOOST = 0.30  # 리드 출발 확인 시 +30%
+        GO_LEAD_BOOST_MAX_S = 3.00  # 출발 후 3s만
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
 
@@ -2150,8 +2148,40 @@ class Controls:
         }
 
         if LOG_ACCEL_ZERO:
-            near_zero_accel_log = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
-            stall_now_log = (near_zero_accel_log and intent_go_flag and (not brake_pedal))
+
+            # near-zero 가속 판정 (예외 안전 가드)
+            try:
+                near_zero_accel_log = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
+            except Exception:
+                near_zero_accel_log = False
+
+            # 오픈로드(앞차 없어도)에서 "가야 하는데 안가는" 상황:
+            #  - 크루즈 목표속도 존재
+            #  - 현재 속도가 타겟보다 확실히 느림
+            #  - 운전자가 브레이크로 막고 있는 건 아님
+            #  - 완전 정지(런치 구간)는 제외, 주행 중 멍때림만 잡고 싶음
+            #
+            # speed_err_th:
+            #   1 km/h 또는 목표속도의 2% 중 더 큰 값으로 문턱을 둬서
+            #   고속 순항 중 약간의 오차로는 멍때림으로 안 찍히게 함
+            speed_err_th = max(1.0, 0.02 * float(v_target_kph or 0.0))
+            stall_demand_openroad = (
+                (v_target_kph is not None) and
+                (speed_err is not None) and
+                (speed_err > speed_err_th) and
+                (v_kph > 5.0) and
+                (not brake_pedal)
+            )
+
+            # 최종 스톨 판정:
+            #  - 원래 intent_go_flag (앞차/플래너/언더어시스트 등 "지금 가야 해" 의도)
+            #  - 또는 위의 stall_demand_openroad (앞차 없어도 명백히 가속해야 하는 상황)
+            stall_now_log = (
+                near_zero_accel_log and
+                (intent_go_flag or stall_demand_openroad) and
+                (not brake_pedal)
+            )
+
             if stall_now_log and not getattr(self, "_stall_active", False):
                 self._stall_log_dir = _ensure_stall_dir()
                 self._stall_active = True
