@@ -2131,19 +2131,49 @@ class Controls:
         zero_hold_window = (self._eb_release_t >= 0.0) and ((now_s - self._eb_release_t) <= 0.35)
 
         snap = {
-            "t": now_s, "is_highway": bool(is_highway), "v_kph": float(v_kph),
+            "t": now_s,
+            "is_highway": bool(is_highway),
+            "v_kph": float(v_kph),
             "v_target": float(v_target_kph) if v_target_kph is not None else None,
-            "EB_on": bool(engine_brake_on), "raw_in": float(raw_accel_in),
-            "scaled": float(scaled_accel), "slewed": float(accel_slewed), "capped": float(accel_capped),
-            "a_max": float(a_max), "a_pos_max": float(a_pos_max), "a_neg_max": float(a_neg_max),
-            "jerk_floor": float(jerk_floor), "jerk_max": float(jerk_max),
-            "launch": bool(city_launch_window), "go_window": bool(go_window),
-            "under_asst": bool(self._under_asst_on), "zero_hold_window": bool(zero_hold_window),
-            "boost_pct": float(boost_pct), "auto_boost": float(getattr(self, "_auto_boost_scale", 1.0)),
-            "ui_status": status, "ui_target_norm": float(target_norm),
-            "brake_pedal": bool(brake_pedal), "brake_light": bool(brake_light),
-            "go_grace_active": bool(go_grace_active),
-            "road_status": road_status
+
+            # 가속 파이프라인 값들
+            "raw_in": float(raw_accel_in),
+            "scaled": float(scaled_accel),
+            "slewed": float(accel_slewed),
+            "capped": float(accel_capped),
+
+            # 제한/제어 상태
+            "a_max": float(a_max),
+            "a_pos_max": float(a_pos_max),
+            "a_neg_max": float(a_neg_max),
+            "jerk_floor": float(jerk_floor),
+            "jerk_max": float(jerk_max),
+
+            # 윈도우/상태 플래그들 (왜 가속이 눌렸는지 판단용)
+            "launch": bool(city_launch_window),                # 도심 출발 부스트/런치 구간인지
+            "go_window": bool(go_window),                      # 앞차 출발 따라가기 활성 창
+            "under_asst": bool(self._under_asst_on),           # 업힐 언더스피드 보조 켜짐
+            "eb_effective_on": bool(eb_effective_on),          # EB/스티키/gap-coast로 양가속 억제 중인지
+            "gap_coast_on": bool(gap_coast_on),                # 간격 넉넉 → 코스팅 모드인지
+            "downhill_effective": bool(getattr(self, "downhill_effective", False)),
+            "zero_hold_window": bool(zero_hold_window),        # 브레이크 막 뗀 직후 안전 완충인지
+
+            # 운전자/차량 입력
+            "brake_pedal": bool(brake_pedal),
+            "brake_light": bool(brake_light),
+
+            # 의도 플래그
+            "go_grace_active": bool(go_grace_active),          # '이제 가도 돼' 판단 직후 안전 그레이스
+            "EB_on": bool(engine_brake_on),                    # DF 엔진브레이크 활성 신호
+
+            # 부스트/표시 관련
+            "boost_pct": float(boost_pct),
+            "auto_boost": float(getattr(self, "_auto_boost_scale", 1.0)),
+            "ui_status": status,
+            "ui_target_norm": float(target_norm),
+
+            # 환경 힌트
+            "road_status": road_status,
         }
 
         if LOG_ACCEL_ZERO:
@@ -2207,15 +2237,49 @@ class Controls:
                 except Exception:
                     causes = None
 
+                # 1) 즉시 스냅샷 기록
                 _stall_write("accel_zero_snapshots.jsonl", snap)
+
+                # 2) stall 구간 상세 기록 (원인 추정  왜 가속이 막혔는지 힌트)
                 rec = dict(snap)
-                if causes is not None: rec["causes"] = causes
+                if causes is not None:
+                    rec["causes"] = causes
+
+                # 추가: 가속 억제 원인 힌트 묶어서 남김
+                rec["stall_reason_hint"] = {
+                    "downhill_effective": bool(getattr(self, "downhill_effective", False)),
+                    "zero_hold_window": bool(zero_hold_window),
+                    "eb_effective_on": bool(eb_effective_on),
+                    "gap_coast_on": bool(gap_coast_on),
+                    "under_asst": bool(self._under_asst_on),
+                    "go_window": bool(go_window),
+                    "city_launch_window": bool(city_launch_window),
+                    "brake_pedal": bool(brake_pedal),
+                    "intent_go_flag": bool(intent_go_flag),
+                    "stall_demand_openroad": bool(stall_demand_openroad),
+                }
+
                 _stall_write("accel_zero_causes.jsonl", rec)
 
             if getattr(self, "_stall_active", False) and not stall_now_log:
                 dur = max(0.0, now_s - (getattr(self, "_stall_t0", now_s)))
                 rec = dict(snap)
                 rec["stall_duration_s"] = float(dur)
+
+                # 종료 시점에도 같은 힌트를 넣어서, 끝났을 때 어떤 상태였는지 복구 가능하게
+                rec["stall_reason_hint"] = {
+                    "downhill_effective": bool(getattr(self, "downhill_effective", False)),
+                    "zero_hold_window": bool(zero_hold_window),
+                    "eb_effective_on": bool(eb_effective_on),
+                    "gap_coast_on": bool(gap_coast_on),
+                    "under_asst": bool(self._under_asst_on),
+                    "go_window": bool(go_window),
+                    "city_launch_window": bool(city_launch_window),
+                    "brake_pedal": bool(brake_pedal),
+                    "intent_go_flag": bool(intent_go_flag),
+                    "stall_demand_openroad": bool(stall_demand_openroad),  # ★ 추가 추천
+                }
+
                 _stall_write("accel_zero_stall_end.jsonl", rec)
                 self._stall_active = False
                 self._stall_t0 = -1.0
