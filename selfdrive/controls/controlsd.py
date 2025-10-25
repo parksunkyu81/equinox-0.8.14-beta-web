@@ -635,8 +635,8 @@ class Controls:
         GO_LAUNCH_MIN_ACCEL = 0.90     # 수정: 즉발 가속 강화
         GO_JERK_FLOOR = 2.40         # 초반 “끌어올리는 속도(반응속도)” 강화
         # === Lead-departure conditional boost ===
-        GO_LEAD_EXTRA_BOOST = 0.30  # 리드 출발 확인 시 +30%
-        GO_LEAD_BOOST_MAX_S = 0.90  # 출발 후 0.9s만
+        GO_LEAD_EXTRA_BOOST = 0.25  # 리드 출발 확인 시 +30%
+        GO_LEAD_BOOST_MAX_S = 2.00  # 출발 후 0.9s만
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
         STALL_KICK_DEBOUNCE_LOW = 0.6
