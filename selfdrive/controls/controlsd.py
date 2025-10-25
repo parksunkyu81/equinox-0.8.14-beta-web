@@ -981,10 +981,16 @@ class Controls:
             self._go_detect_t0 = -1.0
             self._go_active_t0 = -1.0
 
-        GO_BRAKE_LIGHT_GRACE = 2.0
-        go_grace_active = (getattr(self, "_go_detect_t0", -1.0) >= 0.0) and (
-                (now_s - self._go_detect_t0) <= GO_BRAKE_LIGHT_GRACE
-        )
+        # [SAFETY] 브레이크 페달을 밟으면 그레이스 자체를 무효화. 시간도 과도해 0.30s로 단축
+        GO_BRAKE_LIGHT_GRACE = 0.30
+        go_grace_active = (getattr(self, "_go_detect_t0", -1.0) >= 0.0) and \
+                          ((now_s - self._go_detect_t0) <= GO_BRAKE_LIGHT_GRACE) and \
+                          (not brake_pedal)
+
+        # [SAFETY] 12km/h 이하 ‘크리프/감속’ 구간에서는
+        # - 브레이크 중이거나 목표속도 이상(=속도오차 ≤ 0)이면 양()가속을 원천 차단
+        if v_kph <= 12.0 and (brake_pedal or (speed_err is not None and speed_err <= 0.0)):
+            raw_accel_in = min(raw_accel_in, 0.0)
 
         # --- Camera-based instant GO (정차/초저속) ---
         cam_go = False
@@ -2076,8 +2082,8 @@ class Controls:
         _assign_attr(self, "commaPedalStatus", status)
 
         pct = int(round(min(150.0, max(0.0, cmd_norm * 150.0))))
-        # [SAFETY/UI] 브레이크 중(또는 GO 그레이스가 아닌 단순 브레이크등)에는 UI도 0%로 강제
-        if brake_pedal or ((v_kph >= 7.0) and brake_light and not go_grace_active):
+        # [SAFETY/UI] 브레이크 ‘신호’가 있으면 그레이스/속도 조건 불문, UI/목표 퍼센트도 0으로
+        if brake_pedal:
             pct = 0
             target_norm = 0.0
             status = "브레이크 중(안전게이트)"
@@ -2871,6 +2877,11 @@ class Controls:
                 v_kph=float(CS.vEgo * 3.6),
                 dt=0.02
             )
+            # [SAFETY-POST] 브레이크 신호가 있는 한, 어떤 경로로도 가속이 살아남지 못하게 2차 게이트
+            if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:
+                actuators.accel = 0.0
+                self.comma_pedal = 0.0
+
             # 엔진브레이크 적용 accel = 0.0 (20250908)
             """if bool(self.sm['dynamicFollowData'].engineBrake):
                 if int(Params().get("EngineBrakeLevel", encoding="utf8")) == 0:
