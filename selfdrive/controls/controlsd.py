@@ -2499,6 +2499,63 @@ class Controls:
             self._stall_kicked_t0 = -1.0
             self._stall_kick_floor_eff = 0.0
 
+        # ============================================================
+        # [COMMA PEDAL FLOOR OVERRIDE]
+        # 콤마 페달이 "밟고 있다"고 판단되면 accel이 0 근처로 꺼지는 걸 금지.
+        # 브레이크만이 최우선, 그 외 eco/gap_coast/EB 제한보다 운전 의도(페달)가 우선.
+        # ------------------------------------------------------------
+        # 1) 현재 브레이크 중이면 무시 (안전)
+        # 2) 페달 pct 기반으로 최소 가속 플로어를 단계별로 만든다.
+        #    예) pct  0~19  => floor 0.00 (아무것도 보장 X)
+        #        pct 20~39  => floor 0.15 m/s^2
+        #        pct 40~59  => floor 0.25 m/s^2
+        #        pct >=60   => floor 0.35 m/s^2
+        # 3) 저속일 땐 floor를 살짝 깎아서 과격한 튀어나감을 방지한다.
+        # 4) 목표속도보다 이미 빠르거나 거의 다 왔으면 굳이 밀 필요 없으니 스킵.
+        # ============================================================
+
+        try:
+            pedal_pct = float(getattr(self, "comma_pedal_target_pct", 0))
+        except Exception:
+            pedal_pct = 0.0
+
+        # 속도 오차(목표보다 느린가? 느리면 밀어도 됨)
+        speed_err_now = 0.0
+        if (v_target_kph is not None):
+            speed_err_now = float(v_target_kph - v_kph)
+
+        need_push = (speed_err_now > 0.5)  # 목표보다 충분히 느리다 = 더 가야 할 이유 존재
+
+        if (not brake_pedal) and need_push:
+            pedal_floor = 0.0
+            if pedal_pct >= 60.0:
+                pedal_floor = 0.35
+            elif pedal_pct >= 40.0:
+                pedal_floor = 0.25
+            elif pedal_pct >= 20.0:
+                pedal_floor = 0.15
+
+            # 저속( <10km/h )에서는 너무 세게 튀지 않도록 상한 완화
+            if v_kph < 10.0:
+                pedal_floor = min(pedal_floor, 0.25)
+
+            # 이제 accel_capped가 이 바닥보다 작으면 끌어올린다.
+            # -> 이게 바로 "멍때리지 마라" 우선순위
+            if pedal_floor > 0.0:
+                accel_capped = max(accel_capped, pedal_floor)
+
+                # jerk / a_pos_max 하한도 같이 살짝 열어줘야 실제로 반영됨
+                # stall_kick 때 하던 값들을 재사용한다 (안전한 수준)
+                try:
+                    jerk_floor = max(jerk_floor, 1.0)
+                except Exception:
+                    pass
+                try:
+                    # 고속이라고 너무 낮은 상한으로 막혀있으면 답답하니까 최소 1.1 보장
+                    a_pos_max = max(a_pos_max, 1.10)
+                except Exception:
+                    pass
+
         # ---------- APPLY ----------
         # (launch 동안만) 양()가속 상한을 살짝 개방 (하드 맥스는 지킴)
         try:
