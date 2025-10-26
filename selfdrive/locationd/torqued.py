@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-통합 torqued.py (개선본 · 2025-10-26 통합)
-- 기존 2025-10-19 개선본 기반
+통합 torqued.py (개선본 · 2025-10-26 통합 from 2025-10-19 base)
 - 버킷 유효성 판단 버그 수정(AND -> OR)
 - HB(하트비트) 중복 로깅 방지(1Hz 스로틀)
 - dict 순서 의존 제거
@@ -15,6 +14,7 @@
     - MIN_FILTER_DECAY 상향(=느리게): 코너 턴인 과도 반응 완화
     - TUNED_LAT_AF_MAX 하향: 초반 안쪽으로 먹는 라인 줄이기
     - center_bias 추적/퍼블리시: 직선에서 한쪽 차선으로 붙는 편향 교정용 힌트
+    - handle_log() 센서/보간 예외 가드 + 프레임 세이프가드
 """
 
 import os
@@ -48,16 +48,12 @@ FACTOR_SANITY = 0.6              # (잔존) 퍼센트 sanity (범용 백업용)
 FRICTION_SANITY = 0.7            # (잔존) 퍼센트 sanity (범용 백업용)
 
 # how fast the live torque params filter is allowed to adapt
-# smaller = 더 빠르게(공격적) 따라감
-# larger  = 더 느리게(안정적으로) 따라감
-# ★ PATCH: 코너 초반에 너무 안쪽으로 먹는 문제 → 적응을 더 느리게 해서
-#          latAccelFactor가 급상승하지 않도록 한다.
-# 기존: MIN_FILTER_DECAY = 40
+# smaller = faster adaptation (초반에 차 특성 빨리 따라감),
+# larger  = 느리게/안정적으로만 바뀜
+# PATCH: 더 느리게 -> 코너 턴인 과도 반응 줄이기
+# 기존 40 -> 상향. 55 사용.
 MIN_FILTER_DECAY = 55
 MAX_FILTER_DECAY = 320
-
-# ★ PATCH: 직선 편향 누적 보정 필터 속도 (아주 천천히 따라가야 함)
-CENTER_BIAS_ALPHA = 0.001  # 0.1%씩만 반영되는 초저주파 EMA
 
 # steering sample acceptance thresholds
 # Equinox 디젤은 저속/일상 조향이 약간 무거워서
@@ -80,21 +76,17 @@ MAX_RESETS = 5.0
 MAX_INVALID_THRESHOLD = 10
 MIN_ENGAGE_BUFFER = 2  # secs
 
+# center bias 추적용 초저주파 EMA 비율
+CENTER_BIAS_ALPHA = 0.001  # 0.1%씩만 반영
+
 # ===== 로그 기반 튠값(2025-10-19) =====
 # liveValid=1 구간에서의 로버스트 통계값(중앙값/10,90백분위) — 업로드된 CSV 전체 기준
 TUNED_LAT_AF_BASE = 1.27805
 TUNED_FRIC_BASE   = 0.18902
 
 # tuned bounds for live torque params (derived from prior fleet logs)
-# Equinox 2020 디젤:
-#  - 앞 하중/타이어 스크럽 때문에 실제로 더 많은 토크를 넣어야 비슷한 yaw/ay가 나오는 경향
-#  - 초반 턴인에서 ‘움직이기 시작하는 마찰’이 큰 편
-#
-# 기존:
-#   TUNED_LAT_AF_MIN = 1.16
-#   TUNED_LAT_AF_MAX = 1.38
-# ★ PATCH:
-#   코너 진입에서 너무 안쪽으로 박지 않게 상한을 낮춘다 (1.38 -> 1.32)
+# PATCH:
+# - latAccelFactor 상한 낮춤 (1.38 -> 1.32) : 초반 안쪽 라인 과도 억제
 TUNED_LAT_AF_MIN  = 1.16
 TUNED_LAT_AF_MAX  = 1.32
 TUNED_FRIC_MIN    = 0.182
@@ -141,7 +133,7 @@ class PointBuckets:
     return sum(self.bucket_lengths())
 
   def is_valid(self):
-    # 총점 충분 OR 각 버킷 최소 충족하면 valid (완화)
+    # 총점 또는 각 버킷 최소점수 충족 둘 중 하나면 valid (완화)
     total_ok = (self.__len__() >= self.min_points_total)
     bucket_ok = all(len(self.buckets[b]) >= self.buckets_min_points[b] for b in self.x_bounds)
     return total_ok or bucket_ok
@@ -232,7 +224,7 @@ class TorqueEstimator:
               'frictionCoefficient': float(cache_ltp.frictionCoefficientFiltered),
             })
           else:
-            # 캐시 invalid → 로그 기반 안전 초기화
+            # 캐시가 invalid → 로그 기반 값으로 안전 초기화
             initial_params.update({
               'latAccelFactor': float(TUNED_LAT_AF_BASE),
               'latAccelOffset': 0.0,
@@ -263,9 +255,7 @@ class TorqueEstimator:
     self._lataf_hist = deque(maxlen=300)
     self._fric_hist = deque(maxlen=300)
 
-    # ★ PATCH: 직진 편향 보정용 누적 중립 오프셋
-    # 양수면 "직진 유지하려면 항상 왼쪽 토크를 넣고 있다" → 차가 우측으로 기는 버릇
-    # 음수면 반대
+    # PATCH: 직진 편향 추적 (양수면 "계속 왼쪽으로 토크줘야 직진" = 차가 우측으로 기는 버릇)
     self.center_bias = 0.0
 
   def _init_logger(self):
@@ -303,8 +293,7 @@ class TorqueEstimator:
       min_points=self.min_bucket_points,
       min_points_total=self.min_points_total
     )
-    # reset 시 center_bias는 일부러 초기화하지 않는다.
-    # (차의 지속적 편향은 주행 중 쌓여야 의미가 있음)
+    # 중요: center_bias는 reset()에서도 유지. 차의 편향은 누적 학습값이므로 날리지 않음.
 
   # ===== 추정/업데이트 =====
   def estimate_params(self):
@@ -329,7 +318,7 @@ class TorqueEstimator:
           denom = Vh.T[2, 2]
           if abs(denom) > 1e-9:
             slope, offset = -Vh.T[0:2, 2] / denom
-            # TLS 잔차 기반 friction 추정
+            # TLS 잔차 기반 friction
             _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
             friction_coeff = np.std(spread) * FRICTION_FACTOR
             return float(slope), float(offset), float(friction_coeff)
@@ -411,107 +400,138 @@ class TorqueEstimator:
 
   # ===== 입력 처리 =====
   def handle_log(self, t, which, msg):
-    if which == "carControl":
-      self.raw_points["carControl_t"].append(t + self.lag)
-      self.raw_points["steer_torque"].append(-msg.actuatorsOutput.steer)
-      self.raw_points["lkas_enable"].append(bool(msg.latActive))
+    try:
+      if which == "carControl":
+        self.raw_points["carControl_t"].append(t + self.lag)
+        self.raw_points["steer_torque"].append(-msg.actuatorsOutput.steer)
+        self.raw_points["lkas_enable"].append(bool(msg.latActive))
 
-    elif which == "carState":
-      self.raw_points["carState_t"].append(t + self.lag)
-      self.raw_points["vego"].append(msg.vEgo)
-      self.raw_points["steer_override"].append(msg.steeringPressed)
+      elif which == "carState":
+        self.raw_points["carState_t"].append(t + self.lag)
+        self.raw_points["vego"].append(msg.vEgo)
+        self.raw_points["steer_override"].append(msg.steeringPressed)
 
-    elif which == "liveLocationKalman":
-      # 데이터가 충분할 때만 계산
-      if len(self.raw_points['steer_torque']) == self.hist_len:
-        yaw_rate = msg.angularVelocityCalibrated.value[2]
-        # orientationNED: [pitch, roll, yaw] ⇒ roll = [1]
-        roll = msg.orientationNED.value[1]  ### FIX: was [0], that was pitch
-        lkas_en = bool(self.raw_points["lkas_enable"][-1]) if len(self.raw_points.get("lkas_enable", [])) else False
+      elif which == "liveLocationKalman":
+        # 데이터가 충분할 때만 계산
+        if len(self.raw_points['steer_torque']) == self.hist_len:
+          # yaw_rate 안전 추출
+          try:
+            av = list(getattr(msg, "angularVelocityCalibrated").value)
+          except Exception:
+            av = []
+          yaw_rate = float(av[2]) if len(av) > 2 else (float(av[-1]) if len(av) > 0 else 0.0)
 
-        # 최근 MIN_ENGAGE_BUFFER 구간 인터폴레이션
-        t_grid = np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL)
-        steer_override = np.interp(t_grid, self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
-        vego = float(np.interp(t, self.raw_points['carState_t'], self.raw_points['vego']))
-        steer = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque']))
-        lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+          # roll 안전 추출
+          try:
+            ori = list(getattr(msg, "orientationNED").value)
+          except Exception:
+            ori = []
+          if len(ori) > 1:
+            roll = float(ori[1])   # 기대: [pitch, roll, yaw]
+          elif len(ori) > 0:
+            roll = float(ori[0])
+          else:
+            roll = 0.0
 
-        # ===== ★ PATCH: center_bias 누적 =====
-        # yaw_rate, lateral_acc 둘 다 작으면 "거의 직진 중"이라고 간주
-        # 이때 LKAS 토크(steer)가 한 방향으로 계속 필요하다면
-        # 차가 천천히 그쪽으로 기어가는 편향이 있다는 뜻.
-        try:
+          lkas_en = bool(self.raw_points["lkas_enable"][-1]) if len(self.raw_points.get("lkas_enable", [])) else False
+
+          # 최근 MIN_ENGAGE_BUFFER 구간 인터폴레이션
+          t_grid = np.arange(t - MIN_ENGAGE_BUFFER, t, DT_MDL)
+          try:
+            steer_override = np.interp(
+              t_grid,
+              self.raw_points['carState_t'],
+              self.raw_points['steer_override']
+            ).astype(bool)
+          except Exception:
+            # fallback: 운전자 개입 있다고 보고 학습 스킵하게 만듦
+            steer_override = np.array([True], dtype=bool)
+
+          try:
+            vego = float(np.interp(t, self.raw_points['carState_t'], self.raw_points['vego']))
+          except Exception:
+            vego = 0.0
+          try:
+            steer = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque']))
+          except Exception:
+            steer = 0.0
+
+          lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+
+          # ===== PATCH: center_bias 누적 =====
+          # 거의 직선(작은 yaw_rate, 작은 lateral_acc)인데 차가 한쪽으로 기려서
+          # 항상 한 방향 토크를 넣어야 한다면 그 방향 편향을 아주 천천히 적산
+          try:
             if abs(yaw_rate) < 0.02 and abs(lateral_acc) < 0.2 and vego > MIN_VEL:
-              # 아주 천천히 지수 이동 평균
-              self.center_bias = (1.0 - CENTER_BIAS_ALPHA) * self.center_bias + \
-                                 CENTER_BIAS_ALPHA * steer
-        except Exception:
+              self.center_bias = (1.0 - CENTER_BIAS_ALPHA) * self.center_bias + CENTER_BIAS_ALPHA * steer
+          except Exception:
             pass
 
-        # ===== 0축 노이즈 억제(소조향) =====
-        added_flag = 0
-        if abs(steer) < 0.02:
-          model_latacc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
-          if abs(lateral_acc - model_latacc) > 0.25:
-            pass  # 노이즈로 간주 → 학습 제외
+          # ===== 0축 노이즈 억제(소조향) ===== (원래 로직)
+          added_flag = 0
+          if abs(steer) < 0.02:
+            model_latacc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+            if abs(lateral_acc - model_latacc) > 0.25:
+              pass  # 노이즈 → 학습 제외
+            else:
+              if (not bool(np.any(steer_override))) and (vego > MIN_VEL) and \
+                 (abs(steer) > STEER_MIN_THRESHOLD) and \
+                 (LAT_ACC_MIN <= abs(lateral_acc) <= LAT_ACC_THRESHOLD):
+                self.filtered_points.add_point(steer, lateral_acc)
+                added_flag = 1
           else:
+            # 일반 수집 가드 (원래 로직)
             if (not bool(np.any(steer_override))) and (vego > MIN_VEL) and \
                (abs(steer) > STEER_MIN_THRESHOLD) and \
                (LAT_ACC_MIN <= abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-              self.filtered_points.add_point(steer, lateral_acc)
-              added_flag = 1
-        else:
-          # 일반 수집 가드
-          if (not bool(np.any(steer_override))) and (vego > MIN_VEL) and \
-             (abs(steer) > STEER_MIN_THRESHOLD) and \
-             (LAT_ACC_MIN <= abs(lateral_acc) <= LAT_ACC_THRESHOLD):
-            self.filtered_points.add_point(steer, lateral_acc)
-            added_flag = 1
+                self.filtered_points.add_point(steer, lateral_acc)
+                added_flag = 1
 
-        # 파라미터 추정/필터 갱신
-        latAF, latAO, fric = self.estimate_params()
+          # 파라미터 추정/필터 갱신
+          latAF, latAO, fric = self.estimate_params()
 
-        # ---- clip to safe tuned bounds before feeding filter ----
-        if not np.isnan(latAF):
-          latAF_clipped = float(np.clip(latAF,
-                                        self.min_lataccel_factor,
-                                        self.max_lataccel_factor))
-        else:
-          latAF_clipped = latAF
+          # ---- clip to safe tuned bounds before feeding filter ----
+          if not np.isnan(latAF):
+            latAF_clipped = float(np.clip(latAF,
+                                          self.min_lataccel_factor,
+                                          self.max_lataccel_factor))
+          else:
+            latAF_clipped = latAF
 
-        if not np.isnan(fric):
-          fric_clipped = float(np.clip(fric,
-                                       self.min_friction,
-                                       self.max_friction))
-        else:
-          fric_clipped = fric
+          if not np.isnan(fric):
+            fric_clipped = float(np.clip(fric,
+                                         self.min_friction,
+                                         self.max_friction))
+          else:
+            fric_clipped = fric
 
-        live_valid = (len(self.filtered_points) >= self.min_points_total) or self.is_sane(latAF, latAO, fric)
-        if not np.isnan(latAF):
-          self.update_params({
-            'latAccelFactor': latAF_clipped,
-            'latAccelOffset': latAO,
-            'frictionCoefficient': fric_clipped
+          live_valid = (len(self.filtered_points) >= self.min_points_total) or self.is_sane(latAF, latAO, fric)
+
+          if not np.isnan(latAF):
+            self.update_params({
+              'latAccelFactor': latAF_clipped,
+              'latAccelOffset': latAO,
+              'frictionCoefficient': fric_clipped
+            })
+
+            # 적응형 decay용 히스토리 축적
+            self._lataf_hist.append(self.filtered_params['latAccelFactor'].x)
+            self._fric_hist.append(self.filtered_params['frictionCoefficient'].x)
+
+          self.bucket_str = self.filtered_points.show_bucket_status()
+
+          # 항상 로깅 1줄
+          self._log_row({
+            't': time.time(), 'topic': 'LLK', 'vEgo': abs(vego * 3.6), 'steer': steer,
+            'yaw_rate': yaw_rate, 'roll': roll, 'lateral_acc': lateral_acc,
+            'active_all': int(lkas_en),
+            'override_any': int(np.any(steer_override)), 'added': added_flag,
+            'points_total': len(self.filtered_points),
+            'latAF_f': self.filtered_params['latAccelFactor'].x,
+            'latAO_f': self.filtered_params['latAccelOffset'].x,
+            'fric_f': self.filtered_params['frictionCoefficient'].x,
+            'liveValid': int(live_valid),
           })
-
-          # 적응형 decay용 히스토리 축적 (필터 후 값 기록)
-          self._lataf_hist.append(self.filtered_params['latAccelFactor'].x)
-          self._fric_hist.append(self.filtered_params['frictionCoefficient'].x)
-
-        self.bucket_str = self.filtered_points.show_bucket_status()
-
-        # 항상 로깅 1줄
-        self._log_row({
-          't': time.time(), 'topic': 'LLK', 'vEgo': abs(vego * 3.6), 'steer': steer,
-          'yaw_rate': yaw_rate, 'roll': roll, 'lateral_acc': lateral_acc,
-          'active_all': int(lkas_en),
-          'override_any': int(np.any(steer_override)), 'added': added_flag,
-          'points_total': len(self.filtered_points),
-          'latAF_f': self.filtered_params['latAccelFactor'].x,
-          'latAO_f': self.filtered_params['latAccelOffset'].x,
-          'fric_f': self.filtered_params['frictionCoefficient'].x,
-          'liveValid': int(live_valid),
-        })
 
       # HB(1Hz) 스로틀: 같은 초에 중복 로그 방지
       now_sec = int(time.time())
@@ -527,6 +547,13 @@ class TorqueEstimator:
           'fric_f': self.filtered_params['frictionCoefficient'].x,
           'liveValid': '',
         })
+
+    except Exception as e:
+      # 프레임 세이프가드: 한 프레임 문제로 전체 학습 끊기지 않게
+      try:
+        cloudlog.exception(f"LTP handle_log exception: {e}")
+      except Exception:
+        print("LTP handle_log exception:", e)
 
   # ===== 메시지 작성 =====
   def get_msg(self, valid=True, with_points=False):
@@ -575,10 +602,7 @@ class TorqueEstimator:
     ltp.decay = float(self.decay)
     ltp.maxResets = float(self.resets)
 
-    # ★ PATCH: 편향 교정 힌트 퍼블리시
-    # latcontroller_torque 쪽에서:
-    #   steer_cmd += K_CENTER * centerBias
-    # (K_CENTER는 아주 작게 시작, 예: 0.1~0.2)
+    # PATCH: centerBias 퍼블리시
     try:
       ltp.centerBias = float(self.center_bias)
     except Exception:
