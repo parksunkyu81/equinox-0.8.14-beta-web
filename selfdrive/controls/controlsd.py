@@ -627,8 +627,8 @@ class Controls:
         MIN_POS_AFTER_RELEASE = 0.22
 
         # ================= [초반 가속 설정] ============================= #
-        GO_LAUNCH_MIN_ACCEL = 1.20     # 수정: 즉발 가속 강화, 앞차 출발할 때 첫 박자 반응이 너무 약해
-        GO_JERK_FLOOR = 2.80           # 초반 “끌어올리는 속도(반응속도)” 강화
+        GO_LAUNCH_MIN_ACCEL = 1.10     # 수정: 즉발 가속 강화, 앞차 출발할 때 첫 박자 반응이 너무 약해
+        GO_JERK_FLOOR = 2.60           # 초반 “끌어올리는 속도(반응속도)” 강화
         # === Lead-departure conditional boost ===
         GO_LEAD_EXTRA_BOOST = 0.30     # 리드가 움직일 땐 확실하게 같이 쏴줘, 리드 출발 확인 시 +30%
         GO_LEAD_BOOST_MAX_S = 3.00     # 출발 후 3s만, 그 추가 가속을 얼마나 오래 유지하냐
