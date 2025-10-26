@@ -2320,6 +2320,30 @@ class Controls:
                 except Exception:
                     causes = None
 
+                # >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+                # 여기서 "planner_zero" 강제 킥 넣는다
+                # >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+                try:
+                    if causes is not None:
+                        dom = causes.get("dominant", "unknown")
+
+                        # 우리가 새로 집어넣은 라벨: planner_zero
+                        # (= 플래너가 accel=0.0 으로 버티고 있는 멍때림 상황)
+                        if dom == "planner_zero":
+                            STALL_KICK_ACCEL_OPENROAD = 0.40  # m/s^2 정도 가속 요청
+                            accel_capped = max(accel_capped, STALL_KICK_ACCEL_OPENROAD)
+
+                            # 디버깅/온스크린 표시용
+                            ui_status = "planner_zero_kick"
+
+                            # snap에도 override를 반영해주고 싶다면 여기서 snap 수정
+                            # (snap이 이 블록 위에서 만들어졌다고 가정)
+                            snap["capped"] = float(accel_capped)
+                            snap["ui_status"] = ui_status
+                except Exception:
+                    pass
+                # >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
                 # 1) 즉시 스냅샷 기록
                 _stall_write("accel_zero_snapshots.jsonl", snap)
 
