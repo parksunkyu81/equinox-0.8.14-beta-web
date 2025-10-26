@@ -487,7 +487,7 @@ class Controls:
         EB_RESUME_FLOOR = _f("EB_RESUME_FLOOR", 0.18)
         launch_floor = _f("launch_floor", 0.28)
 
-        desired_tr = _f("desired_tr", 1.0)
+        desired_tr = _f("desired_tr", 1.2)      # 앞차 멈춘 TR 값
         tr_s = kw.get("tr_s", None)
         try:
             tr_s = float(tr_s) if tr_s is not None else None
