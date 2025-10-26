@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-통합 torqued.py (개선본 · 2025-10-19, 로그 기반 튠 통합)
+통합 torqued.py (개선본 · 2025-10-26 통합)
+- 기존 2025-10-19 개선본 기반
 - 버킷 유효성 판단 버그 수정(AND -> OR)
 - HB(하트비트) 중복 로깅 방지(1Hz 스로틀)
 - dict 순서 의존 제거
@@ -9,7 +10,11 @@
 - 수집 가드 로직 가독성/안정성 개선
 - 도심 친화 수집 완화 및 0축(스티어≈0) 노이즈 억제 추가
 - 적응형 decay(변동성 기반) 옵션 추가
-- ★ 로그(2025-10-18~19) 기반 latAF/마찰 튠값 기본치 및 sanity 범위 고정
+- 로그(2025-10-18~19) 기반 latAF/마찰 튠값 기본치 및 sanity 범위 고정
+- ★ PATCH (2025-10-26):
+    - MIN_FILTER_DECAY 상향(=느리게): 코너 턴인 과도 반응 완화
+    - TUNED_LAT_AF_MAX 하향: 초반 안쪽으로 먹는 라인 줄이기
+    - center_bias 추적/퍼블리시: 직선에서 한쪽 차선으로 붙는 편향 교정용 힌트
 """
 
 import os
@@ -43,12 +48,16 @@ FACTOR_SANITY = 0.6              # (잔존) 퍼센트 sanity (범용 백업용)
 FRICTION_SANITY = 0.7            # (잔존) 퍼센트 sanity (범용 백업용)
 
 # how fast the live torque params filter is allowed to adapt
-# smaller = faster adaptation (초반에 차 특성 빨리 따라감),
-# larger  = 느리게/안정적으로만 바뀜
-# Equinox 2020 디젤은 초반 반응이 약간 굼뜬 편이라
-# 초기 적응을 조금 더 빠르게 하기 위해 50 -> 40 으로 완화
-MIN_FILTER_DECAY = 40
+# smaller = 더 빠르게(공격적) 따라감
+# larger  = 더 느리게(안정적으로) 따라감
+# ★ PATCH: 코너 초반에 너무 안쪽으로 먹는 문제 → 적응을 더 느리게 해서
+#          latAccelFactor가 급상승하지 않도록 한다.
+# 기존: MIN_FILTER_DECAY = 40
+MIN_FILTER_DECAY = 55
 MAX_FILTER_DECAY = 320
+
+# ★ PATCH: 직선 편향 누적 보정 필터 속도 (아주 천천히 따라가야 함)
+CENTER_BIAS_ALPHA = 0.001  # 0.1%씩만 반영되는 초저주파 EMA
 
 # steering sample acceptance thresholds
 # Equinox 디젤은 저속/일상 조향이 약간 무거워서
@@ -57,8 +66,8 @@ MAX_FILTER_DECAY = 320
 #    - 아주 작은 조향도 샘플로 인정 (0.007 -> 0.006)
 #    - 살짝 더 강한 코너(최대 횡가속)도 허용 (3.0 -> 3.5)
 STEER_MIN_THRESHOLD = 0.006  # abs(steer torque) must exceed this to count as "real steering"
-LAT_ACC_MIN = 0.10  # m/s^2  ignore tiny lateral accel/noise
-LAT_ACC_THRESHOLD = 3.5  # m/s^2  allow a bit more cornering data for slope fit
+LAT_ACC_MIN = 0.10           # m/s^2  ignore tiny lateral accel/noise
+LAT_ACC_THRESHOLD = 3.5      # m/s^2  allow a bit more cornering data for slope fit
 
 # 버킷 경계/최소포인트(좌→우 대칭)
 STEER_BUCKET_BOUNDS = [
@@ -79,11 +88,15 @@ TUNED_FRIC_BASE   = 0.18902
 # tuned bounds for live torque params (derived from prior fleet logs)
 # Equinox 2020 디젤:
 #  - 앞 하중/타이어 스크럽 때문에 실제로 더 많은 토크를 넣어야 비슷한 yaw/ay가 나오는 경향
-#    => latAccelFactor 상한을 약간 더 높여도 괜찮음 (1.33 -> 1.38)
-#  - 초반 턴인에서 ‘움직이기 시작하는 마찰’이 큰 편이라 friction 상한도 살짝 올려
-#    컨트롤러가 "초기에 좀 더 세게 밀어도 된다" 쪽으로 학습 가능하게 (0.212 -> 0.240)
+#  - 초반 턴인에서 ‘움직이기 시작하는 마찰’이 큰 편
+#
+# 기존:
+#   TUNED_LAT_AF_MIN = 1.16
+#   TUNED_LAT_AF_MAX = 1.38
+# ★ PATCH:
+#   코너 진입에서 너무 안쪽으로 박지 않게 상한을 낮춘다 (1.38 -> 1.32)
 TUNED_LAT_AF_MIN  = 1.16
-TUNED_LAT_AF_MAX  = 1.38
+TUNED_LAT_AF_MAX  = 1.32
 TUNED_FRIC_MIN    = 0.182
 TUNED_FRIC_MAX    = 0.240
 
@@ -128,7 +141,7 @@ class PointBuckets:
     return sum(self.bucket_lengths())
 
   def is_valid(self):
-    # 총점 또는 각 버킷 최소점수 충족 둘 중 하나면 valid (완화)
+    # 총점 충분 OR 각 버킷 최소 충족하면 valid (완화)
     total_ok = (self.__len__() >= self.min_points_total)
     bucket_ok = all(len(self.buckets[b]) >= self.buckets_min_points[b] for b in self.x_bounds)
     return total_ok or bucket_ok
@@ -219,7 +232,7 @@ class TorqueEstimator:
               'frictionCoefficient': float(cache_ltp.frictionCoefficientFiltered),
             })
           else:
-            # 캐시가 invalid → 로그 기반 값으로 안전 초기화
+            # 캐시 invalid → 로그 기반 안전 초기화
             initial_params.update({
               'latAccelFactor': float(TUNED_LAT_AF_BASE),
               'latAccelOffset': 0.0,
@@ -249,6 +262,11 @@ class TorqueEstimator:
     # 변동성 기반 적응형 decay용 히스토리
     self._lataf_hist = deque(maxlen=300)
     self._fric_hist = deque(maxlen=300)
+
+    # ★ PATCH: 직진 편향 보정용 누적 중립 오프셋
+    # 양수면 "직진 유지하려면 항상 왼쪽 토크를 넣고 있다" → 차가 우측으로 기는 버릇
+    # 음수면 반대
+    self.center_bias = 0.0
 
   def _init_logger(self):
     self._log_dir = os.environ.get('LTP_LOG_DIR', '/data/openpilot/ltp_logs')
@@ -285,6 +303,8 @@ class TorqueEstimator:
       min_points=self.min_bucket_points,
       min_points_total=self.min_points_total
     )
+    # reset 시 center_bias는 일부러 초기화하지 않는다.
+    # (차의 지속적 편향은 주행 중 쌓여야 의미가 있음)
 
   # ===== 추정/업데이트 =====
   def estimate_params(self):
@@ -309,7 +329,7 @@ class TorqueEstimator:
           denom = Vh.T[2, 2]
           if abs(denom) > 1e-9:
             slope, offset = -Vh.T[0:2, 2] / denom
-            # TLS 잔차를 이용한 friction
+            # TLS 잔차 기반 friction 추정
             _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
             friction_coeff = np.std(spread) * FRICTION_FACTOR
             return float(slope), float(offset), float(friction_coeff)
@@ -405,7 +425,7 @@ class TorqueEstimator:
       # 데이터가 충분할 때만 계산
       if len(self.raw_points['steer_torque']) == self.hist_len:
         yaw_rate = msg.angularVelocityCalibrated.value[2]
-        # orientationNED: [pitch, roll, yaw] 이므로 roll = [1]
+        # orientationNED: [pitch, roll, yaw] ⇒ roll = [1]
         roll = msg.orientationNED.value[1]  ### FIX: was [0], that was pitch
         lkas_en = bool(self.raw_points["lkas_enable"][-1]) if len(self.raw_points.get("lkas_enable", [])) else False
 
@@ -415,6 +435,18 @@ class TorqueEstimator:
         vego = float(np.interp(t, self.raw_points['carState_t'], self.raw_points['vego']))
         steer = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque']))
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+
+        # ===== ★ PATCH: center_bias 누적 =====
+        # yaw_rate, lateral_acc 둘 다 작으면 "거의 직진 중"이라고 간주
+        # 이때 LKAS 토크(steer)가 한 방향으로 계속 필요하다면
+        # 차가 천천히 그쪽으로 기어가는 편향이 있다는 뜻.
+        try:
+            if abs(yaw_rate) < 0.02 and abs(lateral_acc) < 0.2 and vego > MIN_VEL:
+              # 아주 천천히 지수 이동 평균
+              self.center_bias = (1.0 - CENTER_BIAS_ALPHA) * self.center_bias + \
+                                 CENTER_BIAS_ALPHA * steer
+        except Exception:
+            pass
 
         # ===== 0축 노이즈 억제(소조향) =====
         added_flag = 0
@@ -466,7 +498,6 @@ class TorqueEstimator:
           self._lataf_hist.append(self.filtered_params['latAccelFactor'].x)
           self._fric_hist.append(self.filtered_params['frictionCoefficient'].x)
 
-
         self.bucket_str = self.filtered_points.show_bucket_status()
 
         # 항상 로깅 1줄
@@ -510,7 +541,7 @@ class TorqueEstimator:
       ltp.latAccelOffsetRaw = float(latAO)
       ltp.frictionCoefficientRaw = float(fric)
 
-      # clip again for publishing/update safety  ### FIX
+      # clip again for publishing/update safety
       latAF_pub = float(np.clip(latAF, self.min_lataccel_factor, self.max_lataccel_factor)) if not np.isnan(latAF) else latAF
       fric_pub  = float(np.clip(fric,  self.min_friction,         self.max_friction))         if not np.isnan(fric)  else fric
 
@@ -543,6 +574,16 @@ class TorqueEstimator:
     ltp.bucketPoints = self.filtered_points.show_bucket_status()
     ltp.decay = float(self.decay)
     ltp.maxResets = float(self.resets)
+
+    # ★ PATCH: 편향 교정 힌트 퍼블리시
+    # latcontroller_torque 쪽에서:
+    #   steer_cmd += K_CENTER * centerBias
+    # (K_CENTER는 아주 작게 시작, 예: 0.1~0.2)
+    try:
+      ltp.centerBias = float(self.center_bias)
+    except Exception:
+      ltp.centerBias = 0.0
+
     return msg
 
 
