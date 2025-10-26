@@ -41,13 +41,24 @@ MIN_VEL = 4.0                    # m/s (≈14.4 km/h) was 5.0
 FRICTION_FACTOR = 1.35           # 마찰 과대 추정 완화 스케일
 FACTOR_SANITY = 0.6              # (잔존) 퍼센트 sanity (범용 백업용)
 FRICTION_SANITY = 0.7            # (잔존) 퍼센트 sanity (범용 백업용)
-STEER_MIN_THRESHOLD = 0.007      # was 0.010
 
-MIN_FILTER_DECAY = 50            # was 40
-MAX_FILTER_DECAY = 320           # was 250
+# how fast the live torque params filter is allowed to adapt
+# smaller = faster adaptation (초반에 차 특성 빨리 따라감),
+# larger  = 느리게/안정적으로만 바뀜
+# Equinox 2020 디젤은 초반 반응이 약간 굼뜬 편이라
+# 초기 적응을 조금 더 빠르게 하기 위해 50 -> 40 으로 완화
+MIN_FILTER_DECAY = 40
+MAX_FILTER_DECAY = 320
 
-LAT_ACC_THRESHOLD = 3.0
-LAT_ACC_MIN = 0.10
+# steering sample acceptance thresholds
+# Equinox 디젤은 저속/일상 조향이 약간 무거워서
+# 너무 빡센 컷을 두면 학습 포인트가 부족해진다.
+# -> 살짝 완화:
+#    - 아주 작은 조향도 샘플로 인정 (0.007 -> 0.006)
+#    - 살짝 더 강한 코너(최대 횡가속)도 허용 (3.0 -> 3.5)
+STEER_MIN_THRESHOLD = 0.006  # abs(steer torque) must exceed this to count as "real steering"
+LAT_ACC_MIN = 0.10  # m/s^2  ignore tiny lateral accel/noise
+LAT_ACC_THRESHOLD = 3.5  # m/s^2  allow a bit more cornering data for slope fit
 
 # 버킷 경계/최소포인트(좌→우 대칭)
 STEER_BUCKET_BOUNDS = [
@@ -63,13 +74,20 @@ MIN_ENGAGE_BUFFER = 2  # secs
 # ===== 로그 기반 튠값(2025-10-19) =====
 # liveValid=1 구간에서의 로버스트 통계값(중앙값/10,90백분위) — 업로드된 CSV 전체 기준
 TUNED_LAT_AF_BASE = 1.27805
-TUNED_LAT_AF_MIN  = 1.16098
-TUNED_LAT_AF_MAX  = 1.33253
 TUNED_FRIC_BASE   = 0.18902
-TUNED_FRIC_MIN    = 0.18236
-TUNED_FRIC_MAX    = 0.21198
 
-VERSION = 3  # bump to invalidate old caches (이전 캐시 무효화)
+# tuned bounds for live torque params (derived from prior fleet logs)
+# Equinox 2020 디젤:
+#  - 앞 하중/타이어 스크럽 때문에 실제로 더 많은 토크를 넣어야 비슷한 yaw/ay가 나오는 경향
+#    => latAccelFactor 상한을 약간 더 높여도 괜찮음 (1.33 -> 1.38)
+#  - 초반 턴인에서 ‘움직이기 시작하는 마찰’이 큰 편이라 friction 상한도 살짝 올려
+#    컨트롤러가 "초기에 좀 더 세게 밀어도 된다" 쪽으로 학습 가능하게 (0.212 -> 0.240)
+TUNED_LAT_AF_MIN  = 1.16
+TUNED_LAT_AF_MAX  = 1.38
+TUNED_FRIC_MIN    = 0.182
+TUNED_FRIC_MAX    = 0.240
+
+VERSION = 4  # bump to invalidate old caches (이전 캐시 무효화)
 
 
 def slope2rot(slope: float) -> np.ndarray:
@@ -341,6 +359,11 @@ class TorqueEstimator:
           except Exception:
             if hasattr(self.filtered_params[param], "k"):
               self.filtered_params[param].k = self.decay
+              # alpha도 동기화
+              if hasattr(self.filtered_params[param], "dt") and hasattr(self.filtered_params[param], "alpha"):
+                dt_now = getattr(self.filtered_params[param], "dt")
+                if dt_now and dt_now > 0.0:
+                  self.filtered_params[param].alpha = dt_now / max(self.decay, 1e-3)
         except Exception:
           pass
     # decay를 변동성에 맞춰 소폭 재조정
@@ -382,7 +405,8 @@ class TorqueEstimator:
       # 데이터가 충분할 때만 계산
       if len(self.raw_points['steer_torque']) == self.hist_len:
         yaw_rate = msg.angularVelocityCalibrated.value[2]
-        roll = msg.orientationNED.value[0]
+        # orientationNED: [pitch, roll, yaw] 이므로 roll = [1]
+        roll = msg.orientationNED.value[1]  ### FIX: was [0], that was pitch
         lkas_en = bool(self.raw_points["lkas_enable"][-1]) if len(self.raw_points.get("lkas_enable", [])) else False
 
         # 최근 MIN_ENGAGE_BUFFER 구간 인터폴레이션
@@ -414,12 +438,34 @@ class TorqueEstimator:
 
         # 파라미터 추정/필터 갱신
         latAF, latAO, fric = self.estimate_params()
+
+        # ---- clip to safe tuned bounds before feeding filter ----
+        if not np.isnan(latAF):
+          latAF_clipped = float(np.clip(latAF,
+                                        self.min_lataccel_factor,
+                                        self.max_lataccel_factor))
+        else:
+          latAF_clipped = latAF
+
+        if not np.isnan(fric):
+          fric_clipped = float(np.clip(fric,
+                                       self.min_friction,
+                                       self.max_friction))
+        else:
+          fric_clipped = fric
+
         live_valid = (len(self.filtered_points) >= self.min_points_total) or self.is_sane(latAF, latAO, fric)
         if not np.isnan(latAF):
-          self.update_params({'latAccelFactor': latAF, 'latAccelOffset': latAO, 'frictionCoefficient': fric})
-          # 적응형 decay용 히스토리 축적
+          self.update_params({
+            'latAccelFactor': latAF_clipped,
+            'latAccelOffset': latAO,
+            'frictionCoefficient': fric_clipped
+          })
+
+          # 적응형 decay용 히스토리 축적 (필터 후 값 기록)
           self._lataf_hist.append(self.filtered_params['latAccelFactor'].x)
           self._fric_hist.append(self.filtered_params['frictionCoefficient'].x)
+
 
         self.bucket_str = self.filtered_points.show_bucket_status()
 
@@ -464,9 +510,17 @@ class TorqueEstimator:
       ltp.latAccelOffsetRaw = float(latAO)
       ltp.frictionCoefficientRaw = float(fric)
 
+      # clip again for publishing/update safety  ### FIX
+      latAF_pub = float(np.clip(latAF, self.min_lataccel_factor, self.max_lataccel_factor)) if not np.isnan(latAF) else latAF
+      fric_pub  = float(np.clip(fric,  self.min_friction,         self.max_friction))         if not np.isnan(fric)  else fric
+
       if self.is_sane(latAF, latAO, fric) or len(self.filtered_points) >= self.min_points_total:
         ltp.liveValid = True
-        self.update_params({'latAccelFactor': latAF, 'latAccelOffset': latAO, 'frictionCoefficient': fric})
+        self.update_params({
+          'latAccelFactor': latAF_pub,
+          'latAccelOffset': latAO,
+          'frictionCoefficient': fric_pub
+        })
         self.invalid_values_tracker = max(0.0, self.invalid_values_tracker - 0.5)
       else:
         cloudlog.exception("Live torque parameters are outside acceptable bounds.")
