@@ -630,8 +630,8 @@ class Controls:
         GO_LAUNCH_MIN_ACCEL = 1.20     # 수정: 즉발 가속 강화, 앞차 출발할 때 첫 박자 반응이 너무 약해
         GO_JERK_FLOOR = 2.80           # 초반 “끌어올리는 속도(반응속도)” 강화
         # === Lead-departure conditional boost ===
-        GO_LEAD_EXTRA_BOOST = 0.40     # 리드가 움직일 땐 확실하게 같이 쏴줘, 리드 출발 확인 시 +40%
-        GO_LEAD_BOOST_MAX_S = 4.00     # 출발 후 4s만, 그 추가 가속을 얼마나 오래 유지하냐
+        GO_LEAD_EXTRA_BOOST = 0.30     # 리드가 움직일 땐 확실하게 같이 쏴줘, 리드 출발 확인 시 +30%
+        GO_LEAD_BOOST_MAX_S = 3.00     # 출발 후 3s만, 그 추가 가속을 얼마나 오래 유지하냐
         # ============================================================== #
 
         STALL_POS_THRESH, STALL_NEG_THRESH = 0.03, -0.02
@@ -2019,24 +2019,59 @@ class Controls:
                     if accel_capped > 0.0:
                         accel_capped = min(accel_capped, max(zero_hold_plus, MIN_POS_AFTER_RELEASE))
 
-        # [PATCH] Stall-Kicker 확장
-        # 고속(>70km/h)에서도 stall_kick 이 활성화될 수 있도록
-        # STALL_KICK_MAX_SPEED 를 110km/h 로 올렸다.
-        # 이렇게 하면 고속 주행 중에도 "가야 되는데 accel이 0 근처"면
-        # 최소 양()가속 플로어를 유지해서 콤마페달이 0%로 죽어버리는 현상을 방지한다.
-        near_zero_accel = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
-        demand_go_strong = (
-                (controls_enabled and v_target_kph is not None and (v_target_kph - v_kph) >= 3.0) or
-                (raw_accel_in is not None and raw_accel_in > 0.03) or
-                go_window or city_launch_window or self._under_asst_on
+        # [PATCH v2] Stall-Kicker (저속 즉발은 유지, 고속 순항 끊김 방지)
+        #
+        # - 고속(예: >60km/h)에서는 "진짜로 가속 의도 있는 상황"이 아니면 stall_kick 금지.
+        #   planner가 살짝만 (0.02~0.04 m/s^2) 요구하는 건 정상 크루즈 보정이지 stall 아님.
+        # - 이렇게 안 하면 고속에서 accel을 톡-톡-톡 밀었다 끊었다 반복하면서
+        #   탑승자가 '가속이 계속 끊긴다'라고 느끼게 된다.
+        #
+        # 정의:
+        #   near_zero_accel_strict : accel_capped 이 사실상 0에 묶여있다 (<=0.02 m/s^2 정도)
+        #   planner_push_hard     : 플래너/언더어시스트가 확실히 "밀어!" 하고 있다
+        #                           (raw_accel_in 충분히 큼 or 언더어시스트/도심런치/리드GO 등)
+        #
+        near_zero_accel_loose  = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
+        near_zero_accel_strict = (float(accel_capped) <= 0.02)
+
+        # 기본 의지(저속/언더/리드출발 등)
+        base_go_intent = (
+            go_window or
+            city_launch_window or
+            self._under_asst_on
         )
-        if (not brake_pedal) and near_zero_accel and demand_go_strong and (v_kph <= STALL_KICK_MAX_SPEED):
+
+        # 플래너가 요구한 양()가속 (raw_accel_in은 planner의 원하는 가속에 가깝다)
+        raw_push = (raw_accel_in is not None and raw_accel_in > 0.03)
+        raw_push_hard = (raw_accel_in is not None and raw_accel_in > 0.07)
+
+        # 크루즈 타겟 대비 현재 속도 차이(우리가 너무 느리다)
+        speed_gap_big = (
+            (controls_enabled and
+             v_target_kph is not None and
+             (v_target_kph - v_kph) >= 3.0)
+        )
+
+        # 종합: 저속/도심 쪽에서는 기존 기준 유지, 고속 쪽은 더 강하게 필터
+        if v_kph < 60.0:
+            demand_go_strong = (base_go_intent or raw_push or speed_gap_big)
+            kick_gate = near_zero_accel_loose and demand_go_strong and (v_kph <= STALL_KICK_MAX_SPEED)
+        else:
+            # 고속: 진짜 막혀있고(planner accel 거의 0으로 눌림), planner가 세게 밀 의지(raw>0.07)까지 있어야만 킥
+            demand_go_strong = (base_go_intent or raw_push_hard or (speed_gap_big and raw_push_hard))
+            kick_gate = near_zero_accel_strict and demand_go_strong and (v_kph <= STALL_KICK_MAX_SPEED)
+
+        if (not brake_pedal) and kick_gate:
+            # 속도대역 별로 약간 다른 튜닝 사용하되,
+            # 중속/고속 영역은 debounce 를 좀 더 길게 잡아서 톡톡 반복을 줄인다.
             if v_kph < STALL_KICK_MIN_SPEED:
                 _deb, _win = STALL_KICK_DEBOUNCE_LOW, STALL_KICK_WINDOW_LOW
                 _jerk_floor, _min_acc = STALL_KICK_JERK_FLOOR_LOW, STALL_KICK_MIN_ACCEL_LOW
                 _pos_cap_floor = 1.25
             else:
-                _deb, _win = STALL_KICK_DEBOUNCE_MID, STALL_KICK_WINDOW_MID
+                # mid/high band
+                _deb = max(STALL_KICK_DEBOUNCE_MID, 1.00)   # 기존 0.80 → 최소 1.00초 버텨야 킥
+                _win = STALL_KICK_WINDOW_MID               # 유지시간은 기존과 비슷
                 _jerk_floor, _min_acc = STALL_KICK_JERK_FLOOR_MID, STALL_KICK_MIN_ACCEL_MID
                 _pos_cap_floor = 1.10
 
@@ -2045,6 +2080,7 @@ class Controls:
             if (now_s - self._stall_kick_t0) >= _deb:
                 if self._stall_kicked_t0 < 0.0:
                     self._stall_kicked_t0 = now_s
+                    # kick이 들어가면 GO 래치도 살짝 켜서 출발보정과 동일한 상한을 사용
                     self._go_after_lead_active = True
                     self._go_active_t0 = now_s
                 if (now_s - self._stall_kicked_t0) <= _win:
@@ -2054,6 +2090,7 @@ class Controls:
                 else:
                     self._stall_kicked_t0 = -1.0
         else:
+            # stall_kick 비활성/리셋
             self._stall_kick_t0 = -1.0
             if (self._stall_kicked_t0 >= 0.0) and (brake_pedal or not demand_go_strong):
                 self._stall_kicked_t0 = -1.0
