@@ -648,8 +648,14 @@ class Controls:
 
         # ==================== [STALL RECOVERY PARAMS] ====================
         # Speed bands for the stall recovery "kick"
-        STALL_KICK_MIN_SPEED = 10.0  # kph, below this considered low-speed
-        STALL_KICK_MAX_SPEED = 70.0  # kph, mid-band ceiling
+        STALL_KICK_MIN_SPEED = 10.0   # kph, below this considered low-speed
+        # BUGFIX (2025-10-26):
+        # 기존에는 STALL_KICK_MAX_SPEED = 70.0 으로 제한되어 있어서
+        # 80~100km/h 주행 중에도 accel_capped가 거의 0.0 근처에 묶이면
+        # stall kicker가 아예 작동하지 않았다.
+        # 그 결과 콤마페달 목표치가 0% 근처로 떨어지고 차가 "안 나가는" 느낌이 발생.
+        # 고속에서도 최소 양()가속 바닥을 허용하도록 상한을 올린다.
+        STALL_KICK_MAX_SPEED = 110.0  # kph, allow stall-kick on highway too
 
         # Low-speed tuning (more assertive to avoid hesitation)
         STALL_KICK_DEBOUNCE_LOW = 0.60  # s of continuous stall before arming kick
@@ -2014,6 +2020,10 @@ class Controls:
                         accel_capped = min(accel_capped, max(zero_hold_plus, MIN_POS_AFTER_RELEASE))
 
         # [PATCH] Stall-Kicker 확장
+        # 고속(>70km/h)에서도 stall_kick 이 활성화될 수 있도록
+        # STALL_KICK_MAX_SPEED 를 110km/h 로 올렸다.
+        # 이렇게 하면 고속 주행 중에도 "가야 되는데 accel이 0 근처"면
+        # 최소 양()가속 플로어를 유지해서 콤마페달이 0%로 죽어버리는 현상을 방지한다.
         near_zero_accel = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
         demand_go_strong = (
                 (controls_enabled and v_target_kph is not None and (v_target_kph - v_kph) >= 3.0) or
