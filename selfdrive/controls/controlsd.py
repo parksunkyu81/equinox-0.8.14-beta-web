@@ -318,6 +318,7 @@ class Controls:
         self.commaPedalStatus = "Default"
 
         self.roadStatus = ""
+        self.stallDemandOpenroad = False
 
     # ================== EB 함수 시작 ======================== #
     # 레벨별 엔진브레이크 통합 처리
@@ -2259,6 +2260,8 @@ class Controls:
                 (not brake_pedal)
             )
 
+            self.stallDemandOpenroad = bool(stall_demand_openroad)
+
             # 최종 스톨 판정:
             #  - 원래 intent_go_flag (앞차/플래너/언더어시스트 등 "지금 가야 해" 의도)
             #  - 또는 위의 stall_demand_openroad (앞차 없어도 명백히 가속해야 하는 상황)
@@ -2860,6 +2863,10 @@ class Controls:
                     self.events.add(EventName.fanMalfunction)
             else:
                 self.last_functional_fan_frame = self.sm.frame
+
+        # 엑셀 멍때림(엑셀 신호 없음) - 20251027
+        if self.stallDemandOpenroad:
+            self.events.add(EventName.slowingDownSpeed, static=True)
 
         # Handle calibration status
         cal_status = self.sm['liveCalibration'].calStatus

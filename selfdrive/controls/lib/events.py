@@ -1038,7 +1038,7 @@ EVENTS: Dict[int, Dict[str, Union[Alert, AlertCallbackType]]] = {
 
   EventName.slowingDownSpeed: {
     #ET.PERMANENT: Alert("Slowing down","", AlertStatus.normal, AlertSize.small,
-    ET.PERMANENT: Alert("엔진브레이크 동작중","", AlertStatus.normal, AlertSize.small,
+    ET.PERMANENT: Alert("엑셀 신호 없음!!","", AlertStatus.normal, AlertSize.small,
       Priority.MID, VisualAlert.none, AudibleAlert.none, .1),
   },
 
