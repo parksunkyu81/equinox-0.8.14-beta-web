@@ -2354,14 +2354,106 @@ class Controls:
             near_zero_accel = False
         under_target = (v_target_kph is not None) and (v_kph < (v_target_kph - 0.5))
         planner_push = (raw_accel_in is not None) and (raw_accel_in > PLANNER_PUSH_TH)
-        kick_eligible = (not brake_pedal) and near_zero_accel and under_target and (
-                    planner_push or getattr(self, "downhill_effective", False))
+        kick_eligible = (
+            (not brake_pedal) and
+            near_zero_accel and
+            under_target and
+            (
+                planner_push or
+                getattr(self, "downhill_effective", False) or
+                getattr(self, "_under_asst_on", False) or
+                bool(getattr(self, "_go_after_lead_active", False))
+            )
+        )
 
-        # 스피드 구간별 킥 파라미터 선택
-        kick_debounce = 0.8;
-        kick_window = 0.6;
-        kick_floor = 0.18;
-        kick_jerk = 1.0
+        # ============================================================
+        # HARD DRIVE LATCH (anti-zombie / anti-"멍때림")
+        # ------------------------------------------------------------
+        # 목표보다 확실히 느린데 accel이 0 근처로 눌려 있고,
+        # planner는 가라고 하는데(=kick_eligible),
+        # 차가 멍때리면 여기서 강제로 "지금은 반드시 밀어" 모드로 래치.
+        #
+        # 이 모드가 켜져 있는 동안:
+        #  - accel_capped 는 최소 kick_floor_hold 이상으로 유지
+        #  - jerk_floor / a_pos_max도 하한선 이상 확보
+        #  - EB / gap_coast 같은 연비/편안함 제한은 일시적으로 무시
+        # 해제 조건:
+        #  - 브레이크 밟으면 즉시 해제
+        #  - 속도 오차 거의 사라지면 해제
+        #  - 타임아웃(약 2초) 지나면 해제
+        # ============================================================
+
+        DRIVE_LATCH_TIMEOUT_S = 2.0
+        DRIVE_LATCH_SPEED_ERR_OK = 0.2   # kph 이하로 차이가 줄면 정상 복귀
+
+        # 속도오차(kph)
+        spd_err_now = 0.0
+        if (v_target_kph is not None):
+            spd_err_now = float(v_target_kph - v_kph)
+
+        # 래치 상태 init
+        if not hasattr(self, "_force_drive_mode"):
+            self._force_drive_mode = False
+            self._force_drive_t0 = -1.0
+
+        # 래치 진입
+        if (not self._force_drive_mode) and kick_eligible:
+            self._force_drive_mode = True
+            self._force_drive_t0 = now_s
+
+        # 래치 해제 조건 체크
+        if self._force_drive_mode:
+            time_in_force = now_s - float(self._force_drive_t0)
+            if brake_pedal \
+               or (spd_err_now <= DRIVE_LATCH_SPEED_ERR_OK) \
+               or (time_in_force >= DRIVE_LATCH_TIMEOUT_S):
+                self._force_drive_mode = False
+                self._force_drive_t0 = -1.0
+
+        # ------------------------------
+        # 이제 실제로 accel/jerk/a_pos_max를 수정
+        # ------------------------------
+
+        # 기본 kick 파라미터 (속도대역별 튜닝 그대로 재사용)
+        if v_kph < 30.0:
+            kick_debounce = 0.6
+            kick_window  = 0.8
+            kick_floor   = 0.22
+            kick_jerk    = 1.20
+            kick_cap_min = 1.25
+        else:
+            kick_debounce = 0.8
+            kick_window  = 0.6
+            kick_floor   = 0.20    # 0.18 → 0.20 살짝 상향
+            kick_jerk    = 1.00
+            kick_cap_min = 1.10
+
+        # 기존 stall_kick_t0 / stall_kicked_t0 기반 단발 킥 로직 대신
+        # 래치가 켜져 있으면 바로 floor 강제.
+        if self._force_drive_mode:
+            # jerk 하한
+            try:
+                jerk_floor = max(jerk_floor, kick_jerk)
+            except NameError:
+                pass
+
+            # 양()가속 상한 캡이 너무 낮으면 조금 열어줌
+            try:
+                a_pos_max = max(a_pos_max, kick_cap_min)
+            except NameError:
+                pass
+
+            # 실제 가속 바닥 강제
+            accel_capped = max(accel_capped, kick_floor)
+
+            # 내부 상태로도 표시해둬서 디버깅 가능하게
+            self._stall_kick_active = True
+            self._stall_kick_floor_eff = accel_capped
+        else:
+            # 래치 꺼진 경우: 기존 stall_kick_active 플래그/기억은 리셋
+            self._stall_kick_active = False
+            self._stall_kick_floor_eff = 0.0
+
         if v_kph <= STALL_KICK_MIN_SPEED:
             kick_debounce = STALL_KICK_DEBOUNCE_LOW
             kick_window = STALL_KICK_WINDOW_LOW
@@ -2408,11 +2500,14 @@ class Controls:
             self._stall_kick_floor_eff = 0.0
 
         # ---------- APPLY ----------
-        # (launch 동안만) 양(+)가속 상한을 살짝 개방 (하드 맥스는 지킴)
+        # (launch 동안만) 양()가속 상한을 살짝 개방 (하드 맥스는 지킴)
         try:
-            a_pos_max = min(STALL_A_POS_HARD_MAX, a_pos_max * max(1.0, locals().get("pos_cap_gain", 1.0)))
+            a_pos_max = min(STALL_A_POS_HARD_MAX,
+                            a_pos_max * max(1.0, locals().get("pos_cap_gain", 1.0)))
         except NameError:
-            pass  # a_pos_max가 아직 없으면 건너뜀
+            pass
+
+        # 최종 accel 적용. force_drive_mode면 위에서 accel_capped 이미 올려놨다.
         actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
 
         # --- ANTI-BUMP @ ≤20 kph: 브레이크/근접 시 +가속 절대 금지
