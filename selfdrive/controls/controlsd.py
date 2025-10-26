@@ -2292,6 +2292,29 @@ class Controls:
                             tr_error=None, lead_sticky=bool(lead_present),
                             under_asst_on=self._under_asst_on, boost_pct=boost_pct, eb_level=eb_level
                         )
+
+                        # -----------------------------------------
+                        # OPENROAD STALL 특화 라벨링
+                        # 플래너가 명백히 accel을 안 주고 멍때리는 경우를
+                        # "unknown" 대신 "planner_zero"로 태깅
+                        # -----------------------------------------
+                        try:
+                            dom = causes.get("dominant", "unknown")
+                            lead_press = bool(causes.get("lead_pressure", False))
+                            jerk_cap = bool(causes.get("jerk_cap", False))
+                            a_cap = bool(causes.get("a_pos_cap", False))
+
+                            if (dom == "unknown"
+                                    and stall_demand_openroad  # 열린 도로 멍때림 감지됐고
+                                    and (float(raw_accel_in or 0.0) == 0.0)  # 플래너 요구가 0.0
+                                    and not brake_pedal
+                                    and not lead_press
+                                    and not jerk_cap
+                                    and not a_cap):
+                                causes["dominant"] = "planner_zero"
+                        except Exception:
+                            pass
+
                     else:
                         causes = None
                 except Exception:
