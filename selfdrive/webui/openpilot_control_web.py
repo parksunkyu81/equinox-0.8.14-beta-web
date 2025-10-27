@@ -2777,31 +2777,31 @@ def decide_params_from_traffic(tr):
     adv_pct    = int(clip(P.get("DistanceAdvanceRatio", 0), -40, 40))
     adv_ratio  = adv_pct / 100.0
 
-    # 기존 로직:
-    #   - ADV_TR_GAIN_* 로 minTR(최소 헤드웨이 바닥)을 스케일
-    #   - ADV_DF_GAIN_* 로 df(globalDfMod 후보)를 스케일
+    # 기존 로직은 DistanceAdvanceRatio(adv_ratio)를
+    #   1) minTR (최소 헤드웨이 바닥)에도 반영하고
+    #   2) df(globalDfMod 후보)에도 반영했음.
     #
-    # 변경 로직:
-    #   - "거리 선행 조정(-20~20)"은 df(globalDfMod)만 건드린다.
-    #   - minTR 은 더 이상 스케일하지 않고 그대로 둔다.
+    # 변경 요구사항:
+    #   - minTR 은 건드리지 않는다.
+    #   - df(globalDfMod)만 조정한다.
 
-    ADV_TR_GAIN_POS = 0.55   # (남겨두지만 minTR에는 더 이상 적용하지 않음)
-    ADV_TR_GAIN_NEG = 0.35   # (남겨두지만 minTR에는 더 이상 적용하지 않음)
-    ADV_DF_GAIN_POS = 0.80   # df(globalDfMod) 가중용
+    ADV_TR_GAIN_POS = 0.55   # (참고값, 더 이상 minTR에는 적용하지 않음)
+    ADV_TR_GAIN_NEG = 0.35   # (참고값, 더 이상 minTR에는 적용하지 않음)
+    ADV_DF_GAIN_POS = 0.80   # df 쪽 민첩/여유 스케일
     ADV_DF_GAIN_NEG = 0.60
 
-    # df만 조정한다. (globalDfMod 민첩/여유 스케일)
+    # df 스케일만 계산
     df_scale = 1.0
     if adv_ratio > 0.0:
-        # 쪽: 운전자가 "더 선행/민첩하게"를 원함 → globalDfMod를 크게
+        # : 운전자가 "선행 더 크게 / 민첩하게" → globalDfMod ↑
         df_scale = 1.0 + ADV_DF_GAIN_POS * adv_ratio
     elif adv_ratio < 0.0:
-        # -쪽: 운전자가 "더 여유롭게"를 원함 → globalDfMod를 작게
+        # -: "더 여유롭게 / 덜 민첩하게" → globalDfMod ↓
         r = -adv_ratio
         df_scale = 1.0 - ADV_DF_GAIN_NEG * r
 
-    # minTR 은 건드리지 않는다.
-    # df(globalDfMod 후보)만 스케일 반영
+    # minTR 은 그대로 둔다.
+    # df(globalDfMod 후보)만 재계산.
     df = 1.0  (df - 1.0) * df_scale
 
     # (4) 전역 시프트/게인 + 성향
