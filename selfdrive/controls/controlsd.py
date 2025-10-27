@@ -2392,7 +2392,6 @@ class Controls:
                 self._stall_t0 = -1.0
                 self._stall_log_dir = None
 
-
         # ===================== [STALL RECOVERY: 멍때림 즉시 회복] =====================
         # 조건:
         #  - 브레이크 페달 X
