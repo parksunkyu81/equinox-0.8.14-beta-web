@@ -2775,7 +2775,7 @@ def decide_params_from_traffic(tr):
 
     # (3) DistanceAdvanceRatio 배율 보정
     adv_pct    = int(clip(P.get("DistanceAdvanceRatio", 0), -40, 40))
-    adv_ratio  = (adv_pct * 2) / 100.0
+    adv_ratio  = adv_pct / 100.0
     print('adv_ratio : ', adv_ratio)
 
     # 기존 로직은 DistanceAdvanceRatio(adv_ratio)를
