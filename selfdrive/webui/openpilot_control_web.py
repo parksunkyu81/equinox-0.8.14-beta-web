@@ -2710,16 +2710,16 @@ def decide_params_from_traffic(tr):
 
     # -------------------- 베이스라인 --------------------
     URBAN_TABLE = {
-        1: dict(d="MEDIUM", a="SPORT",   min=1.20, min_cap=1.40, df=1.22, df_cap=1.32),
-        2: dict(d="MEDIUM", a="NORMAL",  min=1.40, min_cap=1.60, df=1.38, df_cap=1.52),
-        3: dict(d="MEDIUM", a="TRAFFIC", min=1.55, min_cap=1.75, df=1.55, df_cap=1.70),
-        4: dict(d="LONG",   a="TRAFFIC", min=1.70, min_cap=1.85, df=1.68, df_cap=1.85),
+        1: dict(d="MEDIUM", a="SPORT", min=1.20, min_cap=1.40, df=1.10, df_cap=1.19),
+        2: dict(d="MEDIUM", a="NORMAL", min=1.40, min_cap=1.60, df=1.24, df_cap=1.37),
+        3: dict(d="MEDIUM", a="TRAFFIC", min=1.55, min_cap=1.75, df=1.40, df_cap=1.53),
+        4: dict(d="LONG", a="TRAFFIC", min=1.70, min_cap=1.85, df=1.51, df_cap=1.67),
     }
     HW_TABLE = {
-        1: dict(d="LONG", a="SPORT",   min=1.45, min_cap=1.65, df=1.38, df_cap=1.50),
-        2: dict(d="LONG", a="NORMAL",  min=1.65, min_cap=1.85, df=1.58, df_cap=1.70),
-        3: dict(d="LONG", a="TRAFFIC", min=1.85, min_cap=2.00, df=1.78, df_cap=1.95),
-        4: dict(d="LONG", a="TRAFFIC", min=2.05, min_cap=2.20, df=1.95, df_cap=2.15),
+        1: dict(d="LONG", a="SPORT", min=1.45, min_cap=1.65, df=1.10, df_cap=1.20),
+        2: dict(d="LONG", a="NORMAL", min=1.65, min_cap=1.85, df=1.26, df_cap=1.36),
+        3: dict(d="LONG", a="TRAFFIC", min=1.85, min_cap=2.00, df=1.42, df_cap=1.56),
+        4: dict(d="LONG", a="TRAFFIC", min=2.05, min_cap=2.20, df=1.56, df_cap=1.72),
     }
     table  = HW_TABLE if is_hw else URBAN_TABLE
     choice = table.get(cong, dict(
@@ -2777,23 +2777,32 @@ def decide_params_from_traffic(tr):
     adv_pct    = int(clip(P.get("DistanceAdvanceRatio", 0), -40, 40))
     adv_ratio  = adv_pct / 100.0
 
-    # 권장(수동 제동 모드 톤다운):
-    # 효과: +40% 에서도 (df-1) 확대가 1.48배 → 1.32배 수준으로 완화. 추종이 덜 공격적으로 변합니다.
-    ADV_TR_GAIN_POS = 0.55   # 선행(거리)은 여전히 체감 나도록
-    ADV_TR_GAIN_NEG = 0.35
-    ADV_DF_GAIN_POS = 0.80   # df 영향 완화 (기존 1.20 → 0.80)
+    # 기존 로직:
+    #   - ADV_TR_GAIN_* 로 minTR(최소 헤드웨이 바닥)을 스케일
+    #   - ADV_DF_GAIN_* 로 df(globalDfMod 후보)를 스케일
+    #
+    # 변경 로직:
+    #   - "거리 선행 조정(-20~20)"은 df(globalDfMod)만 건드린다.
+    #   - minTR 은 더 이상 스케일하지 않고 그대로 둔다.
+
+    ADV_TR_GAIN_POS = 0.55   # (남겨두지만 minTR에는 더 이상 적용하지 않음)
+    ADV_TR_GAIN_NEG = 0.35   # (남겨두지만 minTR에는 더 이상 적용하지 않음)
+    ADV_DF_GAIN_POS = 0.80   # df(globalDfMod) 가중용
     ADV_DF_GAIN_NEG = 0.60
-    tr_scale = 1.0
+
+    # df만 조정한다. (globalDfMod 민첩/여유 스케일)
     df_scale = 1.0
-    if   adv_ratio > 0.0:
-        tr_scale = 1.0 - ADV_TR_GAIN_POS * adv_ratio
+    if adv_ratio > 0.0:
+        # 쪽: 운전자가 "더 선행/민첩하게"를 원함 → globalDfMod를 크게
         df_scale = 1.0 + ADV_DF_GAIN_POS * adv_ratio
     elif adv_ratio < 0.0:
+        # -쪽: 운전자가 "더 여유롭게"를 원함 → globalDfMod를 작게
         r = -adv_ratio
-        tr_scale = 1.0 + ADV_TR_GAIN_NEG * r
         df_scale = 1.0 - ADV_DF_GAIN_NEG * r
-    minTR *= tr_scale
-    df     = 1.0 + (df - 1.0) * df_scale
+
+    # minTR 은 건드리지 않는다.
+    # df(globalDfMod 후보)만 스케일 반영
+    df = 1.0  (df - 1.0) * df_scale
 
     # (4) 전역 시프트/게인 + 성향
     minTR += clip(P.get("TmapMinTRShift",-0.25), -0.40, 0.40)
