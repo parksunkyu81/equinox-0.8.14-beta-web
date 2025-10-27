@@ -2912,8 +2912,8 @@ class Controls:
                 self.last_functional_fan_frame = self.sm.frame
 
         # 엑셀 멍때림(엑셀 신호 없음) - 20251027
-        if self.stallDemandOpenroad:
-            self.events.add(EventName.slowingDownSpeed, static=True)
+        #if self.stallDemandOpenroad:
+        #    self.events.add(EventName.slowingDownSpeed, static=True)
 
         # Handle calibration status
         cal_status = self.sm['liveCalibration'].calStatus
