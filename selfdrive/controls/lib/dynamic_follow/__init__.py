@@ -1379,7 +1379,7 @@ class DynamicFollow:
                     do_release("early_release_fast",
                                int((0.22 if v_kph < 30.0 else 0.32) * loop_hz))
 
-            """# =====================================================================
+            # =====================================================================
             # === 방어 로직 (anti-stall / accel override unlock + 페달 즉시 해제) ===
             # =====================================================================
 
@@ -1465,7 +1465,7 @@ class DynamicFollow:
                     do_release("no_lead_force_release", int(0.25 * loop_hz))
                     # 쿨다운을 넣어주니까 바로 다시 EB 재래치하려고 덤비지 않음
                     # 이게 '앞차도 없는데 accel=0으로 멍때림'을 영구 차단한다.
-            """
+
             # 워치독: 위협 소멸 시 해제 (원래 코드)
             closing_now = (
                     (v_rel < -REL_CLOSE) or
