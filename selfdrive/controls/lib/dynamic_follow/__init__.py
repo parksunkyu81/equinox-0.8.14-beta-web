@@ -163,7 +163,7 @@ class DynamicFollow:
 
         # SNG 설정 (정지 → 출발)
         self.sng_TR = 0.9
-        self.sng_start_TR = 1.0
+        self.sng_start_TR = 1.2    # 1.0 -> 1.2, 앞차 인식 정시 상태 (PSK)
         self.sng_speed = getattr(self, "sng_speed", 20 / CV.MS_TO_KPH)  # 약 20 km/h
         self.sng_noise_v_threshold = 0.12  # m/s
 
