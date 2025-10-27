@@ -2775,7 +2775,8 @@ def decide_params_from_traffic(tr):
 
     # (3) DistanceAdvanceRatio 배율 보정
     adv_pct    = int(clip(P.get("DistanceAdvanceRatio", 0), -40, 40))
-    adv_ratio  = adv_pct / 100.0
+    print('adv_pct : ', adv_pct)
+    adv_ratio  = (adv_pct*2) / 100.0
     print('adv_ratio : ', adv_ratio)
 
     # 기존 로직은 DistanceAdvanceRatio(adv_ratio)를
@@ -2788,8 +2789,8 @@ def decide_params_from_traffic(tr):
 
     ADV_TR_GAIN_POS = 0.55   # (참고값, 더 이상 minTR에는 적용하지 않음)
     ADV_TR_GAIN_NEG = 0.35   # (참고값, 더 이상 minTR에는 적용하지 않음)
-    ADV_DF_GAIN_POS = 1.0   # df 쪽 민첩/여유 스케일 (DEF : 0.80)
-    ADV_DF_GAIN_NEG = 0.5   # DEF : 0.60
+    ADV_DF_GAIN_POS = 0.8   # df 쪽 민첩/여유 스케일 (DEF : 0.80)
+    ADV_DF_GAIN_NEG = 0.6   # DEF : 0.60
 
     # df 스케일만 계산
     df_scale = 1.0
