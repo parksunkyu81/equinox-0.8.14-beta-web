@@ -2942,7 +2942,6 @@ def decide_params_from_traffic(tr):
         "distanceAdvance":   {
             "percent": int(adv_pct),
             "factor": round(1.0 + adv_ratio, 3),
-            "trScale": round(tr_scale, 3),
             "dfScale": round(df_scale, 3),
         },
         "personality":       {"brake_sens": DRIVER_PROFILE.get("brake_sens"),
