@@ -2802,7 +2802,7 @@ def decide_params_from_traffic(tr):
 
     # minTR 은 그대로 둔다.
     # df(globalDfMod 후보)만 재계산.
-    df = 1.0  (df - 1.0) * df_scale
+    df = 1.0 + (df - 1.0) * df_scale
 
     # (4) 전역 시프트/게인 + 성향
     minTR += clip(P.get("TmapMinTRShift",-0.25), -0.40, 0.40)
