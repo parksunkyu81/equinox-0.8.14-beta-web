@@ -2392,9 +2392,7 @@ class Controls:
                 self._stall_t0 = -1.0
                 self._stall_log_dir = None
 
-        # 엑셀 멍때림(엑셀 신호 없음) - 20251027
-        if self.stallDemandOpenroad:
-            self.events.add(EventName.slowingDownSpeed, static=True)
+
         # ===================== [STALL RECOVERY: 멍때림 즉시 회복] =====================
         # 조건:
         #  - 브레이크 페달 X
