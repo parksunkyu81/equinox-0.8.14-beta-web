@@ -912,15 +912,18 @@ class DynamicFollow:
 
         # ========================= 레벨 스케일 ======================
         # L0=off, L1=보수, L2=밸런스, L3=액티브
+        # S['arm'] : 콤마 페달 가속도 조절 -> 마이너스 (PSK)
+        # S['hold'] : EB를 더 오래 붙잡고 accel=0 상태 더 길게 유지하고 싶다 (PSK)
+        # S['cooldown'] : 숫자를 더 줄이면 (0.85 → 0.60), 제 후에도 금방 다시 EB 걸어버림 → 가속 회복할 틈이 더 줄어듦
         SCALE = {
             0: dict(dist=1.00, ttc=1.00, rel_close=1.00, a_lead_off=0.00,
                     lead_dist=1.00, dwell=1.00, hold=1.00, cooldown=1.00, arm=1.00),
             1: dict(dist=0.92, ttc=0.95, rel_close=1.00, a_lead_off=0.00,
-                    lead_dist=0.92, dwell=1.00, hold=0.90, cooldown=1.00, arm=1.00),
+                    lead_dist=0.92, dwell=1.00, hold=1.30, cooldown=1.00, arm=0.85),
             2: dict(dist=1.12, ttc=1.10, rel_close=0.90, a_lead_off=+0.03,
-                    lead_dist=1.10, dwell=0.90, hold=1.05, cooldown=0.90, arm=0.90),
+                    lead_dist=1.10, dwell=0.90, hold=1.60, cooldown=0.90, arm=0.75),
             3: dict(dist=1.25, ttc=1.20, rel_close=0.80, a_lead_off=+0.06,
-                    lead_dist=1.25, dwell=0.80, hold=1.10, cooldown=0.85, arm=0.85),
+                    lead_dist=1.25, dwell=0.80, hold=1.80, cooldown=0.85, arm=0.65),
         }
 
         if eb_level is None:
@@ -1195,7 +1198,7 @@ class DynamicFollow:
 
         # 래치/쿨다운
         arm_frames_need = max(1, int(0.06 * S['arm'] * loop_hz))
-        base_hold_s = (0.55 if v_kph < 30.0 else 0.70) * S['hold']
+        base_hold_s = (0.55 if v_kph < 30.0 else 0.70) * S['hold']  # 레벨3의 hold 숫자를 더 키우면 (예: 1.10 → 1.30)
         hold_xgain = 0.0
         if x_lead > 20.0:
             hold_xgain = min(0.90, 0.008 * (x_lead - 20.0))
@@ -1360,17 +1363,82 @@ class DynamicFollow:
             # 운전자 가속 → 즉시 해제 (df 연동 임계)
             rel_th_des = (0.03 if v_kph < 30.0 else 0.05) * RELEASE_SCALE
             rel_th_cmd = 0.06 * RELEASE_SCALE
-            planner_wants_accel = (accel_des >= rel_th_des) or (accel_cmd_raw >= rel_th_cmd) or (a_ego > 0.10)
+            planner_wants_accel = (
+                    (accel_des >= rel_th_des) or
+                    (accel_cmd_raw >= rel_th_cmd) or
+                    (a_ego > 0.10)
+            )
 
             if (not gap_sustain_ok) and (now >= getattr(self, "_eb_min_release_t", 0.0)):
-                lead_opening = (v_rel >= +0.10) or (x_lead > fz_trigger_dist * 1.025) or \
-                               (math.isfinite(ttc) and ttc > TTC_TH * 1.05)
+                lead_opening = (
+                        (v_rel >= +0.10) or
+                        (x_lead > fz_trigger_dist * 1.025) or
+                        (math.isfinite(ttc) and ttc > TTC_TH * 1.05)
+                )
                 if self._fz_latch_frames > 0 and (planner_wants_accel or lead_opening):
-                    do_release("early_release_fast", int((0.22 if v_kph < 30.0 else 0.32) * loop_hz))
+                    do_release("early_release_fast",
+                               int((0.22 if v_kph < 30.0 else 0.32) * loop_hz))
 
-            # 워치독: 위협 소멸 시 해제
-            closing_now = (v_rel < -REL_CLOSE) or (math.isfinite(ttc) and ttc < TTC_TH * 0.92) or (vlead_drop >= 0.55)
-            safe_gap = (x_lead > max(7.0, fz_trigger_dist * 0.82)) or (math.isfinite(ttc) and ttc > 2.3)
+            # =====================================================================
+            # === 방어 로직 (anti-stall / accel override unlock + 페달 즉시 해제) ===
+            # =====================================================================
+
+            # 0. 운전자 실제 가속 페달 신호 기반 "즉시 강제 해제"
+            #    - gas_pressed == True 라면 EB는 무조건 풀어준다.
+            #    - 이건 지연(프레임 누적) 없이 바로 풀어야 하므로 최우선시한다.
+            if gas_pressed and (now >= getattr(self, "_eb_min_release_t", 0.0)):
+                if self._fz_latch_frames > 0:
+                    do_release("driver_gas_override", int(0.18 * loop_hz))
+                # driver_gas_override는 즉시 풀어주는 경로라서
+                # 아래 추가 로직은 굳이 더 체크 안 해도 됨.
+            else:
+                # 1. 플래너/롱컨이 가속 의지를 냈는데 EB가 그걸 눌러서 accel_des가 못 커지는
+                #    '자기잠금' 상황을 풀어주기 위한 조건들
+
+                accel_intent_override = (
+                        (accel_des > 0.02) or  # 플래너가 양의 가속을 요구하는 중
+                        (accel_cmd_raw > 0.02) or  # 저수준 가속 명령도 양수
+                        (a_ego > 0.15)  # 실제 차가 이미 가속 쪽으로 기울고 있음
+                )
+
+                # 2. 유령 리드 방어:
+                #    status는 True라 EB 로직이 돌고 있지만 사실상 위협이 사라진 상황.
+                ghost_lead_clear = (
+                        (x_lead > max(80.0, fz_trigger_dist * 1.5)) and  # 앞차로 인식한 대상이 충분히 멀다
+                        (v_rel >= -0.2) and  # 우리가 들이받는 중도 아니다
+                        (now >= getattr(self, "_eb_min_release_t", 0.0))  # 최소 EB 유지시간은 지났다
+                )
+
+                # 누적 카운터 준비
+                if not hasattr(self, "_fz_driver_override_frames"):
+                    self._fz_driver_override_frames = 0
+
+                if accel_intent_override or ghost_lead_clear:
+                    self._fz_driver_override_frames += 1
+                else:
+                    self._fz_driver_override_frames = 0
+
+                # 약 0.1초 정도(필요하면 조정 가능) 연속으로 "해제해!"라는 의지가 있으면 해제
+                need_override_frames = max(1, int(0.10 * loop_hz))
+
+                if (self._fz_latch_frames > 0) and (self._fz_driver_override_frames >= need_override_frames):
+                    do_release("driver_override_unlock", int(0.18 * loop_hz))
+                    self._fz_driver_override_frames = 0  # 해제 후 카운터 리셋
+
+            # =====================================================================
+            # === 방어 로직 끝 =====================================================
+            # =====================================================================
+
+            # 워치독: 위협 소멸 시 해제 (원래 코드)
+            closing_now = (
+                    (v_rel < -REL_CLOSE) or
+                    (math.isfinite(ttc) and ttc < TTC_TH * 0.92) or
+                    (vlead_drop >= 0.55)
+            )
+            safe_gap = (
+                    (x_lead > max(7.0, fz_trigger_dist * 0.82)) or
+                    (math.isfinite(ttc) and ttc > 2.3)
+            )
             if (self._fz_latch_frames > 0) and (not closing_now) and safe_gap \
                     and (now >= getattr(self, "_eb_min_release_t", 0.0)) and (not gap_sustain_ok):
                 do_release("watchdog_no_threat_fast", int(0.26 * loop_hz))
@@ -1383,11 +1451,9 @@ class DynamicFollow:
             # 하드캡(안전)
             latch_age = (now - getattr(self, "_eb_latch_start_t", now))
             if self._fz_latch_frames > 0 and latch_age >= (1.4 if v_kph < 40.0 else 2.2) and \
-                    ((not lead_valid) or (math.isfinite(ttc) and ttc > 2.8) or (x_lead > 10.0) or (v_rel >= -0.4)):
+                    ((not lead_valid) or (math.isfinite(ttc) and ttc > 2.8) or
+                     (x_lead > 10.0) or (v_rel >= -0.4)):
                 do_release("failsafe_time_cap", int(0.38 * loop_hz))
-
-            if self._fz_latch_frames == 0:
-                self._fz_cooldown_frames = max(self._fz_cooldown_frames, cooldown_frames)
 
         # 최종 EB 상태
         self.force_accel_zero = (getattr(self, "_fz_latch_frames", 0) > 0)
