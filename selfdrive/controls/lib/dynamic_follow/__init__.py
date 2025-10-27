@@ -213,7 +213,7 @@ class DynamicFollow:
         self.last_cost = 0.0
         self.last_predict_time = 0.0
         self.auto_df_model_data = []
-        self.is_auto_profile = False
+        self.is_auto_profile = True      # medium, long, short 프로파일 선택 (DEF : Auto)
         self._get_live_params()
 
     def _update_df_event_scale(self, ctx, v_ego, a_ego, x_lead, v_lead, a_lead, v_rel):
