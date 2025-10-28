@@ -2805,17 +2805,24 @@ def decide_params_from_traffic(tr):
     df = 1.0 + (df - 1.0) * df_scale
 
     # (4) 전역 시프트/게인 + 성향
-    #minTR += clip(P.get("TmapMinTRShift",-0.25), -0.40, 0.40)
+    minTR += clip(P.get("TmapMinTRShift",-0.25), -0.40, 0.40)
     df     = 1.0 + (df-1.0)*clip(P.get("TmapGdfGain",1.18), 0.80, 1.30)
     ag = int(clip(P.get("TmapAggrBias",1), -2, 2))
-    #if ag != 0:
-    #    k = 0.04*ag
-    #    minTR *= (1.0 - k)
-    #    df = 1.0 + (df-1.0)*(1.0 + 0.15*ag)
-
     if ag != 0:
         k = 0.04*ag
+        minTR *= (1.0 - k)
         df = 1.0 + (df-1.0)*(1.0 + 0.15*ag)
+
+    #if ag != 0:
+    #    k = 0.04*ag
+    #    df = 1.0 + (df-1.0)*(1.0 + 0.15*ag)
+
+    # >>> NEW: 혼잡도 기반 TR이 너무 타이트해지는 것 방지용 바닥
+    if is_hw:
+        MINTR_SOFT_FLOOR = 1.30  # 고속도로 최소 추종시간
+    else:
+        MINTR_SOFT_FLOOR = 1.10  # 도심 최소 추종시간
+    minTR = max(minTR, MINTR_SOFT_FLOOR)
 
     # (5) 고속 구간 과도 코스팅 방지
     if is_hw and speed_ok and speed >= 110 and cong <= 1:
