@@ -2806,7 +2806,7 @@ def decide_params_from_traffic(tr):
 
     # (4) 전역 시프트/게인 + 성향
     #minTR += clip(P.get("TmapMinTRShift",-0.25), -0.20, 0.20)
-    minTR += clip(P.get("TmapMinTRShift", -0.25), -0.20, 0.20)
+    minTR += clip(P.get("TmapMinTRShift", -0.25), -0.10, 0.10)
     df     = 1.0 + (df-1.0)*clip(P.get("TmapGdfGain",1.18), 0.80, 1.30)
     ag = int(clip(P.get("TmapAggrBias",1), -2, 2))
 
