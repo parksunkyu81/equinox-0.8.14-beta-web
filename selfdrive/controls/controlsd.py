@@ -623,7 +623,6 @@ class Controls:
         LOG_LEAD_GO = True
 
         # [PATCH] 새 튜닝 상수들 (완화/킥)
-        BRAKE_LIGHT_CLAMP_KPH_ERR = 1.5
         ZERO_HOLD_S = 0.20
         MIN_POS_AFTER_RELEASE = 0.22
 
@@ -763,6 +762,14 @@ class Controls:
                 # ★ 추가: lead-go 로깅 안정화용 상태
                 ("_go_trigger_prev", False),
                 ("_lead_go_logged", False),
+
+                # ★ PATCH [EB LATCH STATE INIT]:
+                # EB 래치(= 강제로 accel을 0 근처에 묶어두는 안전 클램프)가
+                # 이전 프레임에서 살아있을 수 있으므로, 상태를 항상 갖고 있도록 초기화.
+                ("_force_accel_zero_latched", False),  # 래치 활성 여부
+                ("_fz_latch_frames", 0),  # 래치를 몇 프레임 더 유지할지
+                ("_eb_min_release_t", 0.0),  # 최소 홀드 끝나는 시각(초). 이 전엔 절대 양(+)가속 허용 X
+
         ):
             if not hasattr(self, name): setattr(self, name, default)
 
@@ -1163,6 +1170,49 @@ class Controls:
             return lead_present, tr, v_rel, d_rel
 
         lead_present, tr_s, v_rel, d_rel = _read_tr_info()
+
+        # ====== ★ PATCH [EB LATCH RELEASE GUARD - 앞차 위협 없으면 즉시 풀기] ★ ==========
+        #
+        # self._force_accel_zero_latched :
+        #   - 다른 곳에서 급제동/위협 상황 때문에 "양(+)가속 금지" 래치를 켜뒀을 수 있음.
+        #   - 이 상태가 오래 지속되면 앞차 없어졌는데 accel이 0으로 묶여서 차가 안 나가는 현상 발생.
+        #
+        # 규칙:
+        #   - 최소 홀드 시간(self._eb_min_release_t) 지나고,
+        #   - 리드가 없거나, 리드가 충분히 멀고/안위협이면
+        #   => 래치를 바로 해제.
+        #
+        # 여기서 "위협 없음" 판정:
+        #   d_rel > 40m, v_rel >= -0.5m/s(우리가 빠르게 추돌하는 중 아님),
+        #   TTC > 4s 또는 TTC가 무한대(추돌 예측 안됨)
+        # ===============================================================================
+        if getattr(self, "_force_accel_zero_latched", False):
+            # 프레임 유지 카운터 먼저 줄인다 (0까지 카운트다운)
+            self._fz_latch_frames = max(0, int(getattr(self, "_fz_latch_frames", 0)) - 1)
+
+            # TTC 계산 (v_rel < 0 이면 우리가 더 빠르게 접근 중)
+            ttc_val = math.inf
+            try:
+                if (d_rel is not None) and (v_rel is not None) and (v_rel < 0.0) and (-v_rel > 0.1):
+                    ttc_val = float(d_rel) / float(-v_rel)
+            except Exception:
+                ttc_val = math.inf
+
+            no_lead_anymore = (not lead_present)
+            lead_far_and_safe = (
+                    (d_rel is not None and d_rel > 40.0) and
+                    (v_rel is not None and v_rel >= -0.5) and
+                    (
+                            (math.isfinite(ttc_val) and ttc_val > 4.0) or
+                            (not math.isfinite(ttc_val))
+                    )
+            )
+
+            if (now_s >= float(getattr(self, "_eb_min_release_t", 0.0))) and (no_lead_anymore or lead_far_and_safe):
+                # 래치 강제 즉시 해제
+                self._force_accel_zero_latched = False
+                self._fz_latch_frames = 0
+                # (해제되면 이후 로직에서 accel 양(+)을 다시 낼 수 있게 됨)
 
         # 리드 정지 확인(도심 저속에서만) — d_rel 없이 v_rel만으로 안정 판정
         LEAD_STOP_DB_VREL = 0.03  # m/s 상대속도 문턱
@@ -2352,6 +2402,13 @@ class Controls:
                 if causes is not None:
                     rec["causes"] = causes
 
+                # 사람 읽기 좋은 절대 시각(로컬 시간)
+                try:
+                    rec["ts_event"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    # 혹시 datetime 문제 나면 비워두되 필드는 남기자
+                    rec["ts_event"] = None
+
                 # 추가: 가속 억제 원인 힌트 묶어서 남김
                 rec["stall_reason_hint"] = {
                     "downhill_effective": bool(getattr(self, "downhill_effective", False)),
@@ -2391,6 +2448,7 @@ class Controls:
                 self._stall_active = False
                 self._stall_t0 = -1.0
                 self._stall_log_dir = None
+
 
         # ===================== [STALL RECOVERY: 멍때림 즉시 회복] =====================
         # 조건:
