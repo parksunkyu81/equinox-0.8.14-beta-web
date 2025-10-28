@@ -1917,15 +1917,46 @@ class Controls:
 
         # ---------- Downhill coasting enforcement ----------
         self.downhill_effective = False
-        if self._downhill_coast_on and not (go_window or city_launch_window or self._under_asst_on or brake_pedal
-                                            or go_grace_active):
-            # 목표속도보다 느리게 달리는 중이면(언더) 가속을 막지 않음(회복 허용)
-            ok_to_coast = (v_target_kph is None) or (
-                    (v_kph >= v_target_kph - DNH_SPEED_ERR_TOL) and
-                    (not ((raw_accel_in is not None and raw_accel_in > PLANNER_PUSH_TH) or (scaled_accel > 0.05)))
+        if (
+            self._downhill_coast_on
+            and not (
+                go_window
+                or city_launch_window
+                or self._under_asst_on
+                or brake_pedal
+                or go_grace_active
             )
+        ):
+            # ============================================================================ #
+            # 기존 코드 문제:
+            #   v_target_kph 가 None(=크루즈 타겟 일시 미확보)인 경우까지
+            #   무조건 ok_to_coast=True 로 취급해서,
+            #   고속 주행/내리막 중에도 a_pos_max=0.0 → accel=0 으로 잘라버렸다.
+            #
+            # 수정:
+            #   - v_target_kph 가 None이면 "안전하게 (=코스팅 강제하지 말고) 그대로 밀어도 된다"
+            #     로 해석한다. 즉 ok_to_coast=False 로 본다.
+            #   - target 이 유효할 때만 "우리는 이미 충분히 빠르다" 조건을 검사해
+            #     진짜로 코스팅만 허용한다.
+            # ============================================================================ #
+
+            if v_target_kph is None:
+                # 타겟 속도를 모르는데 가속을 막아버리면 고속 내리막에서
+                # accel 이 0으로 잘려 '힘이 끊기는' 버그가 발생한다.
+                ok_to_coast = False
+            else:
+                # 목표속도보다 충분히 빠르고(또는 거의 근처이고),
+                # 플래너도 강하게 "밟아!"라고 안 하고(scaled_accel도 작음) 있을 때만
+                # 진짜 코스팅 모드로 들어간다.
+                already_fast_enough = (v_kph >= (v_target_kph - DNH_SPEED_ERR_TOL))
+                planner_not_pushing = not (
+                    (raw_accel_in is not None and raw_accel_in > PLANNER_PUSH_TH)
+                    or (scaled_accel > 0.05)
+                )
+                ok_to_coast = already_fast_enough and planner_not_pushing
+
             if ok_to_coast:
-                # 양(+)가속을 0으로 클램프 → 코스팅/약한 감속만 허용
+                # 양()가속을 0으로 클램프 → 코스팅/약한 감속만 허용
                 scaled_accel = min(scaled_accel, 0.0)
                 self.downhill_effective = True
 
