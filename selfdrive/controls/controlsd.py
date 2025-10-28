@@ -2343,6 +2343,13 @@ class Controls:
 
             self.stallDemandOpenroad = bool(stall_demand_openroad)
 
+            # 우리가 방금 구한 값을 CarInterface 쪽 snapshot에도 실시간 반영
+            # 이렇게 하면 controlsd.py 어디서든 self.CI.controlsState.stallDemandOpenroad 로 읽을 수 있음
+            try:
+                self.CI.controlsState.stallDemandOpenroad = bool(stall_demand_openroad)
+            except Exception:
+                pass
+
             # 최종 스톨 판정:
             #  - 원래 intent_go_flag (앞차/플래너/언더어시스트 등 "지금 가야 해" 의도)
             #  - 또는 위의 stall_demand_openroad (앞차 없어도 명백히 가속해야 하는 상황)
@@ -3640,6 +3647,14 @@ class Controls:
         # controlsState
         dat = messaging.new_message('controlsState')
         dat.valid = CS.canValid
+
+        # ★ 여기가 핵심: 우리가 계산한 stall_demand_openroad 를 캡넙 메시지에 싱크
+        try:
+            dat.controlsState.stallDemandOpenroad =bool(self.stallDemandOpenroad)
+        except Exception:
+            # 필드가 capnp에 없으면 여기서 예외나올 수 있음
+            pass
+
         controlsState = dat.controlsState
         if current_alert:
             controlsState.alertText1 = current_alert.alert_text_1
@@ -3751,7 +3766,7 @@ class Controls:
         controlsState.forceAccelZero = bool(self.sm['dynamicFollowData'].forceAccelZero)
         controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
         # accel zero status (20251028)
-        controlsState.stallDemandOpenroad = self.stallDemandOpenroad
+        controlsState.stallDemandOpenroad = bool(self.stallDemandOpenroad)
         # comma pedal status (20251017)
         controlsState.commaPedalStatus = self.commaPedalStatus
         # Road status (20251022)
@@ -3773,6 +3788,13 @@ class Controls:
             controlsState.lateralControlState.torqueState = lac_log
 
         self.pm.send('controlsState', dat)
+
+        # publish 한 그대로를 CarInterface에도 다시 복사해서
+        # "source of truth"를 동일하게 유지 (디버그/로깅 일관성)
+        try:
+            self.CI.controlsState = dat.controlsState
+        except Exception:
+            pass
 
         # live Torque
         # print("m['liveTorqueParameters'].liveValid ====== ",float(self.sm['liveTorqueParameters'].liveValid))

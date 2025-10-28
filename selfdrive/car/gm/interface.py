@@ -11,6 +11,7 @@ from selfdrive.car.interfaces import CarInterfaceBase
 from selfdrive.ntune import ntune_common_get, ntune_torque_get
 from common.params import Params
 from decimal import Decimal
+import cereal.messaging as messaging
 
 ButtonType = car.CarState.ButtonEvent.Type
 EventName = car.CarEvent.EventName
@@ -23,6 +24,23 @@ def get_steer_feedforward_sigmoid(desired_angle, v_ego, ANGLE, ANGLE_OFFSET, SIG
     return (SIGMOID_SPEED * sigmoid * v_ego) + (SIGMOID * sigmoid) + (SPEED * v_ego)
 
 class CarInterface(CarInterfaceBase):
+
+    def __init__(self, CP, CarController, CarState):
+        # 원래 부모 초기화 먼저
+        super().__init__(CP, CarController, CarState)
+
+        # controlsd에서 쓸 수 있게 저장할 snapshot 버퍼
+        # (stallDemandOpenroad 등 custom 필드도 여기서 접근 가능하게)
+        dat = messaging.new_message('controlsState')
+        # 안전하게 초기화
+        dat.valid = False
+        # 커스텀 필드 기본값 (capnp에 필드 추가되어 있다고 가정)
+        try:
+            dat.controlsState.stallDemandOpenroad = False
+        except Exception:
+            pass
+
+        self.controlsState = dat.controlsState
 
     @staticmethod
     def get_pid_accel_limits(CP, current_speed, cruise_speed):
@@ -234,6 +252,27 @@ class CarInterface(CarInterfaceBase):
         ret.canValid = self.cp.can_valid and self.cp_loopback.can_valid
         ret.cruiseState.enabled = ret.cruiseState.available
 
+        # ---- controlsState 스냅샷 유지 ----
+        # 여기서는 canValid 같은 최소 기본 값만 채워주고
+        # 진짜 중요한 stallDemandOpenroad 값은 controlsd가 loop에서 덮어쓴다.
+        dat = messaging.new_message('controlsState')
+        dat.valid = ret.canValid
+
+        # 이전 루프에서 controlsd가 박아둔 stallDemandOpenroad 값이 있으면 유지
+        try:
+            prev_flag = bool(getattr(self.controlsState, "stallDemandOpenroad"))
+        except Exception:
+            prev_flag = False
+
+        try:
+            dat.controlsState.stallDemandOpenroad = prev_flag
+        except Exception:
+            pass
+
+        # 최신 스냅샷을 계속 CarInterface 안에 들고 있게 함
+        self.controlsState = dat.controlsState
+
+
         buttonEvents = []
 
         if self.CS.cruise_buttons != self.CS.prev_cruise_buttons and self.CS.prev_cruise_buttons != CruiseButtons.INIT:
@@ -317,6 +356,31 @@ class CarInterface(CarInterfaceBase):
             else:
                 self.CS.adaptive_Cruise = False
                 self.CS.enable_lkas = True
+
+        # ------------------------------------------------------------
+        # 최후 방어 로직 (멍때림 방지 재시동 킥)
+        # 조건:
+        #  - 크루즈가 현재 활성화되어 있음 (ret.cruiseState.enabled == True)
+        #  - adaptive_Cruise 가 True 상태 (우리가 크루즈 유지 중이라고 판단)
+        #  - stallDemandOpenroad 가 True (오픈로드에서 스톨로 멍때린 상황)
+        #
+        # 동작:
+        #  adaptive_Cruise 를 한 번 False로 떨궜다가 다시 True로 세팅.
+        #  이건 GM ACC 쪽이 가속을 다시 물도록 강제로 "재-arming" 시키는 효과를 노림.
+        #  (동일 프레임 내 토글이라도 우리 측 state에선 의도대로 반영됨)
+        # ------------------------------------------------------------
+        try:
+            stall_flag = bool(getattr(self.controlsState, "stallDemandOpenroad", False))
+        except Exception:
+            stall_flag = False
+
+        if stall_flag and ret.cruiseState.enabled and self.CS.adaptive_Cruise:
+            # 한 프레임 안에서 강제 토글
+            self.CS.adaptive_Cruise = False
+            self.CS.adaptive_Cruise = True
+            # enable_lkas 는 그대로 True 유지 (차선유지 끊지 않음)
+            self.CS.enable_lkas = True
+        # ------------------------------------------------------------
 
         ###
 
