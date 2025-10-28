@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-통합 torqued.py (개선본 · 2025-10-19, 로그 기반 튠 통합)
-- 버킷 유효성 판단 버그 수정(AND -> OR)
+통합 torqued.py (개선본 · 2025-10-27, 로그 기반 튠 통합)
+- 버킷 유효성 판단 로직을 더 보수적으로 변경
+  (총 포인트 OK AND 버킷별 최소포인트 OK AND 좌/우 방향 데이터 모두 확보 OK)
+- 좌/우 조향 데이터 불균형 시 회귀 가중치 재조정으로 편향 완화
 - HB(하트비트) 중복 로깅 방지(1Hz 스로틀)
 - dict 순서 의존 제거
 - 필터 업데이트/예외 보호 강화
@@ -39,8 +41,6 @@ FIT_POINTS_TOTAL_QLOG = 600
 
 MIN_VEL = 4.0                    # m/s (≈14.4 km/h) was 5.0
 FRICTION_FACTOR = 1.35           # 마찰 과대 추정 완화 스케일
-FACTOR_SANITY = 0.6              # (잔존) 퍼센트 sanity (범용 백업용)
-FRICTION_SANITY = 0.7            # (잔존) 퍼센트 sanity (범용 백업용)
 
 # how fast the live torque params filter is allowed to adapt
 # smaller = faster adaptation (초반에 차 특성 빨리 따라감),
@@ -87,7 +87,7 @@ TUNED_LAT_AF_MAX  = 1.32
 TUNED_FRIC_MIN    = 0.182
 TUNED_FRIC_MAX    = 0.240
 
-VERSION = 4  # bump to invalidate old caches (이전 캐시 무효화)
+VERSION = 5  # bump to invalidate old caches (이전 캐시 무효화)
 
 
 def slope2rot(slope: float) -> np.ndarray:
@@ -121,6 +121,15 @@ class PointBuckets:
     self.buckets_min_points = {b: int(mp) for b, mp in zip(self.x_bounds, min_points)}
     self.min_points_total = int(min_points_total)
 
+
+    # 좌/우 방향 샘플 밸런스 추적
+    #  - 코너 데이터가 한쪽 방향으로만 쌓이면 그 방향 쪽 토크-횡가속 스케일만 학습됨
+    #    → 실제 주행 시 코너에서 한쪽 라인에 붙는 편향 발생
+    #  - pos_count: steer > 0 인 샘플 수
+    #    neg_count: steer < 0 인 샘플 수
+    self.pos_count = 0
+    self.neg_count = 0
+
   def bucket_lengths(self):
     return [len(self.buckets[b]) for b in self.x_bounds]
 
@@ -128,10 +137,28 @@ class PointBuckets:
     return sum(self.bucket_lengths())
 
   def is_valid(self):
-    # 총점 또는 각 버킷 최소점수 충족 둘 중 하나면 valid (완화)
+    """
+    기존(완화 버전)은 total_ok OR bucket_ok 로 충분하다고 봤음.
+    → 문제: 좌회전(또는 우회전)만 왕창 쌓여도 valid로 찍혀서,
+            한쪽 방향 데이터만으로 slope/offset이 업데이트됨.
+
+    변경:
+      total_ok AND bucket_ok AND sides_ok 를 모두 만족해야만 valid.
+
+      sides_ok:
+        - 조향 양수/음수(좌/우) 양쪽 모두 '어느 정도' 데이터가 있어야 함
+        - 분모 대비 너무 치우친 학습을 막아 코너에서 한쪽으로 붙는 편향을 완화
+    """
     total_ok = (self.__len__() >= self.min_points_total)
     bucket_ok = all(len(self.buckets[b]) >= self.buckets_min_points[b] for b in self.x_bounds)
-    return total_ok or bucket_ok
+
+    # 좌/우 방향 최소 샘플 수 요구
+    #   - 절대 최소 5개 이상
+    #   - 전체 요구량의 약 1/6 이상 확보 (너무 일방향만 쌓인 로그 방지)
+    min_side_req = max(5, self.min_points_total // 6)
+    sides_ok = (self.pos_count >= min_side_req) and (self.neg_count >= min_side_req)
+
+    return bool(total_ok and bucket_ok and sides_ok)
 
   def show_bucket_status(self):
     lines = []
@@ -145,6 +172,11 @@ class PointBuckets:
     for bound_min, bound_max in self.x_bounds:
       if bound_min <= x < bound_max:
         self.buckets[(bound_min, bound_max)].append([x, 1.0, y])
+        # 좌/우 카운트 누적 (편향 감지용)
+        if x >= 0.0:
+          self.pos_count += 1
+        else:
+          self.neg_count += 1
         break
 
   def get_points(self, num_points=None):
@@ -159,6 +191,8 @@ class PointBuckets:
   def load_points(self, points):
     for x, y in points:
       self.add_point(x, y)
+      # add_point() 안에서 pos_count / neg_count 이미 누적됨
+      # (따라서 별도 처리 불필요)
 
 
 class TorqueEstimator:
@@ -286,37 +320,90 @@ class TorqueEstimator:
       min_points_total=self.min_points_total
     )
 
-  # ===== 추정/업데이트 =====
+  def _directional_reweight(self, X, W):
+    """
+    좌/우(조향 부호) 데이터 밸런스 가중치 보정.
+    X: steer (부호 포함, 좌 / -우)
+    W: 기존 weight (points[:,1], 현재는 1.0 기반)
+
+    아이디어:
+      한쪽(+, - 어느 한쪽) 샘플만 과하게 쌓이면 그쪽만 잘 맞추는 slope가 나온다.
+      반대쪽은 데이터가 적으니까 그 방향 코너에서 차가 라인 밖으로 쏠리거나
+      차로 가운데를 안 지키고 한쪽으로 붙는다.
+
+    해결:
+      - 좌/우 각각의 샘플 수로 스케일 팩터를 만든 뒤,
+        적은 쪽은 가중↑, 많은 쪽은 가중↓ 해서 균형을 맞춘다.
+      - 너무 과격한 재가중은 위험하니 [0.5, 2.0] 범위로 clip.
+    """
+    try:
+      steer_sign = np.sign(X)
+      n_pos = max(1, int(np.sum(steer_sign >= 0)))
+      n_neg = max(1, int(np.sum(steer_sign <  0)))
+      n_tot = max(1, int(len(X)))
+
+      w_pos = n_tot / (2.0 * n_pos)
+      w_neg = n_tot / (2.0 * n_neg)
+
+      balance = np.where(steer_sign >= 0, w_pos, w_neg).astype(float)
+      W_bal = W * balance
+      W_bal = np.clip(W_bal, 0.5, 2.0)
+      return W_bal
+    except Exception:
+      # 실패 시 원래 가중치 리턴
+      return W
+
   def estimate_params(self):
     """
-    TLS(SVD) 기반 추정, 단 샘플 부족/특이행렬 시 OLS로 폴백
+    TLS(SVD) 기반 추정(좌우 가중 보정), 샘플 부족/특이행렬 시 OLS 폴백.
     반환: (latAccelFactor=slope, latAccelOffset=offset, frictionCoefficient)
+
+    변경점:
+      - slope 추정 전에 좌/우 비대칭 가중치(_directional_reweight) 적용.
+        → 한쪽으로만 붙는 코너링 편향 완화.
     """
     points = self.filtered_points.get_points(self.fit_points)
     if points is None or len(points) < 3:
       return (np.nan, np.nan, np.nan)
 
     try:
-      m, n = points.shape  # (N,3) with [steer, 1.0, lat_acc]
-      X = points[:, 0]
-      W = points[:, 1]
-      Y = points[:, 2]
+      m, n = points.shape  # (N,3) with [steer, weight, lat_acc]
+      X = points[:, 0]     # steer
+      W = points[:, 1]     # weight (기본 1.0)
+      Y = points[:, 2]     # lateral accel
 
+      # 좌/우 밸런스 가중치로 보정
+      Wb = self._directional_reweight(X, W)
+
+      # TLS 시도
       use_tls = m >= 3
       if use_tls:
-        U, S, Vh = np.linalg.svd(points, full_matrices=False)
+        # TLS는 points 자체를 쓰되,
+        # directional reweight를 반영하려면 샘플을 sqrt(Wb)로 스케일한 가상 포인트로 변환
+        sqrtw = np.sqrt(np.clip(Wb, 1e-6, None))
+        pts_w = np.column_stack([X * sqrtw, sqrtw, Y * sqrtw])
+
+        U, S, Vh = np.linalg.svd(pts_w, full_matrices=False)
         if Vh.shape[0] >= 3:
           denom = Vh.T[2, 2]
           if abs(denom) > 1e-9:
             slope, offset = -Vh.T[0:2, 2] / denom
-            # TLS 잔차를 이용한 friction
-            _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
+
+            # TLS 잔차 기반 마찰 추정
+            # spread: 회전변환으로 얻은 orthogonal distance
+            _, spread = np.matmul(
+              np.column_stack([X, Y]),
+              slope2rot(slope)
+            ).T
             friction_coeff = np.std(spread) * FRICTION_FACTOR
+
             return float(slope), float(offset), float(friction_coeff)
-      # OLS(가중치 지원)
+
+      # TLS 실패 또는 특이 -> 가중 OLS 폴백
       A = np.vstack([X, np.ones_like(X)]).T
-      if np.any(np.isfinite(W)) and not np.allclose(W, 1.0):
-        sqrtw = np.sqrt(np.clip(W, 1e-6, None))
+
+      if np.any(np.isfinite(Wb)) and not np.allclose(Wb, 1.0):
+        sqrtw = np.sqrt(np.clip(Wb, 1e-6, None))
         Aw = A * sqrtw[:, None]
         Yw = Y * sqrtw
         slope, offset = np.linalg.lstsq(Aw, Yw, rcond=None)[0]
@@ -454,7 +541,8 @@ class TorqueEstimator:
         else:
           fric_clipped = fric
 
-        live_valid = (len(self.filtered_points) >= self.min_points_total) or self.is_sane(latAF, latAO, fric)
+        # 로그용 live_valid. 학습 유효성은 PointBuckets.is_valid()에서 최종 판정.
+        live_valid = self.filtered_points.is_valid()
         if not np.isnan(latAF):
           self.update_params({
             'latAccelFactor': latAF_clipped,
