@@ -3750,6 +3750,8 @@ class Controls:
         #  accel force zero (20250914)
         controlsState.forceAccelZero = bool(self.sm['dynamicFollowData'].forceAccelZero)
         controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
+        # accel zero status (20251028)
+        controlsState.stallDemandOpenroad = self.stallDemandOpenroad
         # comma pedal status (20251017)
         controlsState.commaPedalStatus = self.commaPedalStatus
         # Road status (20251022)

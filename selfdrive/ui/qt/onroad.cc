@@ -836,6 +836,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
     // EB 상태
     bool forceAccelZero = controls_state.getForceAccelZero();
+    bool stallDemandOpenroad = controls_state.getStallDemandOpenroad();  // accel zero status
     int commaPedalPercent = (int)controls_state.getCommaPedalPercent();
     float accel = car_control.getActuators().getAccel();
 
@@ -844,6 +845,8 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     p.setPen(Qt::NoPen);
     if (forceAccelZero) {
       p.setBrush(QColor(0, 200, 83, 235));      // EB ON - green
+    } else if (stallDemandOpenroad) {
+      p.setBrush(QColor(255, 64, 64, 235));    // Accel zero - soft red
     } else {
       p.setBrush(QColor(0, 0, 0, 235));         // EB OFF - black
     }
@@ -851,7 +854,17 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
 
     // ===== EB 텍스트 =====
     // ON/OFF 모두 흰색
-    QString ebText = forceAccelZero ? "EB: ON" : "EB: OFF";
+    //QString ebText = forceAccelZero ? "EB: ON" : "EB: OFF";
+    QString ebText;
+    if (forceAccelZero) {
+      ebText = "EB: ON";
+    } else if (stallDemandOpenroad) {
+      ebText = "ACCEL: 0";
+    } else {
+      ebText = "EB: OFF";
+    }
+
+
     QColor ebColor = QColor(255, 255, 255, 255);   // White
     configFont(p, "Open Sans", 40.f, "Bold");
     drawTextWithColor(p, x, y2 - 20, ebText, ebColor);
