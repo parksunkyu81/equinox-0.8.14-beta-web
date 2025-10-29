@@ -2479,7 +2479,7 @@ class Controls:
             stall_demand_openroad = bool(hold_ok or stall_latch_alive)
 
             # 외부/다른 모듈에서 읽을 수 있게 전달
-            self.stallDemandOpenroad = bool(stall_demand_openroad)
+            # self.stallDemandOpenroad = bool(stall_demand_openroad)
 
             # === RESUME BOOST TRIGGER =========================================
             # stall_demand_openroad = True 라는 건
@@ -2545,10 +2545,8 @@ class Controls:
 
             # stall_kick_floor 가 양수면 accel_capped 바닥을 끌어올림
             if stall_kick_floor > 0.0:
-                try:
-                    accel_capped = max(accel_capped, stall_kick_floor) # 실제 출력 바닥을 올려준다
-                except Exception:
-                    pass
+               accel_capped = max(accel_capped, stall_kick_floor) # 실제 출력 바닥을 올려준다
+
 
             # ----------------------------------------------------------------------
 
@@ -2579,7 +2577,7 @@ class Controls:
                         causes = self._tag_stall_causes(
                             is_highway=is_highway, city_launch_window=city_launch_window, brake_now=brake_pedal,
                             engine_brake_on=engine_brake_on, zero_hold_plus=zero_hold_plus,
-                            eb_release_t=self._eb_release_t,
+                            eb_release_t=getattr(self, "_eb_forced_release_t", None),
                             now_s=now_s, after_gain=raw_accel_in * final_gain, tr_ctrl_bias=0.0,
                             after_bias=scaled_accel,
                             scaled_accel=scaled_accel, accel_slewed=accel_slewed, accel_capped=accel_capped,
@@ -2788,25 +2786,21 @@ class Controls:
         # 래치가 켜져 있으면 바로 floor 강제.
         if self._force_drive_mode:
             # jerk 하한
-            try:
+            if 'jerk_floor' in locals():
                 jerk_floor = max(jerk_floor, kick_jerk)
-            except NameError:
-                pass
 
-            # 양()가속 상한 캡이 너무 낮으면 조금 열어줌
-            try:
+            # 양()가속 상한 캡 최소 보장
+            if 'a_pos_max' in locals():
                 a_pos_max = max(a_pos_max, kick_cap_min)
-            except NameError:
-                pass
 
             # 실제 가속 바닥 강제
             accel_capped = max(accel_capped, kick_floor)
 
-            # 내부 상태로도 표시해둬서 디버깅 가능하게
+            # 내부 상태 플래그
             self._stall_kick_active = True
             self._stall_kick_floor_eff = accel_capped
         else:
-            # 래치 꺼진 경우: 기존 stall_kick_active 플래그/기억은 리셋
+            # 래치 꺼진 경우 플래그 리셋
             self._stall_kick_active = False
             self._stall_kick_floor_eff = 0.0
 
@@ -2822,6 +2816,14 @@ class Controls:
             kick_jerk = STALL_KICK_JERK_FLOOR_MID
 
         # 디바운스: 멍때림이 일정 시간 지속될 때만 킥 무장
+        # 내부 상태 변수들 안전 초기화
+        if not hasattr(self, "_stall_kick_t0"):
+            self._stall_kick_t0 = -1.0
+        if not hasattr(self, "_stall_kicked_t0"):
+            self._stall_kicked_t0 = -1.0
+        if not hasattr(self, "_stall_kick_active"):
+            self._stall_kick_active = False
+
         if kick_eligible:
             if self._stall_kick_t0 < 0.0:
                 self._stall_kick_t0 = now_s
@@ -2837,10 +2839,8 @@ class Controls:
             # 바닥 가속 보장(스케일전/후 둘 다 보호)
             after_gain = max(after_gain, self._stall_kick_floor_eff)
             scaled_accel = max(scaled_accel, self._stall_kick_floor_eff)
-            try:
+            if 'jerk_floor' in locals():
                 jerk_floor = max(jerk_floor, kick_jerk)
-            except NameError:
-                pass
         else:
             # 창 종료
             if self._stall_kick_active and (now_s - self._stall_kicked_t0) > kick_window:
@@ -2942,7 +2942,7 @@ class Controls:
         except Exception:
             pass
 
-        if (v_kph <= LOW_SPEED_ANTI_BUMP_KPH) and (driver_brake or near_lead_close):
+        if (v_kph <= LOW_SPEED_ANTI_BUMP_KPH) and (brake_pedal or near_lead_close):
             if actuators.accel > 0.0:
                 actuators.accel = 0.0
             try:
@@ -2962,6 +2962,9 @@ class Controls:
         self._accel_prev = float(actuators.accel)
         self._v_prev_kph = float(v_kph)
         self._eb_state_prev = bool(engine_brake_on)
+
+        # 외부/다른 모듈에서 읽을 수 있게 전달
+        self.stallDemandOpenroad = bool(stall_demand_openroad)
 
     # ========================= EB 함수 종료 ================================= #
 
@@ -3218,8 +3221,8 @@ class Controls:
                 self.last_functional_fan_frame = self.sm.frame
 
         # 엑셀 멍때림(엑셀 신호 없음) - 20251027
-        if self.stallDemandOpenroad:
-            self.events.add(EventName.slowingDownSpeed, static=True)
+        #if self.stallDemandOpenroad:
+        #    self.events.add(EventName.slowingDownSpeed, static=True)
 
         # Handle calibration status
         cal_status = self.sm['liveCalibration'].calStatus
