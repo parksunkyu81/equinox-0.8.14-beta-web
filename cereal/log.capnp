@@ -1740,6 +1740,21 @@ struct LiveTorqueParameters {
   bucketPoints @13 :Text;
   restoreHash @14 :Text;
   timestamp @15 :Float32;
+
+  # === added (2025-10-29) ===
+  # small feedforward preload torque to reduce "초입 굼뜸"
+  steerPreloadFF @16 :Float32;
+
+  # 1-shot kick to break EPS static friction near 0Nm
+  frictionKick @17 :Float32;
+
+  # direction hint for sustained same-direction cornering
+  #  -1.0 = sustained left corner
+  #  +1.0 = sustained right corner
+  #   0.0 = none
+  cornerRateBoostDir @18 :Float32;
+
+
 }
 
 struct LiveMapDataDEPRECATED {
