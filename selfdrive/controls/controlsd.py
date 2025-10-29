@@ -2339,6 +2339,25 @@ class Controls:
             except Exception:
                 near_zero_accel_log = False
 
+            # ===================== [ ACCEL RESUME BOOST TUNING CONST ] =====================
+            # 오픈로드에서 "이제 가야 하는데 아직도 멍때림" 상태(stall_demand_openroad = True)일 때만 쓰는 부스트.
+            #
+            # 1) jerk 완화(초기 재가속 응답 빨리 올리기)
+            #    - jerk_max(가속 변화율 상한)을 최소 이 값까지 끌어올린다.
+            #    - jerk_floor(바닥 jerk)도 살짝 올려서 accel slewing이 너무 느리게 시작하지 않게 한다.
+            RESUME_JERK_MAX_MIN = 1.8  # m/s^3 이상은 허용해줘. (보통 ~1.0~1.2였던 것보다 적극적)
+            RESUME_JERK_FLOOR_MIN = 1.2  # m/s^3. 너무 낮은 jerk_floor면 accel이 천천히만 기어오르므로 바닥을 올림.
+
+            # 2) 킥 가속 바닥
+            #    - planner_zero(플래너가 0 가속이라고 주장)인데 stall_demand_openroad도 True이면
+            #      최소 가속 바닥을 더 세게 준다.
+            STALL_KICK_ACCEL_OPENROAD_STRONG = 0.60  # m/s^2, 기본 0.40보다 세게. (≈2.16 km/h/s 정도)
+
+            # 3) EB 해제 조건
+            #    - EB(엔진브레이크/감속 끌기) 잔류가 켜져 있으면 초반 1~2초 동안 가속이 너무 굼뜸.
+            #      stall_demand_openroad면 EB를 강제로 내려줌.
+            #    - 이때 기록용 타임스탬프를 남겨서 UI나 로그에서 "우리가 EB 강제해제했다" 흔적 볼 수 있게 함.
+
             # 오픈로드(앞차 없어도)에서 "가야 하는데 안가는" 상황:
             #  - 크루즈 목표속도 존재
             #  - 현재 속도가 타겟보다 확실히 느림
