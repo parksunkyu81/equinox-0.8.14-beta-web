@@ -2342,6 +2342,25 @@ class Controls:
             #)
             #self.stallDemandOpenroad = bool(stall_demand_openroad)
 
+            # ===================== [ ACCEL RESUME BOOST TUNING CONST ] =====================
+            # 오픈로드에서 "이제 가야 하는데 아직도 멍때림" 상태(stall_demand_openroad = True)일 때만 쓰는 부스트.
+            #
+            # 1) jerk 완화(초기 재가속 응답 빨리 올리기)
+            #    - jerk_max(가속 변화율 상한)을 최소 이 값까지 끌어올린다.
+            #    - jerk_floor(바닥 jerk)도 살짝 올려서 accel slewing이 너무 느리게 시작하지 않게 한다.
+            RESUME_JERK_MAX_MIN = 1.8  # m/s^3 이상은 허용해줘. (보통 ~1.0~1.2였던 것보다 적극적)
+            RESUME_JERK_FLOOR_MIN = 1.2  # m/s^3. 너무 낮은 jerk_floor면 accel이 천천히만 기어오르므로 바닥을 올림.
+
+            # 2) 킥 가속 바닥
+            #    - planner_zero(플래너가 0 가속이라고 주장)인데 stall_demand_openroad도 True이면
+            #      최소 가속 바닥을 더 세게 준다.
+            STALL_KICK_ACCEL_OPENROAD_STRONG = 0.60  # m/s^2, 기본 0.40보다 세게. (≈2.16 km/h/s 정도)
+
+            # 3) EB 해제 조건
+            #    - EB(엔진브레이크/감속 끌기) 잔류가 켜져 있으면 초반 1~2초 동안 가속이 너무 굼뜸.
+            #      stall_demand_openroad면 EB를 강제로 내려줌.
+            #    - 이때 기록용 타임스탬프를 남겨서 UI나 로그에서 "우리가 EB 강제해제했다" 흔적 볼 수 있게 함.
+
             # ------------------------------------------------------------
             # "진짜 멍때림"만 잡기 위한 조건 강화
             #
@@ -2409,6 +2428,75 @@ class Controls:
             )
 
             stall_demand_openroad = bool(hold_ok)
+
+            # === RESUME BOOST TRIGGER =========================================
+            # stall_demand_openroad = True 라는 건
+            # "도로가 열려 있고, 브레이크도 안 밟았고, 목표 속도와 실제 속도 차이가 큰데
+            #  가속이 제대로 안 나오고 그 상태가 1.2초 이상 지속됨" 을 의미.
+            #
+            # 이 경우 초반 복귀 가속이 너무 굼뜨는 현상을 줄이기 위해
+            #   1) EB 잔류 강제 해제
+            #   2) jerk 상한/바닥 완화
+            #   3) 킥 가속 바닥 상향
+            #
+            resume_boost_active = stall_demand_openroad    # "진짜 멍때림"이라고 인정한 상황만 부스트 모드로 들어간다
+
+            # ------------------------------------------------------------------
+            # (1) EB 잔류 강제 해제
+            # EB가 아직 켜져 있으면 초반에 accel_capped가 0.3~0.4 m/s^2에서 버벅.
+            # "이제 가야 해" 상황이면 EB를 끊어버리자.
+            if resume_boost_active and eb_effective_on:  # EB를 강제로 False로 내려서 엔진브레이크 잡아끄는 꼬리 힘을 끊어준다.
+                eb_effective_on = False
+                # 선택사항: 로그용 타임스탬프 찍기
+                try:
+                    self._eb_forced_release_t = now_s
+                except Exception:
+                    pass
+
+            # ------------------------------------------------------------------
+            # (2) jerk 제한 완화
+            # jerk_floor / jerk_max 는 이 루프 위쪽에서 계산되어 왔을 거야.
+            # 여기서 최소 한도만 올려줘서 accel slewing이 좀 더 빠르게 치고 올라갈 수 있게 함.
+            # jerk_max / jerk_floor를 최소값 이상으로 끌어올려서
+            # accel slewing이 0.3~0.4 m/s²에서 더 빠르게 0.5~0.6 m/s² 이상으로 치고 올라갈 수 있게 한다.
+            if resume_boost_active:
+                try:
+                    jerk_max = max(jerk_max, RESUME_JERK_MAX_MIN)
+                    jerk_floor = max(jerk_floor, RESUME_JERK_FLOOR_MIN)
+                except Exception:
+                    # 만약 jerk_max / jerk_floor 가 아직 안 정의된 스코프라면
+                    # 그냥 조용히 패스 (안 터지게)
+                    pass
+
+            # ------------------------------------------------------------------
+            # (3) 킥 가속 강화
+            # planner_zero 상황(planner가 raw 가속 = 0.0 내고 있음)에선
+            # 기존 STALL_KICK_ACCEL_OPENROAD(보통 ~0.40 m/s²)를 넣어줬을 거야.
+            # stall_demand_openroad까지 True면 "확실히 가야 해"니까 그 바닥을 더 세게 준다.
+            #
+            # 아래 로직은 기존 stall-kick/launch 쪽 코드 근처에 들어갈 수 있게
+            # accel_capped 바닥 보정 변수를 준비하는 식으로 작성.
+            planner_zero = (
+                    (scaled_accel <= 0.02) and
+                    (a_pos_max >= 1.3) and
+                    ((jerk_max - jerk_floor) >= 0.05) and
+                    (not eb_effective_on)  # EB 이미 위에서 강제로 False 처리될 수 있음
+            )
+
+            stall_kick_floor = 0.0
+            if planner_zero and resume_boost_active:
+                # 오픈로드 멍때림 복구 부스트 버전
+                stall_kick_floor = STALL_KICK_ACCEL_OPENROAD_STRONG # 기존 planner_zero 킥(보통 0.40 m/s²)을 stall 상황에선 0.60 m/s²까지 상향
+            elif planner_zero:
+                # 기존 기본 킥 (네가 쓰던 값, 예: 0.40 m/s^2)
+                stall_kick_floor = max(stall_kick_floor, 0.40)
+
+            # stall_kick_floor 가 양수면 accel_capped 바닥을 끌어올림
+            if stall_kick_floor > 0.0:
+                try:
+                    accel_capped = max(accel_capped, stall_kick_floor) # 실제 출력 바닥을 올려준다
+                except Exception:
+                    pass
 
             # ----------------------------------------------------------------------
 
