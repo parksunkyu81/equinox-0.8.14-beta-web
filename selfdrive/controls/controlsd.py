@@ -640,7 +640,7 @@ class Controls:
 
         # ---------- 로깅 토글 ----------
         LOG_UNDER_ASST = True
-        LOG_ACCEL_ZERO = False
+        LOG_ACCEL_ZERO = True
         LOG_LEAD_GO = True
 
         # [PATCH] 새 튜닝 상수들 (완화/킥)
