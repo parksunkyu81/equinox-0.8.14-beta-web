@@ -2336,6 +2336,13 @@ class Controls:
             "road_status": road_status,
         }
 
+        # 공용 타임스탬프 (이 루프 한 사이클 동안 고정해서 쓰자)
+        now_s = sec_since_boot()
+
+        # 후반부에서 참조하므로 기본값 초기화
+        stall_demand_openroad = False
+        pedal_dead_openroad = False
+
         if LOG_ACCEL_ZERO:
 
             # near-zero 가속 판정 (예외 안전 가드)
@@ -2350,15 +2357,13 @@ class Controls:
 
             STALL_KICK_ACCEL_OPENROAD_STRONG = 0.60  # m/s^2 강한 킥
 
-            # --- STALL / 멍때림 감지 (개선버전) ---
+            # --- STALL / 멍때림 감지 ---
             STALL_MIN_V_KPH = 2.0  # 기존 8.0→2.0 : 정지 직후 멍때림도 잡자
             STALL_SPEED_ERR_ABS_K = 1.0  # 최소 1 km/h 이상 차이
             STALL_SPEED_ERR_PCT = 0.02  # 또는 타겟의 2% 이상 차이
             STALL_ACCEL_NEAR_ZERO = 0.05  # m/s^2 이하이면 사실상 가속 안 줌
             STALL_MIN_HOLD_S = 1.2  # 연속 유지 시간 문턱
             STALL_LATCH_KEEP_S = 2.0  # 래치 유지 시간 (복구 킥 보장)
-
-            now_s = sec_since_boot()
 
             # (1) 속도차 임계값
             speed_err_th = max(
@@ -2391,7 +2396,7 @@ class Controls:
 
             stall_now_raw_any = (stall_now_openroad_raw or stall_now_planner_zero_raw)
 
-            # (4) gap_coast_on은 저속 여유 추종일 때만 예외 처리해서 오발 방지
+            # (4) gap_coast_on은 저속 여유 추종(일부러 코스팅)일 때만 예외 처리 → 오발 방지
             if gap_coast_on and (v_kph < 25.0):
                 stall_now_raw_any = False
 
@@ -2429,15 +2434,16 @@ class Controls:
 
             # ============================================================
             # [PEDAL DEAD OPENROAD DETECT]
-            # 운전자가 콤마 페달로 "가자"고 명령 중인데, 차는 accel≈0 근처라 안 나감 (+앞차로 막힌 것도 아님)
+            # 운전자가 콤마 페달로 "가자"고 명령 중인데, 차는 accel≈0 근처라 안 나감
+            # (앞차에 막힌 것도 아님)
             # ============================================================
             try:
                 pedal_pct_now = float(getattr(self, "comma_pedal_target_pct", 0.0))
             except Exception:
                 pedal_pct_now = 0.0
 
-            PEDAL_DEAD_PCT_TH = 30.0  # 운전자 의도 "가자" 판단 임계
-            PEDAL_DEAD_ACCEL_TH = 0.05  # m/s^2 이하면 사실상 안 밟는 거랑 비슷하게 느껴짐
+            PEDAL_DEAD_PCT_TH = 30.0  # 운전자 의지 "가자" 판단 임계
+            PEDAL_DEAD_ACCEL_TH = 0.05  # m/s^2 이하면 사실상 안 가속 중
             PEDAL_DEAD_MIN_V_KPH = 5.0  # 완전 크리프 제외
 
             pedal_dead_openroad_raw = (
@@ -2446,7 +2452,7 @@ class Controls:
                     (not gap_coast_on) and
                     (v_kph >= PEDAL_DEAD_MIN_V_KPH) and
                     (abs(accel_capped) <= PEDAL_DEAD_ACCEL_TH) and
-                    (not bool(getattr(self, "_lead_pressure", False)))  # 앞차에 막힌게 아님
+                    (not bool(getattr(self, "_lead_pressure", False)))  # 앞차에 막힌 게 아님
             )
 
             # 래치/타이머 준비
@@ -2456,8 +2462,8 @@ class Controls:
                 self._pedal_dead_latched = False
                 self._pedal_dead_latch_t0 = -1.0
 
-            PEDAL_DEAD_HOLD_S = 0.4  # 먹통으로 인정하기 전 최소 지속시간
-            PEDAL_DEAD_LATCH_S = 1.5  # 먹통 감지 후 유지할 시간
+            PEDAL_DEAD_HOLD_S = 0.4  # 먹통으로 인정 전 최소 지속시간
+            PEDAL_DEAD_LATCH_S = 1.5  # 먹통 감지 후 유지 시간
 
             if pedal_dead_openroad_raw:
                 if self._pedal_dead_t0 < 0.0:
@@ -2481,11 +2487,10 @@ class Controls:
             pedal_dead_openroad = bool(self._pedal_dead_latched)
 
             # === RESUME BOOST TRIGGER =========================================
-            # 이 부스트는 EB 해제/jerk 상향/가속 바닥 킥 등 "잠에서 깨워서 출발" 역할
-            # 이제 stall_demand_openroad 뿐 아니라 pedal_dead_openroad도 같은 급으로 취급한다.
+            # EB 해제 / jerk 상향 / accel 바닥 킥
+            # stall_demand_openroad 뿐 아니라 pedal_dead_openroad도 동일하게 취급
             resume_boost_active = (stall_demand_openroad or pedal_dead_openroad)
 
-            # ------------------------------------------------------------------
             # (1) EB 잔류 강제 해제
             if resume_boost_active and eb_effective_on:
                 eb_effective_on = False
@@ -2494,7 +2499,6 @@ class Controls:
                 except Exception:
                     pass
 
-            # ------------------------------------------------------------------
             # (2) jerk 제한 완화
             if resume_boost_active:
                 try:
@@ -2503,7 +2507,6 @@ class Controls:
                 except Exception:
                     pass  # jerk_* 아직 없으면 그냥 스킵
 
-            # ------------------------------------------------------------------
             # (3) 킥 가속 강화
             planner_zero = (
                     (scaled_accel <= 0.02) and
@@ -2514,16 +2517,16 @@ class Controls:
 
             stall_kick_floor = 0.0
             if planner_zero and resume_boost_active:
-                # 열린 도로 or 페달먹통인데도 accel 0으로 버팀 → 강한 킥
+                # 열린 도로 or 페달먹통인데 accel 0으로 버팀 → 강한 킥
                 stall_kick_floor = STALL_KICK_ACCEL_OPENROAD_STRONG
             elif planner_zero:
-                # 기존 기본 킥
+                # 기본 킥
                 stall_kick_floor = max(stall_kick_floor, 0.40)
 
             if stall_kick_floor > 0.0:
                 accel_capped = max(accel_capped, stall_kick_floor)
 
-            # CarInterface snapshot에도 반영
+            # 상태 외부로도 뿌려서 다른 모듈에서 볼 수 있게
             try:
                 self.CI.controlsState.stallDemandOpenroad = bool(stall_demand_openroad or pedal_dead_openroad)
             except Exception:
@@ -2536,11 +2539,13 @@ class Controls:
                     (not brake_pedal)
             )
 
+            # stall 세션 시작
             if stall_now_log and not getattr(self, "_stall_active", False):
                 self._stall_log_dir = _ensure_stall_dir()
                 self._stall_active = True
                 self._stall_t0 = now_s
 
+            # stall 세션 중이면 상세 원인 로깅 + planner_zero 라벨 보정
             if getattr(self, "_stall_active", False):
                 try:
                     if hasattr(self, "_tag_stall_causes") and callable(self._tag_stall_causes):
@@ -2559,7 +2564,7 @@ class Controls:
                             under_asst_on=self._under_asst_on, boost_pct=boost_pct, eb_level=eb_level
                         )
 
-                        # OPENROAD STALL 특화 라벨링
+                        # planner_zero 강제 라벨
                         try:
                             dom = causes.get("dominant", "unknown")
                             lead_press = bool(causes.get("lead_pressure", False))
@@ -2581,13 +2586,14 @@ class Controls:
                 except Exception:
                     causes = None
 
-                # planner_zero 강제 킥 라벨 시 accel 상향
+                # planner_zero면 킥 한 번 더 상향
                 try:
                     if causes is not None:
                         dom = causes.get("dominant", "unknown")
                         if dom == "planner_zero":
                             STALL_KICK_ACCEL_OPENROAD = 0.40  # m/s^2 기본 킥
                             accel_capped = max(accel_capped, STALL_KICK_ACCEL_OPENROAD)
+
                             ui_status = "planner_zero_kick"
                             snap["capped"] = float(accel_capped)
                             snap["ui_status"] = ui_status
@@ -2602,7 +2608,7 @@ class Controls:
                 if causes is not None:
                     rec["causes"] = causes
 
-                # 사람 읽기 좋은 절대 시각(로컬)
+                # 보기 좋은 로컬 시각
                 try:
                     rec["ts_event"] = datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
                 except Exception:
@@ -2624,6 +2630,7 @@ class Controls:
 
                 _stall_write("accel_zero_causes.jsonl", rec)
 
+            # stall 세션 종료
             if getattr(self, "_stall_active", False) and not stall_now_log:
                 dur = max(0.0, now_s - (getattr(self, "_stall_t0", now_s)))
                 rec = dict(snap)
@@ -2648,8 +2655,9 @@ class Controls:
                 self._stall_t0 = -1.0
                 self._stall_log_dir = None
 
-            # ===================== [STALL RECOVERY: 멍때림 즉시 회복] =====================
-            # kick_eligible → 이제 플래너 의지 뿐 아니라 운전자 의지(pedal_dead_openroad)도 포함
+        # ===================== [STALL RECOVERY / FORCE DRIVE / PEDAL PRIORITY] =====================
+
+        # near_zero_accel = accel_capped가 사실상 0 근처?
         try:
             near_zero_accel = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
         except Exception:
@@ -2667,7 +2675,7 @@ class Controls:
                         getattr(self, "downhill_effective", False) or
                         getattr(self, "_under_asst_on", False) or
                         bool(getattr(self, "_go_after_lead_active", False)) or
-                        bool(pedal_dead_openroad)  # ★ 운전자가 밟고 있는데도 안 나가면 강제 진입
+                        bool(pedal_dead_openroad)  # ★ 운전자가 밟는데 안 나가면 무조건 킥
                 )
         )
 
@@ -2732,6 +2740,7 @@ class Controls:
             self._stall_kick_active = False
             self._stall_kick_floor_eff = 0.0
 
+        # 속도대역별 더 디테일한 킥 파라미터 (저속/중속 전용 테이블 있으면 여기 덮어씀)
         if v_kph <= STALL_KICK_MIN_SPEED:
             kick_debounce = STALL_KICK_DEBOUNCE_LOW
             kick_window = STALL_KICK_WINDOW_LOW
@@ -2751,6 +2760,7 @@ class Controls:
         if not hasattr(self, "_stall_kick_active"):
             self._stall_kick_active = False
 
+        # 디바운스 무장
         if kick_eligible:
             if self._stall_kick_t0 < 0.0:
                 self._stall_kick_t0 = now_s
@@ -2782,7 +2792,7 @@ class Controls:
         # ============================================================
         # [COMMA PEDAL FLOOR OVERRIDE]
         # 운전자가 밟고 있으면 accel이 0 근처로 눌린 채로 버티지 못하게 바닥을 깔아준다.
-        # pedal_dead_openroad면 speed_err_now 작아도 즉시 개입
+        # pedal_dead_openroad면 속도오차 작아도 즉시 개입
         # ============================================================
         try:
             pedal_pct = float(getattr(self, "comma_pedal_target_pct", 0))
@@ -2795,7 +2805,7 @@ class Controls:
 
         need_push = (
                 (speed_err_now > 0.5) or
-                bool(pedal_dead_openroad)  # ★ 목표속도랑 거의 같아도, 운전자가 "가자"고 했으면 민다
+                bool(pedal_dead_openroad)  # 목표속도 거의 맞아도 운전자가 "가자"고 강하게 요구하면 민다
         )
 
         if (not brake_pedal) and need_push:
@@ -2807,14 +2817,14 @@ class Controls:
             elif pedal_pct >= 20.0:
                 pedal_floor = 0.15
 
-            # 페달 먹통 상황이면 최소 플로어를 조금 더 확실하게
+            # 페달 먹통 상황이면 최소 플로어 좀 더 강하게
             if pedal_dead_openroad:
                 if v_kph >= 20.0:
                     pedal_floor = max(pedal_floor, 0.25)
                 else:
                     pedal_floor = max(pedal_floor, 0.20)
 
-            # 저속( <10km/h )에선 너무 튀지 않게 상한 완화
+            # 저속(<10km/h)에서는 너무 튀지 않게 상한 완화
             if v_kph < 10.0:
                 pedal_floor = min(pedal_floor, 0.25)
 
@@ -2832,13 +2842,25 @@ class Controls:
                     pass
 
         # ---------- APPLY ----------
+        # (launch 동안만) 양(+)가속 상한을 살짝 개방 (하드 맥스는 지킴)
         try:
-            a_pos_max = min(STALL_A_POS_HARD_MAX,
-                            a_pos_max * max(1.0, locals().get("pos_cap_gain", 1.0)))
+            a_pos_max = min(
+                STALL_A_POS_HARD_MAX,
+                a_pos_max * max(1.0, locals().get("pos_cap_gain", 1.0))
+            )
         except NameError:
             pass
 
-        # 최종 accel 적용. force_drive_mode면 accel_capped 이미 위에서 올렸음
+        # pedal_dead_openroad이면 마지막 순간에도 한 번 더 바닥/상한 확보해서
+        # clamp에서 숨 안 막히게 (최종 안전 밑줄)
+        if pedal_dead_openroad and not brake_pedal:
+            try:
+                a_pos_max = max(a_pos_max, 1.10)
+            except Exception:
+                pass
+            accel_capped = max(accel_capped, 0.30)
+
+        # 최종 accel 적용 (force_drive_mode면 accel_capped 이미 위에서 올려놨음)
         actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
 
         # --- ANTI-BUMP @ ≤20 kph: 근접/브레이크 시 +가속 금지
@@ -2851,7 +2873,8 @@ class Controls:
             _dr = float(d_rel) if d_rel is not None else None
             _tr = float(tr_s) if tr_s is not None else None
             _ttc = (_dr / (-_vr)) if (
-                    _has_lead and _vr is not None and _dr is not None and _vr < 0.0 and (-_vr) > 0.1) else None
+                    _has_lead and _vr is not None and _dr is not None and _vr < 0.0 and (-_vr) > 0.1
+            ) else None
             near_lead_close = bool(_has_lead and (
                     (_ttc is not None and _ttc < 2.5) or
                     (_dr is not None and _tr is not None and _dr < max(0.5, 0.95 * _tr))
@@ -2862,7 +2885,7 @@ class Controls:
         anti_bump_block = (
                 (v_kph <= LOW_SPEED_ANTI_BUMP_KPH) and
                 (brake_pedal or near_lead_close) and
-                (not pedal_dead_openroad)  # ★ 운전자 강한 의지로 출발 중이면 유령리드에 의해 0으로 덮어쓰지 말자
+                (not pedal_dead_openroad)  # ★ 운전자 강한 의지(pedal_dead)면 유령리드로 accel=0 못 만들게
         )
 
         if anti_bump_block:
@@ -2880,13 +2903,12 @@ class Controls:
         if brake_pedal and actuators.accel > 0.0:
             actuators.accel = 0.0
 
+        # 상태 저장
         self._accel_prev = float(actuators.accel)
         self._v_prev_kph = float(v_kph)
         self._eb_state_prev = bool(engine_brake_on)
 
-        # 외부/다른 모듈에서 읽을 수 있게 전달:
-        # - 열린 도로 stall_demand_openroad
-        # - 운전자 페달 먹통 pedal_dead_openroad
+        # 외부/다른 모듈에서도 볼 수 있게
         self.stallDemandOpenroad = bool(stall_demand_openroad or pedal_dead_openroad)
 
     # ========================= EB 함수 종료 ================================= #
