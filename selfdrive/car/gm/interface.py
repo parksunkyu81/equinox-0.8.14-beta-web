@@ -192,22 +192,50 @@ class CarInterface(CarInterfaceBase):
         # ------------------------------
         # Longitudinal PID Tuning (1~40km/h +10%, 40~100km/h -10%)
         # ------------------------------
-        # longitudinal
-        # GPT recommand code
-        # 가속감이 줄어들고, 더 부드러운 가속 및 감속이 가능해지며, 연비가 개선
-        ret.longitudinalTuning.kpBP = [0., 5. * CV.KPH_TO_MS, 10. * CV.KPH_TO_MS, 20. * CV.KPH_TO_MS,
-                                       30. * CV.KPH_TO_MS, 50. * CV.KPH_TO_MS, 60. * CV.KPH_TO_MS,
-                                       80. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        # ret.longitudinalTuning.kpV = [0.86, 0.79, 0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4]  # Reduced kpV values for smoother acceleration
-        ret.longitudinalTuning.kpV = [0.81, 0.75, 0.67, 0.62, 0.57, 0.52, 0.47, 0.43, 0.39]
+        ret.longitudinalTuning.kpBP = [
+            0.,
+            5. * CV.KPH_TO_MS,
+            10. * CV.KPH_TO_MS,
+            20. * CV.KPH_TO_MS,
+            30. * CV.KPH_TO_MS,
+            40. * CV.KPH_TO_MS,
+            50. * CV.KPH_TO_MS,
+            60. * CV.KPH_TO_MS,
+            70. * CV.KPH_TO_MS,
+            80. * CV.KPH_TO_MS,
+            90. * CV.KPH_TO_MS,
+            100. * CV.KPH_TO_MS,
+            110. * CV.KPH_TO_MS,
+            130. * CV.KPH_TO_MS
+        ]
+
+        ret.longitudinalTuning.kpV = [
+            0.79,  # 0
+            0.77,  # 5
+            0.73,  # 10
+            0.66,  # 20
+            0.59,  # 30
+            0.53,  # 40
+            0.46,  # 50 (원래값 유지)
+            0.43,  # 60
+            0.41,  # 70
+            0.38,  # 80
+            0.36,  # 90
+            0.34,  # 100
+            0.32,  # 110
+            0.30  # 130
+        ]
+
+        # ki는 유지 (원하시면 같은 비율로 미세조정 가능)
         ret.longitudinalTuning.kiBP = [0., 25. * CV.KPH_TO_MS, 130. * CV.KPH_TO_MS]
-        # ret.longitudinalTuning.kiV = [0.18, 0.13, 0.1]  # [0.1, 0.075, 0.05] Ki 값을 높이면 시스템이 오차를 빠르게 보상하려고 하여 반응이 빨라짐
-        ret.longitudinalTuning.kiV = [0.16, 0.12, 0.08]
-        ret.longitudinalActuatorDelayLowerBound = 0.05  # 값을 줄이면 액츄에이터의 지연시간이 감소하여 보다 빠른 응답
+        ret.longitudinalTuning.kiV = [0.14, 0.11, 0.072]
+
+        ret.longitudinalActuatorDelayLowerBound = 0.05
         ret.longitudinalActuatorDelayUpperBound = 0.1
 
+        # 기타
         ret.steerLimitTimer = 0.4
-        ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz instead of standard 20Hz
+        ret.radarTimeStep = 0.0667  # GM radar runs at 15Hz
 
         return ret
 
@@ -341,18 +369,18 @@ class CarInterface(CarInterfaceBase):
         #  이건 GM ACC 쪽이 가속을 다시 물도록 강제로 "재-arming" 시키는 효과를 노림.
         #  (동일 프레임 내 토글이라도 우리 측 state에선 의도대로 반영됨)
         # ------------------------------------------------------------
-        #try:
-        #    stall_flag = bool(getattr(self.controlsState, "stallDemandOpenroad", False))
-        #    print('stall_flag ================ : ', stall_flag)
-        #except Exception:
-        #    stall_flag = False
+        try:
+            stall_flag = bool(getattr(self.controlsState, "stallDemandOpenroad", False))
+            print('stall_flag ================ : ', stall_flag)
+        except Exception:
+            stall_flag = False
 
-        #if stall_flag and ret.cruiseState.enabled and self.CS.adaptive_Cruise:
+        if stall_flag and ret.cruiseState.enabled and self.CS.adaptive_Cruise:
             # 한 프레임 안에서 강제 토글
-        #    self.CS.adaptive_Cruise = False
+            self.CS.adaptive_Cruise = False
             #self.CS.adaptive_Cruise = True
             # enable_lkas 는 그대로 True 유지 (차선유지 끊지 않음)
-        #    self.CS.enable_lkas = True
+            self.CS.enable_lkas = True
         # ------------------------------------------------------------
 
         ###
