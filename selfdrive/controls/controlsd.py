@@ -2348,102 +2348,16 @@ class Controls:
             # speed_err_th:
             #   1 km/h 또는 목표속도의 2% 중 더 큰 값으로 문턱을 둬서
             #   고속 순항 중 약간의 오차로는 멍때림으로 안 찍히게 함
-            #speed_err_th = max(1.0, 0.02 * float(v_target_kph or 0.0))
-            #stall_demand_openroad = (
-            #    (v_target_kph is not None) and
-            #    (speed_err is not None) and
-            #    (speed_err > speed_err_th) and
-            #    (v_kph > 5.0) and
-            #    (not brake_pedal)
-            #)
-            #self.stallDemandOpenroad = bool(stall_demand_openroad)
-
-            # ===================== [ ACCEL RESUME BOOST TUNING CONST ] =====================
-            # 오픈로드에서 "이제 가야 하는데 아직도 멍때림" 상태(stall_demand_openroad = True)일 때만 쓰는 부스트.
-            #
-            # 1) jerk 완화(초기 재가속 응답 빨리 올리기)
-            #    - jerk_max(가속 변화율 상한)을 최소 이 값까지 끌어올린다.
-            #    - jerk_floor(바닥 jerk)도 살짝 올려서 accel slewing이 너무 느리게 시작하지 않게 한다.
-            RESUME_JERK_MAX_MIN = 1.8  # m/s^3 이상은 허용해줘. (보통 ~1.0~1.2였던 것보다 적극적)
-            RESUME_JERK_FLOOR_MIN = 1.2  # m/s^3. 너무 낮은 jerk_floor면 accel이 천천히만 기어오르므로 바닥을 올림.
-
-            # 2) 킥 가속 바닥
-            #    - planner_zero(플래너가 0 가속이라고 주장)인데 stall_demand_openroad도 True이면
-            #      최소 가속 바닥을 더 세게 준다.
-            STALL_KICK_ACCEL_OPENROAD_STRONG = 0.60  # m/s^2, 기본 0.40보다 세게. (≈2.16 km/h/s 정도)
-
-            # 3) EB 해제 조건
-            #    - EB(엔진브레이크/감속 끌기) 잔류가 켜져 있으면 초반 1~2초 동안 가속이 너무 굼뜸.
-            #      stall_demand_openroad면 EB를 강제로 내려줌.
-            #    - 이때 기록용 타임스탬프를 남겨서 UI나 로그에서 "우리가 EB 강제해제했다" 흔적 볼 수 있게 함.
-
-            # ------------------------------------------------------------
-            # "진짜 멍때림"만 잡기 위한 조건 강화
-            #
-            # 목적:
-            #  - 순간적인 살짝 딜레이(0.2~0.5s)는 무시
-            #  - 차가 이미 굴러가고 있는데(정지 출발 아님)
-            #    크루즈 목표 대비 분명히 뒤쳐져 있고,
-            #    플래너/롱컨이 가속을 거의 안 주고(≈0),
-            #    운전자가 브레이크로 막는 것도 아닌 상태가
-            #    일정 시간 이상(예: 1.2초) 지속될 때만 True
-            #
-            # 요구 입력 신호(이미 위에서 계산했다고 가정):
-            #   v_target_kph : 크루즈/타겟 속도 (float or None)
-            #   v_kph        : 현재 속도
-            #   speed_err    : v_target_kph - v_kph
-            #   brake_pedal  : 실제 브레이크 페달 밟음 여부
-            #   accel_capped    : accel_capped는 scaled_accel → accel_slewed → (a_pos/a_neg, coast 제한 등) caps까지 거친 최종 명령
-            #   eb_effective_on : 엔진브레이크 유지 중인지(감속 의도) 플래그
-            #
-            # 파라미터:
-            STALL_MIN_V_KPH        = 8.0    # 이 속도 이하는 "출발/크리프" 취급 -> 멍때림으로 안 본다
-            STALL_SPEED_ERR_ABS_K  = 1.0    # 최소 1 km/h 이상 차이
-            STALL_SPEED_ERR_PCT    = 0.02   # 또는 타겟의 2% 이상 차이
-            STALL_ACCEL_NEAR_ZERO  = 0.05   # m/s^2 이하이면 사실상 엑셀 안 밟는다고 간주
-            STALL_MIN_HOLD_S       = 1.2    # 연속 유지 시간 문턱
-
-            # 1) 속도 차이가 '충분히 크다'는 문턱 (고속일수록 더 엄격)
-            speed_err_th = max(STALL_SPEED_ERR_ABS_K,
-                               STALL_SPEED_ERR_PCT * float(v_target_kph or 0.0))
-
-            # 2) "지금 프레임에서 멍때리는 중인가?" (raw 플래그)
-            stall_now_openroad_raw = (
-                # 타겟 속도가 존재하고
-                (v_target_kph is not None) and
-                # 타겟보다 확실히 느리고
-                (speed_err is not None) and
-                (speed_err > speed_err_th) and
-                # 이미 어느 정도 굴러가고 있어야 함 (완전 정지/크리프 제외)
-                (v_kph > STALL_MIN_V_KPH) and
-                # 내가 브레이크로 막고 있는 게 아니어야 함
-                (not brake_pedal) and
-                # 롱컨이 실제로 가속을 거의 안 주는 중이어야 진짜 멍때림
-                (abs(accel_capped) <= STALL_ACCEL_NEAR_ZERO) and
-                # 엔진브레이크(감속 의도) 유지 중이면 의도적으로 안 밟는 거라 제외
-                (not eb_effective_on)
+            speed_err_th = max(1.0, 0.02 * float(v_target_kph or 0.0))
+            stall_demand_openroad = (
+                    (v_target_kph is not None) and
+                    (speed_err is not None) and
+                    (speed_err > speed_err_th) and
+                    (v_kph > 5.0) and
+                    (not brake_pedal)
             )
 
-            # 3) 시간 게이트 (히스테리시스)
-            #    stall_now_openroad_raw가 연속으로 STALL_MIN_HOLD_S 이상 유지될 때만
-            #    stall_demand_openroad를 True로 승격.
-            now_s = sec_since_boot()
-
-            if stall_now_openroad_raw:
-                # 타이머 시작 (최초 진입 시각 기록)
-                if not hasattr(self, "_stall_or_t0") or (self._stall_or_t0 < 0.0):
-                    self._stall_or_t0 = now_s
-            else:
-                # 조건 깨지면 타이머 리셋
-                self._stall_or_t0 = -1.0
-
-            hold_ok = (
-                hasattr(self, "_stall_or_t0") and
-                (self._stall_or_t0 >= 0.0) and
-                ((now_s - self._stall_or_t0) >= STALL_MIN_HOLD_S)
-            )
-
-            stall_demand_openroad = bool(hold_ok)
+            self.stallDemandOpenroad = bool(stall_demand_openroad)
 
             # === RESUME BOOST TRIGGER =========================================
             # stall_demand_openroad = True 라는 건
