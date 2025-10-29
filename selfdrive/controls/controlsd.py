@@ -2408,22 +2408,31 @@ class Controls:
             speed_err_th = max(STALL_SPEED_ERR_ABS_K,
                                STALL_SPEED_ERR_PCT * float(v_target_kph or 0.0))
 
-            # 2) "지금 프레임에서 멍때리는 중인가?" (raw 플래그)
+            # 2) "지금 프레임에서 진짜 멍때리는 중인가?" (raw 플래그)
+            #
+            # 기존 구현은 마지막 줄에 `(not eb_effective_on)`가 있었음.
+            # 그 결과 EB/eco-stick이 붙어있는 상태면 stall_now_openroad_raw 가
+            # 항상 False로 깨져서 타이머(_stall_or_t0)가 매 프레임 리셋되는 버그가 있었고,
+            # 결국 stall_demand_openroad가 절대 True가 안 돼서
+            # EB를 강제로 풀어주는 복구 루틴까지 못 들어갔음.  ← 가속 안 되는 원인
+            #
+            # 교착을 끊기 위해 eb_effective_on 여부로는 막지 않는다.
+            # 대신 gap_coast_on(저속에서 앞차랑 널널하게 따라가느라 일부러 코스팅하는 모드)
+            # 인 경우만 제외해서 오발 킥을 막는다.  gap_coast_on은 저속/거리 여유 상황에서만 True다. :contentReference[oaicite:5]{index=5}
             stall_now_openroad_raw = (
-                # 타겟 속도가 존재하고
-                    (v_target_kph is not None) and
-                    # 타겟보다 확실히 느리고
-                    (speed_err is not None) and
-                    (speed_err > speed_err_th) and
-                    # 이미 어느 정도 굴러가고 있어야 함 (완전 정지/크리프 제외)
-                    (v_kph > STALL_MIN_V_KPH) and
-                    # 내가 브레이크로 막고 있는 게 아니어야 함
-                    (not brake_pedal) and
-                    # 롱컨이 실제로 가속을 거의 안 주는 중이어야 진짜 멍때림
-                    (abs(accel_capped) <= STALL_ACCEL_NEAR_ZERO) and
-                    # 엔진브레이크(감속 의도) 유지 중이면 의도적으로 안 밟는 거라 제외
-                    (not eb_effective_on)
+                (v_target_kph is not None) and
+                (speed_err is not None) and
+                (speed_err > speed_err_th) and
+                (v_kph > STALL_MIN_V_KPH) and
+                (not brake_pedal) and
+                (abs(accel_capped) <= STALL_ACCEL_NEAR_ZERO)
             )
+
+            # 저속 gap-coast 상황(일부러 코스팅 유지)은 멍때림으로 취급하지 않는다.
+            if gap_coast_on:
+                stall_now_openroad_raw = False
+
+            print('[step-1/6] stall_now_openroad_raw ========== : ', stall_now_openroad_raw)
 
             # 3) 시간 게이트 (히스테리시스)
             #    stall_now_openroad_raw가 연속으로 STALL_MIN_HOLD_S 이상 유지될 때만
@@ -2434,15 +2443,23 @@ class Controls:
                 # 타이머 시작 (최초 진입 시각 기록)
                 if not hasattr(self, "_stall_or_t0") or (self._stall_or_t0 < 0.0):
                     self._stall_or_t0 = now_s
+                    print('[step2/6] 타이머 시작 (최초 진입 시각 기록) ========== : ', self._stall_or_t0)
             else:
                 # 조건 깨지면 타이머 리셋
                 self._stall_or_t0 = -1.0
+                print('[step2/6] 조건 깨지면 타이머 리셋 ========== : ', self._stall_or_t0)
+
+            print('[step-3/6] stall 감지 타이머가 언제 시작됐는지 ========== : ', hasattr(self, "_stall_or_t0"))
+            print('[step-4/6] 멍때림 타이머를 갖고 있나 ========== : ', self._stall_or_t0 >= 0.0)
+            print('[step-5/6] 지금까지 몇 초 동안 계속 멍때림 상태였냐 ========== : ', (now_s - self._stall_or_t0) >= STALL_MIN_HOLD_S)
 
             hold_ok = (
                     hasattr(self, "_stall_or_t0") and
                     (self._stall_or_t0 >= 0.0) and
                     ((now_s - self._stall_or_t0) >= STALL_MIN_HOLD_S)
             )
+
+            print('[step-6/6] 정말로 일정 시간 이상 가속 안 하고 멍때리고 있다 ========== : ', hold_ok)
 
             stall_demand_openroad = bool(hold_ok)
             self.stallDemandOpenroad = bool(stall_demand_openroad)
