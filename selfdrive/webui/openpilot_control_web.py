@@ -2805,19 +2805,23 @@ def decide_params_from_traffic(tr):
     df = 1.0 + (df - 1.0) * df_scale
 
     # (4) 전역 시프트/게인 + 성향
-    #minTR += clip(P.get("TmapMinTRShift",-0.25), -0.20, 0.20)
-    df     = 1.0 + (df-1.0)*clip(P.get("TmapGdfGain",1.18), 0.80, 1.30)
-    ag = int(clip(P.get("TmapAggrBias",1), -2, 2))
+    #
+    #  minTR은 먼저 “기본 차간시간(sec)”으로 계산된 다음,
+    # (1) TmapMinTRShift로 일정 초 만큼 평행 이동하고,
+    # (2) TmapAggrBias로 퍼센트 스케일을 더 줄이거나 늘려서
+    # 최종 최소 추종 시간 간격이 결정돼.
+    #
+    # TmapMinTRShift: ±0.40초 한도 안에서 그냥 더하고 빼는 절대 보정
+    # TmapAggrBias: -2~+2 단계, 단계당 약 4%씩 minTR을 곱으로 조정하는 상대 보정 (공격적일수록 짧아짐)
+    # “교통 막힘/끼어듦 심함”이면 minTR이 눈에 띄게 깎여서 차가 더 바짝 따라 붙으려고 하고, 한산/여유 상황이면 반대로 살짝 늘어.
 
-    #if ag != 0:
-    #    k = 0.04*ag
-    #    minTR *= (1.0 - k)
-    #    df = 1.0 + (df-1.0)*(1.0 + 0.15*ag)
-
+    minTR += clip(P.get("TmapMinTRShift", -0.25), -0.40, 0.40)
+    df = 1.0 + (df - 1.0) * clip(P.get("TmapGdfGain", 1.18), 0.80, 1.30)
+    ag = int(clip(P.get("TmapAggrBias", 1), -2, 2))
     if ag != 0:
-        df = 1.0 + (df-1.0)*(1.0 + 0.15*ag)
-
-
+        k = 0.04 * ag
+        minTR *= (1.0 - k)
+        df = 1.0 + (df - 1.0) * (1.0 + 0.15 * ag)
 
     # (5) 고속 구간 과도 코스팅 방지
     if is_hw and speed_ok and speed >= 110 and cong <= 1:
