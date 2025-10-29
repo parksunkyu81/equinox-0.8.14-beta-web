@@ -858,10 +858,10 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     QString ebText;
     if (forceAccelZero) {
       ebText = "EB: ON";
+    } else if (!forceAccelZero) {
+      ebText = "EB: OFF";
     } else if (stallDemandOpenroad) {
       ebText = "ACCEL: 0";
-    } else {
-      ebText = "EB: OFF";
     }
 
 
