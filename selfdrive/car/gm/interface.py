@@ -378,7 +378,7 @@ class CarInterface(CarInterfaceBase):
         if stall_flag and ret.cruiseState.enabled and self.CS.adaptive_Cruise:
             # 한 프레임 안에서 강제 토글
             self.CS.adaptive_Cruise = False
-            self.CS.adaptive_Cruise = True
+            #self.CS.adaptive_Cruise = True
             # enable_lkas 는 그대로 True 유지 (차선유지 끊지 않음)
             self.CS.enable_lkas = True
         # ------------------------------------------------------------

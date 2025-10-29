@@ -2383,92 +2383,112 @@ class Controls:
 
             self.stallDemandOpenroad = bool(stall_demand_openroad)"""
 
-            # ------------------------------------------------------------
-            # "진짜 멍때림"만 잡기 위한 조건 강화
             #
-            # 목적:
-            #  - 순간적인 살짝 딜레이(0.2~0.5s)는 무시
-            #  - 차가 이미 굴러가고 있는데(정지 출발 아님)
-            #    크루즈 목표 대비 분명히 뒤쳐져 있고,
-            #    플래너/롱컨이 가속을 거의 안 주고(≈0),
-            #    운전자가 브레이크로 막는 것도 아닌 상태가
-            #    일정 시간 이상(예: 1.2초) 지속될 때만 True
+            # --- STALL / 멍때림 감지 (개선버전) ---
             #
-            # 요구 입력 신호(이미 위에서 계산했다고 가정):
-            #   v_target_kph : 크루즈/타겟 속도 (float or None)
-            #   v_kph        : 현재 속도
-            #   speed_err    : v_target_kph - v_kph
-            #   brake_pedal  : 실제 브레이크 페달 밟음 여부
-            #   accel_capped    : accel_capped는 scaled_accel → accel_slewed → (a_pos/a_neg, coast 제한 등) caps까지 거친 최종 명령
-            #   eb_effective_on : 엔진브레이크 유지 중인지(감속 의도) 플래그
+            # 목표:
+            #  1) 신호출발/저속(2~6 km/h)에서도 "안 나감"을 잡는다.
+            #  2) gap_coast_on 때문에 매 프레임 리셋되는 문제를 완화한다.
+            #  3) hold_ok가 한 번 True가 되면 짧게라도 래치해서
+            #     복구 킥(가속 바닥 / EB해제)이 확실히 실행되게 한다.
+            #  4) v_target_kph / speed_err가 애매한 planner_zero 상황도 커버한다.
             #
-            # 파라미터:
-            STALL_MIN_V_KPH = 8.0  # 이 속도 이하는 "출발/크리프" 취급 -> 멍때림으로 안 본다
-            STALL_SPEED_ERR_ABS_K = 1.0  # 최소 1 km/h 이상 차이
-            STALL_SPEED_ERR_PCT = 0.02  # 또는 타겟의 2% 이상 차이
-            STALL_ACCEL_NEAR_ZERO = 0.05  # m/s^2 이하이면 사실상 엑셀 안 밟는다고 간주
-            STALL_MIN_HOLD_S = 1.2  # 연속 유지 시간 문턱
 
-            # 1) 속도 차이가 '충분히 크다'는 문턱 (고속일수록 더 엄격)
-            speed_err_th = max(STALL_SPEED_ERR_ABS_K,
-                               STALL_SPEED_ERR_PCT * float(v_target_kph or 0.0))
+            STALL_MIN_V_KPH        = 2.0   # 기존 8.0 → 2.0 : 정지 직후의 진짜 "멍때림"도 감지
+            STALL_SPEED_ERR_ABS_K  = 1.0   # 최소 1 km/h 이상 차이
+            STALL_SPEED_ERR_PCT    = 0.02  # 또는 타겟의 2% 이상 차이
+            STALL_ACCEL_NEAR_ZERO  = 0.05  # m/s^2 이하이면 사실상 엑셀 안 밟는다고 간주
+            STALL_MIN_HOLD_S       = 1.2   # 연속 유지 시간 문턱
+            STALL_LATCH_KEEP_S     = 2.0   # 한 번 멍때림으로 인정하면 최소 이 시간은 강제 킥 허용
 
-            # 2) "지금 프레임에서 진짜 멍때리는 중인가?" (raw 플래그)
-            #
-            # 기존 구현은 마지막 줄에 `(not eb_effective_on)`가 있었음.
-            # 그 결과 EB/eco-stick이 붙어있는 상태면 stall_now_openroad_raw 가
-            # 항상 False로 깨져서 타이머(_stall_or_t0)가 매 프레임 리셋되는 버그가 있었고,
-            # 결국 stall_demand_openroad가 절대 True가 안 돼서
-            # EB를 강제로 풀어주는 복구 루틴까지 못 들어갔음.  ← 가속 안 되는 원인
-            #
-            # 교착을 끊기 위해 eb_effective_on 여부로는 막지 않는다.
-            # 대신 gap_coast_on(저속에서 앞차랑 널널하게 따라가느라 일부러 코스팅하는 모드)
-            # 인 경우만 제외해서 오발 킥을 막는다.  gap_coast_on은 저속/거리 여유 상황에서만 True다. :contentReference[oaicite:5]{index=5}
+            now_s = sec_since_boot()
+
+            # (1) 속도차 임계값 계산 (타깃이 있을 때만 의미)
+            speed_err_th = max(
+                STALL_SPEED_ERR_ABS_K,
+                STALL_SPEED_ERR_PCT * float(v_target_kph or 0.0)
+            )
+
+            # (2) 일반적인 "뒤쳐지고 있는데 안 밟음" 케이스
             stall_now_openroad_raw = (
                 (v_target_kph is not None) and
                 (speed_err is not None) and
-                (speed_err > speed_err_th) and
+                (speed_err > speed_err_th) and           # 충분히 뒤쳐짐
+                (v_kph > STALL_MIN_V_KPH) and             # 그냥 완전 정지는 제외(2km/h 미만은 제외)
+                (not brake_pedal) and                     # 운전자가 막고 있는 게 아님
+                (abs(accel_capped) <= STALL_ACCEL_NEAR_ZERO)  # 가속 거의 0
+            )
+
+            # (3) planner_zero / 목표속도 불명 but 진짜 나가야 하는데 안 나감
+            #     (예: 신호 풀렸는데 accel=0으로 얼어붙음)
+            # intent_go_flag / go_window / city_launch_window 같은
+            # "지금 출발해야 해" 류 신호가 이미 위쪽 로직에 있다면 활용.
+            stall_now_planner_zero_raw = (
                 (v_kph > STALL_MIN_V_KPH) and
                 (not brake_pedal) and
-                (abs(accel_capped) <= STALL_ACCEL_NEAR_ZERO)
+                (abs(accel_capped) <= STALL_ACCEL_NEAR_ZERO) and
+                (
+                    getattr(self, "_go_after_lead_active", False) or
+                    getattr(self, "_city_launch_window", False) or
+                    getattr(self, "_intent_go_flag", False) or
+                    getattr(self, "_stall_force_go_window", False)
+                )
             )
 
-            # 저속 gap-coast 상황(일부러 코스팅 유지)은 멍때림으로 취급하지 않는다.
-            if gap_coast_on:
-                stall_now_openroad_raw = False
+            stall_now_raw_any = (stall_now_openroad_raw or stall_now_planner_zero_raw)
 
-            print('[step-1/6] 지금 프레임에서 진짜 멍때리는 중인가 (stall_now_openroad_raw) ========== : ',
-                  stall_now_openroad_raw)
+            # (4) gap_coast_on은 "저속 완전 여유 추종이라 일부러 안 밟는 중"일 때만 예외로 쳐서 오발 킥 방지.
+            #     고속이나 교통 풀리는 타이밍까지 무조건 면제하면 항상 리셋돼서 교착을 못 푼다.
+            if gap_coast_on and (v_kph < 25.0):
+                stall_now_raw_any = False
 
-            # 3) 시간 게이트 (히스테리시스)
-            #    stall_now_openroad_raw가 연속으로 STALL_MIN_HOLD_S 이상 유지될 때만
-            #    stall_demand_openroad를 True로 승격.
-            now_s = sec_since_boot()
+            # --- 디버그 출력 ---
+            print('[stall] raw_openroad=', stall_now_openroad_raw,
+                  ' planner_zero=', stall_now_planner_zero_raw,
+                  ' after_gap_coast=', stall_now_raw_any)
 
-            if stall_now_openroad_raw:
-                # 타이머 시작 (최초 진입 시각 기록)
+            # (5) 히스테리시스 타이머 (_stall_or_t0)
+            if stall_now_raw_any:
+                # 타이머 시작 or 유지
                 if not hasattr(self, "_stall_or_t0") or (self._stall_or_t0 < 0.0):
                     self._stall_or_t0 = now_s
-                    print('[step-2/6] 타이머 시작 (최초 진입 시각 기록) ========== : ', self._stall_or_t0)
+                    print('[stall] timer start at', self._stall_or_t0)
             else:
-                # 조건 깨지면 타이머 리셋
-                self._stall_or_t0 = -1.0
-                print('[step-2/6] 조건 깨지면 타이머 리셋 ========== : ', self._stall_or_t0)
+                # stall_raw가 끊기면 즉시 리셋하지 않고,
+                # 이미 래치된 경우는 유지해줘야 한다.
+                if not getattr(self, "_stall_latched", False):
+                    self._stall_or_t0 = -1.0
 
-            print('[step-3/6] stall 감지 타이머가 언제 시작됐는지 ========== : ', hasattr(self, "_stall_or_t0"))
-            print('[step-4/6] 멍때림 타이머를 갖고 있나 ========== : ', self._stall_or_t0 >= 0.0)
-            print('[step-5/6] 지금까지 몇 초 동안 계속 멍때림 상태였냐 ========== : ',
-                  (now_s - self._stall_or_t0) >= STALL_MIN_HOLD_S)
-
+            # hold_ok: raw 상태가 STALL_MIN_HOLD_S 이상 연속으로 유지됐는지?
             hold_ok = (
-                    hasattr(self, "_stall_or_t0") and
-                    (self._stall_or_t0 >= 0.0) and
-                    ((now_s - self._stall_or_t0) >= STALL_MIN_HOLD_S)
+                hasattr(self, "_stall_or_t0") and
+                (self._stall_or_t0 >= 0.0) and
+                ((now_s - self._stall_or_t0) >= STALL_MIN_HOLD_S)
             )
 
-            print('[step-6/6] 정말로 일정 시간 이상 가속 안 하고 멍때리고 있다 ========== : ', hold_ok)
+            # (6) 래치 로직: 한 번 hold_ok 되면 일정 시간 동안은 유지
+            if hold_ok and not getattr(self, "_stall_latched", False):
+                self._stall_latched = True
+                self._stall_latched_t0 = now_s
+                print('[stall] LATCHED at', now_s)
 
-            stall_demand_openroad = bool(hold_ok)
+            stall_latch_alive = (
+                getattr(self, "_stall_latched", False) and
+                ((now_s - getattr(self, "_stall_latched_t0", now_s)) <= STALL_LATCH_KEEP_S)
+            )
+
+            # 래치 수명 끝났으면 자동 해제
+            if getattr(self, "_stall_latched", False) and not stall_latch_alive:
+                self._stall_latched = False
+
+            stall_demand_openroad = bool(hold_ok or stall_latch_alive)
+
+            # 디버그
+            print('[stall] hold_ok=', hold_ok,
+                  ' latch_alive=', stall_latch_alive,
+                  ' -> stall_demand_openroad=', stall_demand_openroad)
+
+            # 외부/다른 모듈에서 읽을 수 있게 전달
             self.stallDemandOpenroad = bool(stall_demand_openroad)
 
             # === RESUME BOOST TRIGGER =========================================
