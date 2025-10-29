@@ -2432,7 +2432,7 @@ class Controls:
             if gap_coast_on:
                 stall_now_openroad_raw = False
 
-            print('[step-1/6] stall_now_openroad_raw ========== : ', stall_now_openroad_raw)
+            print('[step-1/6] 지금 프레임에서 진짜 멍때리는 중인가 (stall_now_openroad_raw) ========== : ', stall_now_openroad_raw)
 
             # 3) 시간 게이트 (히스테리시스)
             #    stall_now_openroad_raw가 연속으로 STALL_MIN_HOLD_S 이상 유지될 때만
@@ -2443,11 +2443,11 @@ class Controls:
                 # 타이머 시작 (최초 진입 시각 기록)
                 if not hasattr(self, "_stall_or_t0") or (self._stall_or_t0 < 0.0):
                     self._stall_or_t0 = now_s
-                    print('[step2/6] 타이머 시작 (최초 진입 시각 기록) ========== : ', self._stall_or_t0)
+                    print('[step-2/6] 타이머 시작 (최초 진입 시각 기록) ========== : ', self._stall_or_t0)
             else:
                 # 조건 깨지면 타이머 리셋
                 self._stall_or_t0 = -1.0
-                print('[step2/6] 조건 깨지면 타이머 리셋 ========== : ', self._stall_or_t0)
+                print('[step-2/6] 조건 깨지면 타이머 리셋 ========== : ', self._stall_or_t0)
 
             print('[step-3/6] stall 감지 타이머가 언제 시작됐는지 ========== : ', hasattr(self, "_stall_or_t0"))
             print('[step-4/6] 멍때림 타이머를 갖고 있나 ========== : ', self._stall_or_t0 >= 0.0)
