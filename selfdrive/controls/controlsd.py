@@ -40,6 +40,11 @@ from selfdrive.car.gm.values import SLOW_ON_CURVES, MIN_CURVE_SPEED
 from selfdrive.controls.lib.dynamic_follow.df_manager import dfManager
 from math import copysign
 
+import datetime
+from datetime import timezone, timedelta
+
+KST = timezone(timedelta(hours=9))
+
 try:
   from .camera_lead_tracker import CameraLeadTracker   # package-relative
 except ImportError:
@@ -2637,7 +2642,7 @@ class Controls:
 
                 # 사람 읽기 좋은 절대 시각(로컬 시간)
                 try:
-                    rec["ts_event"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    rec["ts_event"] = datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
                 except Exception:
                     # 혹시 datetime 문제 나면 비워두되 필드는 남기자
                     rec["ts_event"] = None
