@@ -2367,7 +2367,7 @@ class Controls:
             STALL_SPEED_ERR_PCT = 0.02  # 목표속도 대비 %기준
             STALL_ACCEL_NEAR_ZERO = 0.10  # 0.05 → 0.10 : accel 0.1 m/s^2 이하 = 사실상 안감
             STALL_MIN_HOLD_S_ULTRA = 0.25  # 1.2 → 0.25 : 0.25초면 멍때림 인정
-            STALL_LATCH_KEEP_S = 3.0  # 2.0 → 3.0 : 한 번 걸리면 더 오래 유지해서 확실히 깨운다
+            STALL_LATCH_KEEP_S = 2.0  # 2.0 → 3.0 : 한 번 걸리면 더 오래 유지해서 확실히 깨운다
 
             # (1) 속도차 임계값
             speed_err_th = max(
@@ -3688,13 +3688,16 @@ class Controls:
                     actuators.accel *= 0.90  # 10% 감소
                     self.comma_pedal *= 0.90  # 10% 감소"""
 
+            # 액츄에이터 제한 적용
+            actuators.accel = clip(actuators.accel, -3.0, 2.0)
+
             # 호출부
-            self.apply_engine_brake_level(
-                actuators,
-                is_highway=bool(self.sm['roadLimitSpeed'].isHighway),
-                v_kph=float(CS.vEgo * 3.6),
-                dt=0.02
-            )
+            #self.apply_engine_brake_level(
+            #    actuators,
+            #    is_highway=bool(self.sm['roadLimitSpeed'].isHighway),
+            #    v_kph=float(CS.vEgo * 3.6),
+            #    dt=0.02
+            #)
             # [SAFETY-POST] 브레이크 신호가 있는 한, 어떤 경로로도 가속이 살아남지 못하게 2차 게이트
             if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:
                 actuators.accel = 0.0
