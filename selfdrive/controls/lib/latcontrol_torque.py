@@ -6,6 +6,7 @@ from selfdrive.controls.lib.latcontrol import LatControl, MIN_STEER_SPEED
 from selfdrive.controls.lib.pid import PIDController
 from selfdrive.controls.lib.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 from common.params import Params
+from math import copysign
 
 LOW_SPEED_X = [0, 5, 10, 20, 30]
 LOW_SPEED_Y = [15, 10, 0, 0, 5]
@@ -23,6 +24,45 @@ class LatControlTorque(LatControl):
         self.update_live_torque_params(CP.lateralTuning.torque.latAccelFactor,
                                        CP.lateralTuning.torque.latAccelOffset,
                                        CP.lateralTuning.torque.friction)
+
+        # ---- Corner boost 상태 (controlsd에서 내려줌) ----
+        # boost_allowed_lvl1 / lvl2:
+        #   True면 해당 레벨까지 조향 토크 한계를 풀어도 OK 라는 의미.
+        #   lvl2가 더 강함.
+        # boost_dir:
+        #   +1.0이면 우로 도는 코너, -1.0이면 좌로 도는 코너.
+        #   feedforward에 초반 "프리로드"를 줄 때 방향을 결정.
+        self.boost_allowed_lvl1 = False
+        self.boost_allowed_lvl2 = False
+        self.boost_dir = 0.0
+
+        # 저속 프리로드 모드:
+        #  - 깊은 조향까지는 안 열고
+        #  - 초입 반응용 프리로드/마찰 킥만 사용
+        self.low_speed_preload_allowed = False
+
+    def update_corner_boost_state(self,
+                                  lvl1: bool,
+                                  lvl2: bool,
+                                  lowspd: bool,
+                                  direction_sign: float) -> None:
+        """
+        controlsd 쪽에서 고속/지속 코너 판정 후 호출.
+
+        lvl1: 약 +30%까지 조향 토크/각 허용
+        lvl2: 약 +50%까지 조향 토크/각 허용
+        lowspd: 저속 코너 초입만 프리로드/마찰 킥을 넣어 굼뜸을 줄이고 싶을 때 True
+        direction_sign: +1(우), -1(좌), 0(없음)
+        """
+        self.boost_allowed_lvl1 = bool(lvl1)
+        self.boost_allowed_lvl2 = bool(lvl2)
+        self.low_speed_preload_allowed = bool(lowspd)
+
+        # 어느 모드든(고속 부스트든 저속 프리로드든) 방향성은 필요하다.
+        if (lvl1 or lvl2 or lowspd):
+            self.boost_dir = float(direction_sign)
+        else:
+            self.boost_dir = 0.0
 
     def update_live_torque_params(self, latAccelFactor, latAccelOffset, friction, totalBucketPoints=0):
         self.live_torque_params = {
@@ -88,8 +128,54 @@ class LatControlTorque(LatControl):
                 friction_compensation=True,
             )
 
+            # ===== Corner boost / Low-speed preload 적용부 =====   (2025-10-29 확장)
+            #
+            # case A) 고속/중고속 코너 부스트(boost_allowed_lvl1/lvl2):
+            #   - 목적: 램프/고속 커브에서 핸들을 더 깊게 더 빨리 물어주기
+            #   - 조치:
+            #       * feedforward에 비교적 큰 프리로드+마찰킥을 얹음
+            #       * steer_max(허용 토크/각)를 1.3x~1.5x로 확장
+            #
+            # case B) 저속 프리로드(low_speed_preload_allowed):
+            #   - 목적: 교차로/국도 저속 코너 초입 굼뜸 개선
+            #   - 조치:
+            #       * feedforward에만 소프트 프리로드/킥 추가
+            #       * steer_max는 기본값 그대로 (안전: 깊이까지 막 벌리지 않음)
+            #
+            steer_max_dynamic = float(self.steer_max)
+
+            if self.boost_allowed_lvl1 or self.boost_allowed_lvl2:
+                # 고속/중고속용 강한 킥
+                PRELOAD_TORQUE = 0.08  # 비교적 큰 초기 물림
+                FRICTION_KICK = 0.05  # EPS 스틱션 깨기
+                ff += copysign(PRELOAD_TORQUE + FRICTION_KICK, self.boost_dir)
+
+                if self.boost_allowed_lvl2:
+                    steer_max_dynamic *= 1.5
+                elif self.boost_allowed_lvl1:
+                    steer_max_dynamic *= 1.3
+
+                # 과격 폭주 방지: 절대 1.5배 이상은 금지
+                steer_max_dynamic = min(steer_max_dynamic, self.steer_max * 1.5)
+
+            elif self.low_speed_preload_allowed:
+                # 저속 프리로드 전용: 깊이 풀지 말고 초입만 밀어준다
+                PRELOAD_TORQUE_LO = 0.04  # 더 부드러운 스타트
+                FRICTION_KICK_LO = 0.02  # 살짝만 스틱션 깨기
+                ff += copysign(PRELOAD_TORQUE_LO + FRICTION_KICK_LO, self.boost_dir)
+
+                # steer_max_dynamic 그대로 self.steer_max 유지
+                steer_max_dynamic = float(self.steer_max)
+
+            # PID 토크 한계를 (동적 steer_max_dynamic) 기준으로 반영
+            self.pid.pos_limit = steer_max_dynamic
+            self.pid.neg_limit = -steer_max_dynamic
+
             freeze_integrator = steer_limited or CS.steeringPressed or CS.vEgo < 5
-            output_torque = self.pid.update(pid_log.error, feedforward=ff, speed=CS.vEgo, freeze_integrator=freeze_integrator)
+            output_torque = self.pid.update(pid_log.error,
+                                            feedforward=ff,
+                                            speed=CS.vEgo,
+                                            freeze_integrator=freeze_integrator)
 
             pid_log.active = True
             pid_log.p = self.pid.p
@@ -99,8 +185,12 @@ class LatControlTorque(LatControl):
             pid_log.output = -output_torque
             pid_log.actualLateralAccel = actual_lateral_accel
             pid_log.desiredLateralAccel = desired_lateral_accel
-            pid_log.saturated = self._check_saturation(self.steer_max - abs(output_torque) < 1e-3, CS, steer_limited)
-
+            # saturation 판정도 현재 열려있는 동적 한계 기준으로
+            pid_log.saturated = self._check_saturation(
+                steer_max_dynamic - abs(output_torque) < 1e-3,
+                CS,
+                steer_limited
+            )
             angle_steers_des = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll)) + params.angleOffsetDeg
 
         return -output_torque, angle_steers_des, pid_log

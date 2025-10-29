@@ -286,6 +286,22 @@ class Controls:
         self.steering_torque_prev = 0.0
         self.max_steer_torque = 300
 
+        # -------- Corner boost 상태 추적 -------- (2025-10-29)
+        # 고속 코너에서 더 깊은 핸들(조향 토크) 허용을 위한 힌트.
+        #  - _corner_last_sign: 직전 프레임에서의 곡률 부호(우회전/-좌회전)
+        #  - _corner_same_dir_time: 같은 방향으로 계속 굽어온 누적 시간[s]
+        # 이걸로 "안정적으로 한쪽으로 돈다" 를 감지해서 LaC에 boost 힌트를 내려준다.
+        self._corner_last_sign = 0.0
+        self._corner_same_dir_time = 0.0
+
+        # 저속 프리로드용 상태
+        #  - 저속 코너(교차로 우/좌회전 등)에서 "초입 굼뜸"만 줄여주는 모드
+        #  - 핸들을 깊게/세게까지는 안 열고, 시작 반응만 살짝 밀어준다.
+        #  - high-speed 부스트(lvl1/lvl2)와는 독립적으로 관리
+        self._lowspd_same_dir_time = 0.0
+        self._lowspd_last_sign = 0.0
+
+
         # TODO: no longer necessary, aside from process replay
         self.sm['liveParameters'].valid = True
 
@@ -3587,10 +3603,103 @@ class Controls:
             #             CS.vEgo > self.CP.minSteerSpeed and not CS.standstill \
             #             and abs(CS.steeringAngleDeg) < self.CP.maxSteeringAngleDeg
 
-            self.desired_curvature, self.desired_curvature_rate = get_lag_adjusted_curvature(self.CP, CS.vEgo,
-                                                                                             lat_plan.psis,
-                                                                                             lat_plan.curvatures,
-                                                                                             lat_plan.curvatureRates)
+            self.desired_curvature, self.desired_curvature_rate = get_lag_adjusted_curvature(
+                self.CP, CS.vEgo,
+                lat_plan.psis,
+                lat_plan.curvatures,
+                lat_plan.curvatureRates,
+            )
+
+            # -------- 코너 부스트 / 저속 프리로드 판정 --------
+            #
+            # 공통 아이디어:
+            #   - desired_curvature 부호가 계속 같으면 "같은 방향으로 계속 돌고 있음"
+            #   - 누적 시간으로 '안정된 코너'임을 본다.
+            #   - 운전자가 직접 억지로 꺾는 중(CS.steeringPressed)면 절대 확대 안 함.
+            #
+            # 고속/중고속(L1/L2): 깊이/레이트까지 더 허용 (+30%, +50%)
+            #   → 고속 램프 / 고속도로 곡률 유지 상황만.
+            #
+            # 저속 프리로드(low_speed_preload): "초입 굼뜸만 줄이기"
+            #   → 시내·국도 저속 코너 진입에서 핸들이 먼저 잘 물려주게,
+            #     하지만 스티어 한계(각/토크)는 안 풀어줌.
+            #
+            vkph = CS.vEgo * CV.MS_TO_KPH
+            curv = self.desired_curvature
+            curv_sign = 1.0 if curv > 0.0 else (-1.0 if curv < 0.0 else 0.0)
+
+            # ===== 고속/중고속 부스트 누적 타이머 =====
+            if (
+                curv_sign != 0.0 and
+                curv_sign == self._corner_last_sign and
+                CC.latActive and
+                (not CS.steeringPressed) and
+                vkph > 40.0
+            ):
+                # 같은 방향으로 계속 굽고 있고, 조향은 우리가 맡은 상태
+                self._corner_same_dir_time += DT_CTRL
+            else:
+                self._corner_same_dir_time = 0.0
+            self._corner_last_sign = curv_sign
+
+            # 곡률 절대값이 커질수록(반경 작을수록) 더 큰 부스트 허용.
+            # 예시 스케일:
+            CURV_TH_LVL1 = 0.0008   # 레벨1(약 +30%) 시작 곡률
+            CURV_TH_LVL2 = 0.0012   # 레벨2(약 +50%) 시작 곡률 (더 타이트/램프급)
+
+            boost_lvl1 = (
+                (self._corner_same_dir_time > 0.15) and  # 약 150ms 이상 같은 방향 유지
+                (abs(curv) > CURV_TH_LVL1) and
+                (vkph > 60.0) and                       # 고속/중고속 영역
+                (vkph < 150.0)
+            )
+            boost_lvl2 = (
+                (self._corner_same_dir_time > 0.30) and  # 약 300ms 이상
+                (abs(curv) > CURV_TH_LVL2) and
+                (vkph > 80.0) and                        # 더 높은 속도/램프
+                (vkph < 150.0)
+            )
+
+            # ===== 저속 프리로드 전용 누적 타이머 =====
+            # 저속 코너(교차로 턴 등)에서 "초입 굼뜸"만 없애고 싶다.
+            #  - 속도대: 대략 15~40 km/h
+            #  - 조향 같은 방향으로 최소 50~100ms 이상 유지
+            #  - 운전자 개입 없을 때만
+            #  - 여기서는 '깊게 더 꺾기' 허용 안 함 (그건 위험)
+            if (
+                curv_sign != 0.0 and
+                curv_sign == self._lowspd_last_sign and
+                CC.latActive and
+                (not CS.steeringPressed) and
+                vkph > 15.0 and    # 완전 정지/크리핑은 제외
+                vkph < 40.0        # 시내/국도 중저속 코너 영역
+            ):
+                self._lowspd_same_dir_time += DT_CTRL
+            else:
+                self._lowspd_same_dir_time = 0.0
+            self._lowspd_last_sign = curv_sign
+
+            LOWSPD_CURV_TH = 0.0010  # 저속에서도 "확실히 코너다"라고 볼 곡률
+            low_speed_preload = (
+                (self._lowspd_same_dir_time > 0.05) and   # ~50ms 이상 한 방향으로 굽기 시작
+                (abs(curv) > LOWSPD_CURV_TH) and
+                (vkph > 15.0) and
+                (vkph < 40.0) and
+                CC.latActive and
+                (not CS.steeringPressed)
+            )
+
+            # LatControlTorque 쪽에 부스트/프리로드 힌트 내려주기
+            #  - boost_lvl1 / boost_lvl2 : 중/고속 코너에서 깊이/각속도 한계까지 살짝 열어줌
+            #  - low_speed_preload      : 저속 코너 초입에서만 "굼뜸 방지 킥"만 줌
+            #  - curv_sign              : 어느 방향(좌/우)로 힘을 줄건지
+            if hasattr(self.LaC, "update_corner_boost_state"):
+                self.LaC.update_corner_boost_state(
+                    boost_lvl1,
+                    boost_lvl2,
+                    low_speed_preload,
+                    curv_sign,
+                )
 
             actuators.steer, actuators.steeringAngleDeg, lac_log = self.LaC.update(CC.latActive, CS, self.VM, params,
                                                                                    self.last_actuators,
