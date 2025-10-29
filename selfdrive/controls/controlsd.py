@@ -2442,11 +2442,6 @@ class Controls:
             if gap_coast_on and (v_kph < 25.0):
                 stall_now_raw_any = False
 
-            # --- 디버그 출력 ---
-            print('[stall] raw_openroad=', stall_now_openroad_raw,
-                  ' planner_zero=', stall_now_planner_zero_raw,
-                  ' after_gap_coast=', stall_now_raw_any)
-
             # (5) 히스테리시스 타이머 (_stall_or_t0)
             if stall_now_raw_any:
                 # 타이머 시작 or 유지
@@ -2482,11 +2477,6 @@ class Controls:
                 self._stall_latched = False
 
             stall_demand_openroad = bool(hold_ok or stall_latch_alive)
-
-            # 디버그
-            print('[stall] hold_ok=', hold_ok,
-                  ' latch_alive=', stall_latch_alive,
-                  ' -> stall_demand_openroad=', stall_demand_openroad)
 
             # 외부/다른 모듈에서 읽을 수 있게 전달
             self.stallDemandOpenroad = bool(stall_demand_openroad)
