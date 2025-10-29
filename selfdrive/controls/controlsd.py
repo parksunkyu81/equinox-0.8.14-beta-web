@@ -2481,6 +2481,72 @@ class Controls:
             # 외부/다른 모듈에서 읽을 수 있게 전달
             # self.stallDemandOpenroad = bool(stall_demand_openroad)
 
+            # ============================================================
+            # [PEDAL DEAD OPENROAD DETECT]
+            # 운전자가 콤마 페달(가속 의지)을 분명히 주고 있는데
+            # 차가 (앞차도 없고, 브레이크도 안 밟았는데) accel을 거의 0으로 유지하면서
+            # 안 밀리는 상황을 별도로 감지한다.
+            #
+            # 이건 실제 체감상 "앞차 없는데 갑자기 페달 안 먹고 안 나간다"를 그대로 잡기 위한 신호.
+            #
+            # 조건:
+            #  - brake_pedal == False   : 운전자가 막고 있는 게 아님
+            #  - lead_pressure == False : 앞차에 막힌 것도 아님 (뒤에서 _tag_stall_causes로도 라벨될 애)
+            #  - accel_capped ~ 0       : 실제 구동계 명령이 거의 0
+            #  - comma_pedal_target_pct 높은 편(예: 30% 이상)
+            #  - gap_coast_on == False  : 의도적으로 코스팅하는 게 아님
+            #
+            try:
+                pedal_pct_now = float(getattr(self, "comma_pedal_target_pct", 0.0))
+            except Exception:
+                pedal_pct_now = 0.0
+
+            PEDAL_DEAD_PCT_TH    = 30.0   # 운전 의도 "가자"라고 간주할 최소 페달 퍼센트
+            PEDAL_DEAD_ACCEL_TH  = 0.05   # m/s^2, 사실상 안 가속 중
+            PEDAL_DEAD_MIN_V_KPH = 5.0    # 완전 정지/크리프 말고 어느 정도 굴러가는 중일 때만 본다
+
+            pedal_dead_openroad_raw = (
+                (pedal_pct_now >= PEDAL_DEAD_PCT_TH) and
+                (not brake_pedal) and
+                (not gap_coast_on) and
+                (v_kph >= PEDAL_DEAD_MIN_V_KPH) and
+                (abs(accel_capped) <= PEDAL_DEAD_ACCEL_TH) and
+                (not bool(getattr(self, "_lead_pressure", False)))  # 앞차에 막히는 상황이 아니라는 힌트
+            )
+
+            # 위 조건이 잠깐 튀는 건 무시하고, 약간의 지속성을 가진 래치로 관리
+            if not hasattr(self, "_pedal_dead_t0"):
+                self._pedal_dead_t0 = -1.0
+            if not hasattr(self, "_pedal_dead_latched"):
+                self._pedal_dead_latched = False
+                self._pedal_dead_latch_t0 = -1.0
+
+            PEDAL_DEAD_HOLD_S   = 0.4   # 0.4초 이상 연속 발생하면 진짜 먹통으로 본다
+            PEDAL_DEAD_LATCH_S  = 1.5   # 감지 후 최소 이 시간 동안은 "먹통 상태였다"로 유지
+
+            if pedal_dead_openroad_raw:
+                if self._pedal_dead_t0 < 0.0:
+                    self._pedal_dead_t0 = now_s
+            else:
+                self._pedal_dead_t0 = -1.0
+
+            pedal_dead_hold_ok = (
+                (self._pedal_dead_t0 >= 0.0) and
+                ((now_s - self._pedal_dead_t0) >= PEDAL_DEAD_HOLD_S)
+            )
+
+            if pedal_dead_hold_ok and not self._pedal_dead_latched:
+                self._pedal_dead_latched = True
+                self._pedal_dead_latch_t0 = now_s
+                print("[pedal-dead] latched at", now_s, "pct=", pedal_pct_now, "v=", v_kph)
+
+            # 래치 유지/해제
+            if self._pedal_dead_latched and ((now_s - self._pedal_dead_latch_t0) > PEDAL_DEAD_LATCH_S):
+                self._pedal_dead_latched = False
+
+            pedal_dead_openroad = bool(self._pedal_dead_latched)
+
+
             # === RESUME BOOST TRIGGER =========================================
             # stall_demand_openroad = True 라는 건
             # "도로가 열려 있고, 브레이크도 안 밟았고, 목표 속도와 실제 속도 차이가 큰데
@@ -2964,7 +3030,7 @@ class Controls:
         self._eb_state_prev = bool(engine_brake_on)
 
         # 외부/다른 모듈에서 읽을 수 있게 전달
-        self.stallDemandOpenroad = bool(stall_demand_openroad)
+        self.stallDemandOpenroad = bool(stall_demand_openroad or pedal_dead_openroad)
 
     # ========================= EB 함수 종료 ================================= #
 
