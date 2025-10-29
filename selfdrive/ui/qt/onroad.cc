@@ -845,10 +845,10 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     p.setPen(Qt::NoPen);
     if (forceAccelZero) {
       p.setBrush(QColor(0, 200, 83, 235));      // EB ON - green
-    } else if (!forceAccelZero) {
-      p.setBrush(QColor(0, 0, 0, 235));         // EB OFF - black
     } else if (stallDemandOpenroad) {
       p.setBrush(QColor(255, 64, 64, 235));    // Accel zero - soft red
+    } else {
+      p.setBrush(QColor(0, 0, 0, 235));         // EB OFF - black
     }
     p.drawEllipse(x - radius / 2, y2 - radius / 2, radius, radius);
 
@@ -858,10 +858,10 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     QString ebText;
     if (forceAccelZero) {
       ebText = "EB: ON";
-    } else if (!forceAccelZero) {
-      ebText = "EB: OFF";
     } else if (stallDemandOpenroad) {
       ebText = "ACCEL: 0";
+    } else {
+      ebText = "EB: OFF";
     }
 
 
