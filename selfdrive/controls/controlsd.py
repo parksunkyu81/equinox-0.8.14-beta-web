@@ -3311,13 +3311,15 @@ class Controls:
                     actuators.accel *= 0.90  # 10% 감소
                     self.comma_pedal *= 0.90  # 10% 감소"""
 
-            # 호출부
-            self.apply_engine_brake_level(
-                actuators,
-                is_highway=bool(self.sm['roadLimitSpeed'].isHighway),
-                v_kph=float(CS.vEgo * 3.6),
-                dt=0.02
-            )
+            # 비 호출부
+            #self.apply_engine_brake_level(
+            #    actuators,
+            #    is_highway=bool(self.sm['roadLimitSpeed'].isHighway),
+            #    v_kph=float(CS.vEgo * 3.6),
+            #    dt=0.02
+            #)
+
+
             # [SAFETY-POST] 브레이크 신호가 있는 한, 어떤 경로로도 가속이 살아남지 못하게 2차 게이트
             if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:
                 actuators.accel = 0.0

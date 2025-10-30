@@ -24,7 +24,7 @@ TURN_CRAWL_SPEED_MAX = 4.5   # m/s (~16.2 km/h)
 TURN_CRAWL_AX_MIN    = 0.25  # m/s^2 (아주 보수적 크롤 가속 하한)
 
 # === 임시 스위치: 파라미터(Agility/Jerk/Glide) 무시하고 MPC 기반으로 추정 === (2025-10-30)
-USE_MPC_TUNING = True
+USE_MPC_TUNING = False
 
 """
 음수 값은 감속(브레이크·엔진브레이크).
