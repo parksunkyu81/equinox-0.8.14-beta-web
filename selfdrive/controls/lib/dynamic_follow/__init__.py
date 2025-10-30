@@ -1170,7 +1170,7 @@ class DynamicFollow:
         far_close = (v_rel < -(REL_CLOSE * 1.25)) and (x_lead < fz_trigger_dist * 1.80)
 
         accel_gate = driver_wants_coast or accel_gate_arm
-        near_enough = (x_lead < fz_trigger_dist * NEAR_MULT)
+        near_enough = (x_lead < fz_trigger_dist * NEAR_MULT) and (v_rel < 0.10)
         closing_low = (v_kph < 55.0) and (flags_any >= 1)
         closing_nom = (v_rel < -REL_CLOSE) or (math.isfinite(ttc) and ttc < TTC_TH)
         closing_gate = closing_low or closing_nom or strong_closing or far_close
@@ -1185,7 +1185,14 @@ class DynamicFollow:
         # 민첩(df 낮음)일수록 near_enough 또는 강한 closing이 아니면 롱커밋 금지
         commit_near_gate = (near_enough or strong_closing or far_ttc_gate)
         if df_mod <= 1.35:
-            commit_arm = (commit_arm_short and commit_near_gate) or (commit_arm_long and commit_near_gate)
+            planner_wants_accel = (accel_des > 0.015) or (accel_cmd_raw > 0.02) or (a_ego > 0.10)
+            accel_now = (a_ego > 0.20)
+
+            # 가속 의지 or 실제 가속 중엔 롱-커밋 금지
+            if planner_wants_accel or accel_now:
+                commit_arm = commit_arm_short and (closing_gate or far_ttc_gate)
+            else:
+                commit_arm = (commit_arm_short and commit_near_gate) or (commit_arm_long and commit_near_gate)
         else:
             commit_arm = commit_arm_short or commit_arm_long  # 보수 df에서는 기존 허용
 
@@ -1361,7 +1368,7 @@ class DynamicFollow:
                 do_release("lead_go_now", int(0.18 * loop_hz))
 
             # 운전자 가속 → 즉시 해제 (df 연동 임계)
-            rel_th_des = (0.03 if v_kph < 30.0 else 0.05) * RELEASE_SCALE
+            rel_th_des = (0.025 if v_kph < 30.0 else 0.045) * RELEASE_SCALE  # 저속 조기해제 민감
             rel_th_cmd = 0.06 * RELEASE_SCALE
             planner_wants_accel = (
                     (accel_des >= rel_th_des) or
