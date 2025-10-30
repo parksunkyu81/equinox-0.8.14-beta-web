@@ -1752,8 +1752,8 @@ class Controls:
         #print("accelProfile ============= : ", Params().get("AccelControl", encoding="utf8"))
 
 
-        # comma pedal degree (20250826)
-        controlsState.commaPedalPercent = float(getattr(self, "comma_pedal_target_pct", 0.0))
+        # comma pedal degree (20251030)
+        controlsState.commaPedalPercent = float(self.comma_pedal)
         #print(f"comma_pedal={self.comma_pedal:.2f}")
 
         # is highway check (20250909)

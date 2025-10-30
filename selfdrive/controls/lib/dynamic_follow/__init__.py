@@ -1170,6 +1170,7 @@ class DynamicFollow:
         far_close = (v_rel < -(REL_CLOSE * 1.25)) and (x_lead < fz_trigger_dist * 1.80)
 
         accel_gate = driver_wants_coast or accel_gate_arm
+        # ★ near 게이트 강화: 열림(v_rel ≥ 0.10) 추세면 near 인정 금지
         near_enough = (x_lead < fz_trigger_dist * NEAR_MULT) and (v_rel < 0.10)
         closing_low = (v_kph < 55.0) and (flags_any >= 1)
         closing_nom = (v_rel < -REL_CLOSE) or (math.isfinite(ttc) and ttc < TTC_TH)
@@ -1182,19 +1183,16 @@ class DynamicFollow:
         commit_arm_long = lead_valid and (predict_gap(T_SUST) >= headway_m(TR_eng)) \
                           and (x_lead < EB_LEAD_MAX_DIST * 1.20)
 
-        # 민첩(df 낮음)일수록 near_enough 또는 강한 closing이 아니면 롱커밋 금지
+        # ★ 롱커밋 보수화: '닫힘'이 없으면 롱커밋 금지
         commit_near_gate = (near_enough or strong_closing or far_ttc_gate)
+        closing_gate_hard = (v_rel < -REL_CLOSE) or (math.isfinite(ttc) and ttc < TTC_TH)
+        # 저속(도심)에서는 롱커밋 봉인(선택): <35 km/h 전면 금지
+        if v_kph < 35.0:
+            commit_arm_long = False
         if df_mod <= 1.35:
-            planner_wants_accel = (accel_des > 0.015) or (accel_cmd_raw > 0.02) or (a_ego > 0.10)
-            accel_now = (a_ego > 0.20)
-
-            # 가속 의지 or 실제 가속 중엔 롱-커밋 금지
-            if planner_wants_accel or accel_now:
-                commit_arm = commit_arm_short and (closing_gate or far_ttc_gate)
-            else:
-                commit_arm = (commit_arm_short and commit_near_gate) or (commit_arm_long and commit_near_gate)
+            commit_arm = (commit_arm_short and commit_near_gate) or (commit_arm_long and closing_gate_hard)
         else:
-            commit_arm = commit_arm_short or commit_arm_long  # 보수 df에서는 기존 허용
+            commit_arm = (commit_arm_short and commit_near_gate) or (commit_arm_long and closing_gate_hard)
 
         should_coast_raw = (
                 brake_path or
@@ -1365,10 +1363,11 @@ class DynamicFollow:
                 self._go_open_frames = 0
 
             if self._go_open_frames >= go_frames_need:
-                do_release("lead_go_now", int(0.18 * loop_hz))
+                # ★ 재래치 깜빡임 방지: 해제 후 쿨다운 확대
+                do_release("lead_go_now", int(0.50 * loop_hz))
 
-            # 운전자 가속 → 즉시 해제 (df 연동 임계)
-            rel_th_des = (0.025 if v_kph < 30.0 else 0.045) * RELEASE_SCALE  # 저속 조기해제 민감
+            # ★ 플래너 미세 가속도 의지로 인식되도록 임계 완화(저속 가중)
+            rel_th_des = (0.025 if v_kph < 30.0 else 0.045) * RELEASE_SCALE
             rel_th_cmd = 0.06 * RELEASE_SCALE
             planner_wants_accel = (
                     (accel_des >= rel_th_des) or
@@ -1383,8 +1382,9 @@ class DynamicFollow:
                         (math.isfinite(ttc) and ttc > TTC_TH * 1.05)
                 )
                 if self._fz_latch_frames > 0 and (planner_wants_accel or lead_opening):
+                    # ★ 의지 감지 시 즉시 해제 + 쿨다운을 넉넉히
                     do_release("early_release_fast",
-                               int((0.22 if v_kph < 30.0 else 0.32) * loop_hz))
+                               int((0.45 if v_kph < 30.0 else 0.60) * loop_hz))
 
             # =====================================================================
             # === 방어 로직 (anti-stall / accel override unlock + 페달 즉시 해제) ===
@@ -1479,13 +1479,16 @@ class DynamicFollow:
                     (math.isfinite(ttc) and ttc < TTC_TH * 0.92) or
                     (vlead_drop >= 0.55)
             )
+            # ★ safe_gap 완화: 과대 fz_trigger_dist 의존 완화 + 절대상한
+            _safe_ref = min(fz_trigger_dist * 0.62, 35.0)
             safe_gap = (
-                    (x_lead > max(7.0, fz_trigger_dist * 0.82)) or
+                    (x_lead > max(7.0, _safe_ref)) or
                     (math.isfinite(ttc) and ttc > 2.3)
             )
             if (self._fz_latch_frames > 0) and (not closing_now) and safe_gap \
                     and (now >= getattr(self, "_eb_min_release_t", 0.0)) and (not gap_sustain_ok):
-                do_release("watchdog_no_threat_fast", int(0.26 * loop_hz))
+                # ★ 위협 소멸 시 해제 후 재ARM 감소
+                do_release("watchdog_no_threat_fast", int(0.40 * loop_hz))
 
             # 리드 상실 → 해제
             if self._fz_latch_frames > 0 and getattr(self, "_lead_lost_frames", 0) >= 3 \
@@ -1494,10 +1497,61 @@ class DynamicFollow:
 
             # 하드캡(안전)
             latch_age = (now - getattr(self, "_eb_latch_start_t", now))
-            if self._fz_latch_frames > 0 and latch_age >= (1.4 if v_kph < 40.0 else 2.2) and \
+            # ★ 하드 타임캡: 고속에서 0.2s 단축(2.0→1.8)
+            cap_s = (1.2 if v_kph < 40.0 else 1.8)
+            if self._fz_latch_frames > 0 and latch_age >= cap_s and \
                     ((not lead_valid) or (math.isfinite(ttc) and ttc > 2.8) or
                      (x_lead > 10.0) or (v_rel >= -0.4)):
                 do_release("failsafe_time_cap", int(0.38 * loop_hz))
+
+            # -----------------------------------------------------
+            # ★ 강제 워치독: 위협이 사실상 없거나 가속 의지가 보이면 0.6s 내 무조건 해제
+            if self._fz_latch_frames > 0 and (now >= getattr(self, "_eb_min_release_t", 0.0)):
+                lead_far_and_safe = (
+                        (x_lead > 40.0) and
+                        ((not math.isfinite(ttc)) or (ttc > 4.0)) and
+                        (v_rel >= -0.5)
+                )
+                mild_intent = (accel_des > 0.015) or (accel_cmd_raw > 0.02) or (a_ego > 0.10)
+                if latch_age >= 0.6 and (lead_far_and_safe or mild_intent) and (not gap_sustain_ok):
+                    do_release("anti_stall_watchdog", int(0.45 * loop_hz))
+
+            # -----------------------------------------------------
+            # ★ 최종 멍때림 가드(Last resort):
+            #    - 모든 방어를 지나도 accel=0로 버티면 강제 해제
+            # 조건:
+            #   1) 래치 최소 유지시간 지남(now >= _eb_min_release_t)
+            #   2) 래치가 충분히 길다(저속 0.70s / 그 외 0.90s 이상)
+            #   3) 플래너/차량의 가속 의지가 매우 미약(accel_des/accel_cmd_raw/a_ego 모두 소량 이하)
+            #   4) 위협이 약하거나 없음(v_rel ≥ guard 또는 ttc > guard 또는 ∞)
+            #   5) gap_sustain_ok == False (유지 명분 없음)
+            if self._fz_latch_frames > 0 and (now >= getattr(self, "_eb_min_release_t", 0.0)) and (not gap_sustain_ok):
+                # 속도대별 임계
+                if v_kph < 35.0:
+                    stall_age_need = 0.70  # 도심/저속에서 더 빠르게 끊기
+                    vrel_guard = -0.25
+                    ttc_guard  = 4.5
+                    cooldown_s = 0.55
+                else:
+                    stall_age_need = 0.90
+                    vrel_guard = -0.30
+                    ttc_guard  = 5.0
+                    cooldown_s = 0.60
+
+                final_intent_weak = (accel_des <= 0.010) and (accel_cmd_raw <= 0.015) and (a_ego <= 0.08)
+                final_threat_weak = (v_rel >= vrel_guard) or (not math.isfinite(ttc)) or (ttc > ttc_guard)
+
+                if (latch_age >= stall_age_need) and final_intent_weak and final_threat_weak:
+                    # 원인 카운트(있을 때만)
+                    try:
+                        if hasattr(self, "_cause_counts"):
+                            self._cause_counts["stall_final"] = int(self._cause_counts.get("stall_final", 0)) + 1
+                        if getattr(self, "debug", None) is not None:
+                            self.debug.stall_final = True
+                    except Exception:
+                        pass
+                    do_release("anti_stall_final", int(cooldown_s * loop_hz))
+
 
         # 최종 EB 상태
         self.force_accel_zero = (getattr(self, "_fz_latch_frames", 0) > 0)
