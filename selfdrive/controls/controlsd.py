@@ -1267,7 +1267,7 @@ class Controls:
 
         # ## ★ PATCH: SNG 즉시 출발 빠른 경로
         # controls_enabled 대신 self.enabled(현재 OP 활성화 여부) 사용
-        if (v_kph < 2.0) and self.enabled and (not brake_pedal) and (
+        if (v_kph < 2.0) and bool(getattr(self, "enabled", True)) and (not brake_pedal) and (
                 (raw_accel_in is not None and raw_accel_in > PLANNER_PUSH_TH) or
                 (speed_err is not None and speed_err > 0.5)  # 1.0 → 0.5
         ):
@@ -1425,8 +1425,9 @@ class Controls:
                 after_gain = GO_LAUNCH_MIN_ACCEL_EFF
             # jerk 바닥도 함께 끌어올려 초반 반응을 빠르게
             _jf = locals().get("jerk_floor", None)
-            if _jf is not None:
-                jerk_floor = max(_jf, GO_JERK_FLOOR_EFF)
+            if _jf is None:
+                _jf = 0.0
+            jerk_floor = max(float(_jf), GO_JERK_FLOOR_EFF)
 
             engine_brake_on = False
             scaled_accel = after_gain
@@ -1940,41 +1941,16 @@ class Controls:
         self.downhill_effective = False
         if (
             self._downhill_coast_on
-            and not (
-                go_window
-                or city_launch_window
-                or self._under_asst_on
-                or brake_pedal
-                or go_grace_active
-            )
+            and not (go_window or city_launch_window or self._under_asst_on or brake_pedal or go_grace_active)
         ):
-            # ============================================================================ #
-            # 기존 코드 문제:
-            #   v_target_kph 가 None(=크루즈 타겟 일시 미확보)인 경우까지
-            #   무조건 ok_to_coast=True 로 취급해서,
-            #   고속 주행/내리막 중에도 a_pos_max=0.0 → accel=0 으로 잘라버렸다.
-            #
-            # 수정:
-            #   - v_target_kph 가 None이면 "안전하게 (=코스팅 강제하지 말고) 그대로 밀어도 된다"
-            #     로 해석한다. 즉 ok_to_coast=False 로 본다.
-            #   - target 이 유효할 때만 "우리는 이미 충분히 빠르다" 조건을 검사해
-            #     진짜로 코스팅만 허용한다.
-            # ============================================================================ #
-
             if v_target_kph is None:
-                # 타겟 속도를 모르는데 가속을 막아버리면 고속 내리막에서
-                # accel 이 0으로 잘려 '힘이 끊기는' 버그가 발생한다.
                 ok_to_coast = False
             else:
-                # 목표속도보다 충분히 빠르고(또는 거의 근처이고),
-                # 플래너도 강하게 "밟아!"라고 안 하고(scaled_accel도 작음) 있을 때만
-                # 진짜 코스팅 모드로 들어간다.
-                already_fast_enough = (v_kph >= (v_target_kph - DNH_SPEED_ERR_TOL))
+                # (완화) 목표속도보다 확실히 빠른 상황에서만 코스팅 허용 + 속도 히스테리시스
+                already_fast_enough = (v_kph >= (v_target_kph + 0.3))
                 planner_not_pushing = not (
-                    (raw_accel_in is not None and raw_accel_in > PLANNER_PUSH_TH)
-                    or (scaled_accel > 0.05)
-                )
-                ok_to_coast = already_fast_enough and planner_not_pushing
+                            (raw_accel_in is not None and raw_accel_in > PLANNER_PUSH_TH) or (scaled_accel > 0.06))
+                ok_to_coast = already_fast_enough and planner_not_pushing and (v_kph > 20.0)
 
             if ok_to_coast:
                 # 양()가속을 0으로 클램프 → 코스팅/약한 감속만 허용
@@ -2429,8 +2405,8 @@ class Controls:
                 (abs(accel_capped) <= STALL_ACCEL_NEAR_ZERO) and
                 (
                     getattr(self, "_go_after_lead_active", False) or
-                    getattr(self, "_city_launch_window", False) or
-                    getattr(self, "_intent_go_flag", False) or
+                    city_launch_window or
+                    intent_go_flag or
                     getattr(self, "_stall_force_go_window", False)
                 )
             )
@@ -2442,17 +2418,11 @@ class Controls:
             if gap_coast_on and (v_kph < 25.0):
                 stall_now_raw_any = False
 
-            # --- 디버그 출력 ---
-            print('[stall] raw_openroad=', stall_now_openroad_raw,
-                  ' planner_zero=', stall_now_planner_zero_raw,
-                  ' after_gap_coast=', stall_now_raw_any)
-
             # (5) 히스테리시스 타이머 (_stall_or_t0)
             if stall_now_raw_any:
                 # 타이머 시작 or 유지
                 if not hasattr(self, "_stall_or_t0") or (self._stall_or_t0 < 0.0):
                     self._stall_or_t0 = now_s
-                    print('[stall] timer start at', self._stall_or_t0)
             else:
                 # stall_raw가 끊기면 즉시 리셋하지 않고,
                 # 이미 래치된 경우는 유지해줘야 한다.
@@ -2470,7 +2440,6 @@ class Controls:
             if hold_ok and not getattr(self, "_stall_latched", False):
                 self._stall_latched = True
                 self._stall_latched_t0 = now_s
-                print('[stall] LATCHED at', now_s)
 
             stall_latch_alive = (
                 getattr(self, "_stall_latched", False) and
@@ -2482,11 +2451,6 @@ class Controls:
                 self._stall_latched = False
 
             stall_demand_openroad = bool(hold_ok or stall_latch_alive)
-
-            # 디버그
-            print('[stall] hold_ok=', hold_ok,
-                  ' latch_alive=', stall_latch_alive,
-                  ' -> stall_demand_openroad=', stall_demand_openroad)
 
             # 외부/다른 모듈에서 읽을 수 있게 전달
             self.stallDemandOpenroad = bool(stall_demand_openroad)
@@ -2565,10 +2529,13 @@ class Controls:
 
             # 우리가 방금 구한 값을 CarInterface 쪽 snapshot에도 실시간 반영
             # 이렇게 하면 controlsd.py 어디서든 self.CI.controlsState.stallDemandOpenroad 로 읽을 수 있음
-            try:
-                self.CI.controlsState.stallDemandOpenroad = bool(stall_demand_openroad)
-            except Exception:
-                pass
+            ci = getattr(self, "CI", None)
+
+            if ci is not None and hasattr(ci, "controlsState"):
+                try:
+                    ci.controlsState.stallDemandOpenroad = bool(stall_demand_openroad)
+                except Exception:
+                    pass
 
             # 최종 스톨 판정:
             #  - 원래 intent_go_flag (앞차/플래너/언더어시스트 등 "지금 가야 해" 의도)
@@ -2933,10 +2900,10 @@ class Controls:
         # 최종 accel 적용. force_drive_mode면 위에서 accel_capped 이미 올려놨다.
         actuators.accel = float(min(a_pos_max, max(-a_neg_max, accel_capped)))
 
-        # --- ANTI-BUMP @ ≤20 kph: 브레이크/근접 시 +가속 절대 금지
-        LOW_SPEED_ANTI_BUMP_KPH = 20.0
+        # (멍때림 완화) 재출발 방해를 줄이기 위해 저속 경계 하향 (2025-10-30)
+        LOW_SPEED_ANTI_BUMP_KPH = 12.0
 
-        # (선택) 리드 근접 게이트: TTC<2.5s or TR 대비 거리 부족 시도 +가속 금지
+        # (선택) 리드 근접 게이트 (조건을 더 보수적으로)
         near_lead_close = False
         try:
             _has_lead = bool(lead_present)
@@ -2945,25 +2912,23 @@ class Controls:
             _tr = float(tr_s) if tr_s is not None else None
             _ttc = (_dr / (-_vr)) if (
                         _has_lead and _vr is not None and _dr is not None and _vr < 0.0 and (-_vr) > 0.1) else None
-            near_lead_close = bool(_has_lead and (
-                    (_ttc is not None and _ttc < 2.5) or
-                    (_dr is not None and _tr is not None and _dr < max(0.5, 0.95 * _tr))
-            ))
+            # 저속(≤8 kph)에서만 강하게, 그 외엔 완화 (2025-10-30)
+            if v_kph <= 8.0:
+                near_lead_close = bool(_has_lead and (
+                        (_ttc is not None and _ttc < 1.6) or
+                        (_dr is not None and _tr is not None and _dr < max(0.5, 0.85 * _tr))
+                ))
+            else:
+                near_lead_close = bool(_has_lead and (_ttc is not None and _ttc < 1.2))
+
         except Exception:
             pass
 
-        if (v_kph <= LOW_SPEED_ANTI_BUMP_KPH) and (driver_brake or near_lead_close):
+        # (핵심) 근접-가드는 하드 0만(액추에이터) 적용, 내부 파이프라인은 건드리지 않음 (2025-10-30)
+        if (v_kph <= LOW_SPEED_ANTI_BUMP_KPH) and (driver_brake or near_lead_close) \
+                and not (go_window or go_grace_active or city_launch_window):
             if actuators.accel > 0.0:
                 actuators.accel = 0.0
-            try:
-                # 파이프라인이 재양성으로 복구하지 못하도록 내부 상태도 0/음수로 고정
-                accel_capped = min(accel_capped, 0.0)
-                scaled_accel = min(scaled_accel, 0.0)
-                # 출발/런치 관련 플래그들 OFF
-                demand_go_strong = False
-                city_launch_window = False
-            except Exception:
-                pass
 
         # [SAFETY] 페달만 하드게이트, 브레이크등은 저속(<7kph) 무시
         if brake_pedal:
