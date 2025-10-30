@@ -67,3 +67,4 @@
 
 [2025-10-30]
 - (accel_capped / a_pos_max / a_neg_max / jerk_floor / jerk_max) 설정/조합이 잘못되면 실제로 “멍때림(accel≈0 유지)”을 유발
+- 도심 정체(혼잡도 3~4) + Glide≈0.38~0.45 + JerkLimit≈1.9~2.2 + Agility≈0.03~0.06 + EB 유효 ---> 갑자기 멍때림 시나리오 발생

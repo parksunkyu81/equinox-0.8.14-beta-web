@@ -23,6 +23,9 @@ AWARENESS_DECEL = -0.2
 TURN_CRAWL_SPEED_MAX = 4.5   # m/s (~16.2 km/h)
 TURN_CRAWL_AX_MIN    = 0.25  # m/s^2 (아주 보수적 크롤 가속 하한)
 
+# === 임시 스위치: 파라미터(Agility/Jerk/Glide) 무시하고 MPC 기반으로 추정 === (2025-10-30)
+USE_MPC_TUNING = True
+
 """
 음수 값은 감속(브레이크·엔진브레이크).
 
@@ -183,27 +186,106 @@ class Planner:
       return float(default)
 
   def _refresh_user_tuning(self):
-    """1초 주기로 Params 읽어 캐시 갱신"""
+    if USE_MPC_TUNING:
+      # 이 함수는 USE_MPC_TUNING=False 일 때만 호출됨 (호출부에서 분기),
+      # 안전을 위해 no-op 처리
+      return
     now = time.monotonic()
     if now - self._last_tune_t < 1.0:
       return
     self._last_tune_t = now
-
+    # (기존) Params 기반 튜닝
     a = self._read_param_float("AgilityBump", 0.02)
     g = self._read_param_float("GlideAggressiveness", 0.50)
     j = self._read_param_float("JerkLimit", 3.00)
-
     self.agility_bump = max(0.0, min(0.10, a))
-    self.glide_aggr   = max(0.0, min(1.00, g))
-    self.jerk_limit   = max(1.0, min(5.0,  j))
-
+    self.glide_aggr = max(0.0, min(1.00, g))
+    self.jerk_limit = max(1.0, min(5.0, j))
     # MPC에 저크 한계 전달
     if hasattr(self.mpc, "set_jerk_limit"):
-      try: self.mpc.set_jerk_limit(self.jerk_limit)
-      except Exception: pass
+      try:
+        self.mpc.set_jerk_limit(self.jerk_limit)
+      except Exception:
+        pass
     elif hasattr(self.mpc, "jerk_limit"):
-      try: self.mpc.jerk_limit = self.jerk_limit
-      except Exception: pass
+      try:
+        self.mpc.jerk_limit = self.jerk_limit
+      except Exception:
+        pass
+
+    # --- [ADD] MPC 해/주행상태 기반으로 Agility/Glide/Jerk을 추정 ---
+
+  def _derive_tuning_from_mpc(self, v_ego: float, v_cruise: float, has_lead: bool, lead):
+    """
+    - jerk_limit: MPC j_solution의 RMS로 동적 산출 (2.0~4.5)
+    - agility_bump: (v_cruise - v_ego)+ 및 리드 접근성(vRel>0)로 0.02~0.12
+    - glide_aggr:   무리한 가속 억제. 리드 없음 & 속도초과/근접이면 ↑(최대 0.70), 추격이면 ↓(최소 0.40)
+    """
+    # jerk 기반
+    try:
+      j = np.asarray(getattr(self.mpc, "j_solution", []), dtype=float)
+      if j.size > 0:
+        j_rms = float(np.sqrt(np.mean(np.square(j))))
+      else:
+        j_rms = 0.0
+    except Exception:
+      j_rms = 0.0
+    # 활동도 높으면 상향, 정체적이면 보수
+    jerk_lim = 2.0 + 0.9 * min(2.5, j_rms)  # 2.0 ~ 4.25 근사
+    jerk_lim = max(2.0, min(4.5, jerk_lim))
+
+    # 추종/가속 요구량
+    try:
+      speed_err = float(v_cruise - v_ego)
+    except Exception:
+      speed_err = 0.0
+    pos_err = max(0.0, speed_err)
+
+    v_rel = 0.0
+    d_rel = 50.0
+    if has_lead and lead is not None:
+      try:
+        v_rel = float(lead.vRel)
+        d_rel = float(lead.dRel)
+      except Exception:
+        pass
+
+    # agility: 저속/추격일수록 가산. 상한 0.12
+    v_kph = v_ego * CV.MS_TO_KPH
+    base_ag = 0.02 + 0.06 * (1.0 if v_kph < 20.0 else 0.6 if v_kph < 50.0 else 0.3)
+    chase_bonus = 0.04 * min(1.0, max(0.0, pos_err) / 2.5)  # 0~0.04
+    if has_lead and (v_rel > 0.1) and (d_rel > 6.0):
+      chase_bonus += 0.02
+    agility = max(0.02, min(0.12, base_ag + chase_bonus))
+
+    # glide: 무리한 가속 억제. 리드 없고 정속/초과면 ↑, 추격이면 ↓
+    if not has_lead:
+      if speed_err <= 0.2:
+        glide = 0.65  # 정속/초과 → 코스팅 성향↑
+      else:
+        # 추격 요구가 있으면 완화
+        glide = 0.50 - 0.08 * min(1.0, speed_err / 3.0)  # 최대 ~0.42
+    else:
+      # 리드 있을 때는 너무 높지 않게
+      glide = 0.48 if (v_rel > 0.1 and d_rel > 6.0) else 0.52
+    glide = max(0.40, min(0.70, glide))
+
+    self.jerk_limit = jerk_lim
+    self.agility_bump = agility
+    self.glide_aggr = glide
+
+    # MPC에 즉시 반영(지원 시)
+    if hasattr(self.mpc, "set_jerk_limit"):
+      try:
+        self.mpc.set_jerk_limit(self.jerk_limit)
+      except Exception:
+        pass
+    elif hasattr(self.mpc, "jerk_limit"):
+      try:
+        self.mpc.jerk_limit = self.jerk_limit
+      except Exception:
+        pass
+
 
   def _apply_glide_agility_to_limits(self, v_ego: float, v_cruise: float, has_lead: bool, a_limits: list) -> list:
     """
@@ -227,6 +309,9 @@ class Planner:
       speed_err = v_cruise - v_ego  # m/s
       if speed_err <= 0.3:
         scale = max(0.30, 1.0 - 0.5 * self.glide_aggr)  # 최대 50% 축소
+        # 저속(≤15km/h)에서는 축소 폭을 추가로 제한해 멍때림 체감 감소
+        if v_kph <= 15.0:
+          scale = max(scale, 0.55)
         a_max *= scale
 
     return [a_min, a_max]
@@ -257,7 +342,14 @@ class Planner:
       has_lead = False
 
     # 유저 튜닝 갱신
-    self._refresh_user_tuning()
+    #self._refresh_user_tuning()
+    # 튜닝 소스 선택: Params vs MPC-derivation
+    if USE_MPC_TUNING:
+      self._derive_tuning_from_mpc(v_ego, v_cruise, has_lead, lead)
+    else:
+      self._refresh_user_tuning()
+
+
 
     # === SNG(Stop&Go) 출발 부스트 트리거 ===
     # 정지 상태에서 리드가 '움직이기 시작'할 때만 타이머 스타트 (가드 포함)
@@ -276,7 +368,11 @@ class Planner:
     accel_limits = calc_cruise_accel_limits(v_ego, has_lead)
 
     # 곡률 기반 회전 가속 제한 + 저속 크롤 바닥값
-    measured_curvature = sm['controlsState'].curvature
+    # 일부 브랜치/빌드에서 controlsState.curvature 미존재 가드 (2025-10-30)
+    try:
+      measured_curvature = sm['controlsState'].curvature
+    except Exception:
+      measured_curvature = 0.0
     accel_limits_turns = limit_accel_in_turns_curv(v_ego, measured_curvature, accel_limits, self.CP)
 
     # Agility/Glide 보정
@@ -290,24 +386,36 @@ class Planner:
 
       # 저크 한계를 일시 상향 (지원 시)
       if hasattr(self.mpc, "set_jerk_limit"):
-        try:
-          self.mpc.set_jerk_limit(max(self.jerk_limit, self.SNG_JERK_MIN))
-        except Exception:
-          pass
+        try: self.mpc.set_jerk_limit(max(self.jerk_limit, self.SNG_JERK_MIN))
+        except Exception: pass
       elif hasattr(self.mpc, "jerk_limit"):
-        try:
-          self.mpc.jerk_limit = max(getattr(self.mpc, "jerk_limit", self.jerk_limit), self.SNG_JERK_MIN)
-        except Exception:
-          pass
+        try: self.mpc.jerk_limit = max(getattr(self.mpc, "jerk_limit", self.jerk_limit), self.SNG_JERK_MIN)
+        except Exception: pass
+
 
     # 추가 제약
     if force_slow_decel:
       accel_limits_turns[1] = min(accel_limits_turns[1], AWARENESS_DECEL)
       accel_limits_turns[0] = min(accel_limits_turns[0], accel_limits_turns[1])
 
+    # a_desired 주변 윈도 가드(급락 방지)
     accel_limits_turns[0] = min(accel_limits_turns[0], self.a_desired + 0.05)
     accel_limits_turns[1] = max(accel_limits_turns[1], self.a_desired - 0.05)
+
+    # 정지 직전 부드러운 감속 하한
     accel_limits_turns[1] = limit_stop_acceleration(v_ego, accel_limits_turns[1])
+
+    # [보강] 리드 없음 & 정속/초과 코스팅 상황에서도 a_max를 너무 낮게 만들지 않도록
+    # 글라이드 축소 이후 최소 양(+) 가속 바닥 보장 (체감 멍때림 완화)
+    if not has_lead:
+      speed_err = v_cruise - v_ego
+      if speed_err <= 0.3:
+        accel_limits_turns[1] = max(accel_limits_turns[1], 0.10)
+
+    # [보강] 최종 안전 정렬: a_min <= a_max 보장
+    if accel_limits_turns[0] > accel_limits_turns[1]:
+      # 너무 뒤집히면 a_min을 살짝 끌어내려 정렬
+      accel_limits_turns[0] = accel_limits_turns[1] - 0.05
 
     # MPC
     self.mpc.set_accel_limits(accel_limits_turns[0], accel_limits_turns[1])
