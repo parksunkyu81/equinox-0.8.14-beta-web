@@ -341,6 +341,57 @@ class Controls:
         self.roadStatus = ""
         self.stallDemandOpenroad = False
 
+        # -------- Stall 원인 카운터/요약 로거 --------
+        # 누적 카운터(프로세스 생존 동안 누적; 요약 JSON은 주기적으로 저장)
+        self._cause_counts = defaultdict(int)
+        self._cause_last_flush_s = 0.0
+        self._cause_day_dir = None
+        self._cause_dirty = False
+
+    # ============ 원인 카운터/요약 로거 유틸 ============ #
+    def _cause_logger_daydir(self):
+        import os, datetime
+        try:
+            if self._cause_day_dir is None:
+                day = datetime.datetime.now().strftime("%Y-%m-%d")
+                base = "/data/openpilot/eb_logs"
+                path = os.path.join(base, day)
+                os.makedirs(path, exist_ok=True)
+                self._cause_day_dir = path
+        except Exception:
+            self._cause_day_dir = None
+        return self._cause_day_dir
+
+    def _cause_write_jsonl(self, fname: str, row: dict):
+        import json, os
+        d = self._cause_logger_daydir()
+        if not d: return
+        try:
+            with open(os.path.join(d, fname), "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+        except Exception:
+            pass
+
+    def _cause_write_summary(self):
+        import json, os, time, datetime
+        d = self._cause_logger_daydir()
+        if not d: return
+        now = time.time()
+        if (now - self._cause_last_flush_s) < 5.0 and not self._cause_dirty:
+            return
+        payload = {
+            "ts_epoch": now,
+            "ts_event": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+            "counts": dict(self._cause_counts),
+        }
+        try:
+            with open(os.path.join(d, "stall_summary.json"), "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            self._cause_last_flush_s = now
+            self._cause_dirty = False
+        except Exception:
+            pass
+
     # ================== EB 함수 시작 ======================== #
     # 레벨별 엔진브레이크 통합 처리
     # - EB ON 시 가속/콤마페달 감쇠, EB OFF 직후 소프트 리커버리
@@ -2256,6 +2307,106 @@ class Controls:
         if changed:
             _assign_attr(self, "_last_comma_pedal_target", float(target_norm))
             _assign_attr(self, "_last_comma_pedal_status", status)
+
+        # [accel_capped/a_pos_max/a_neg_max/jerk_floor/jerk_max] 가 최종 결정된 뒤 (2025-10-30) ================= #
+
+        # ============== [STALL 원인 카운트 및 이벤트 로깅] ============== #
+        try:
+          # 1) stall 판정 (가속이 거의 0 근처에 묶일 때)
+          near_zero_accel_log = (STALL_NEG_THRESH < float(accel_capped) <= STALL_POS_THRESH)
+          stall_now_log = (near_zero_accel_log and (not brake_pedal))
+
+          if stall_now_log:
+            # 2) 원인 휴리스틱 태깅
+            causes = self._tag_stall_causes(
+              is_highway=is_highway,
+              city_launch_window=(v_kph <= 20.0),
+              brake_now=brake_pedal,
+              engine_brake_on=engine_brake_on,
+              zero_hold_plus=zero_hold_plus,
+              eb_release_t=getattr(self, "_eb_release_t", -1.0),
+              now_s=now_s,
+              after_gain=float(locals().get("after_gain", 0.0)),
+              tr_ctrl_bias=float(locals().get("tr_ctrl_bias", 0.0)),
+              after_bias=float(locals().get("after_bias", 0.0)),
+              scaled_accel=float(locals().get("scaled_accel", 0.0)),
+              accel_slewed=float(locals().get("accel_slewed", 0.0)),
+              accel_capped=float(locals().get("accel_capped", 0.0)),
+              a_max=float(locals().get("a_max", 1.6)),
+              a_pos_max=float(locals().get("a_pos_max", 1.6)),
+              a_neg_max=float(locals().get("a_neg_max", 1.6)),
+              COAST_ONLY_MAX=float(locals().get("COAST_ONLY_MAX", 0.60)),
+              jerk_floor=float(locals().get("jerk_floor", 1.0)),
+              jerk_max=float(locals().get("jerk_max", 1.5)),
+              soft_gain_pre=float(locals().get("soft_gain_pre", 1.0)),
+              EB_RESUME_FLOOR=float(locals().get("EB_RESUME_FLOOR", 0.18)),
+              launch_floor=float(locals().get("launch_floor", 0.28)),
+              desired_tr=float(locals().get("desired_tr", 1.2)),
+              tr_s=tr_s if 'tr_s' in locals() else None,
+              tr_error=locals().get("tr_error", None),
+              boost_pct=float(locals().get("boost_pct", 0.0)),
+              eb_level=int(locals().get("eb_level", 2)),
+              under_asst_on=bool(getattr(self, "_under_asst_on", False)),
+              lead_sticky=bool(locals().get("lead_present", False))
+            )
+
+            # 3) 표준 카테고리 매핑/카운트
+            # 기본 키: planner_zero / longcontrol_slew / eb_effect / downhill_coast / a_pos_cap / jerk_cap / tr_bias_limit
+            # - planner_zero: 플래너가 실질적 +가속 의지 없음(추정) → dominant가 unknown이고 raw_accel_in≈0, a_pos_max 여유
+            planner_zero = (
+              (causes.get("dominant") == "unknown") and
+              (abs(float(locals().get("raw_accel_in", 0.0))) < 0.02) and
+              (float(locals().get("a_pos_max", 1.4)) >= 1.2)
+            )
+            longcontrol_slew = bool(causes.get("jerk_cap", False))
+            eb_effect = bool(causes.get("zero_hold_gate", False) or
+                             causes.get("eb_resume_floor", False) or
+                             causes.get("launch_floor", False) or
+                             causes.get("eb_soft", False))
+            # downhill_coast: 내리막 힌트 + coast 상한/EB 영향
+            road_status = "downhill"
+            try:
+              road_status = self._read_road_status_hint()
+            except Exception:
+              pass
+            downhill_coast = (road_status == "downhill") and (
+              engine_brake_on or
+              (float(locals().get("COAST_ONLY_MAX", 0.60)) <= 0.65 and float(locals().get("accel_capped", 0.0)) >= float(locals().get("COAST_ONLY_MAX", 0.60)) - e-3)
+            )
+
+            if planner_zero:            self._cause_counts["planner_zero"] += 1
+            if longcontrol_slew:        self._cause_counts["longcontrol_slew"] += 1
+            if eb_effect:               self._cause_counts["eb_effect"] += 1
+            if downhill_coast:          self._cause_counts["downhill_coast"] += 1
+            if causes.get("a_pos_cap"): self._cause_counts["a_pos_cap"] += 1
+            if causes.get("jerk_cap"):  self._cause_counts["jerk_cap"] += 1
+            if causes.get("tr_bias_limit"): self._cause_counts["tr_bias_limit"] += 1
+            self._cause_dirty = True
+
+            # 4) 이벤트 JSONL (KST)
+            self._cause_write_jsonl("stall_events.jsonl", {
+              "ts_event": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+              "t": now_s,
+              "v_kph": float(v_kph),
+              "engine_brake_on": bool(engine_brake_on),
+              "road_status": road_status,
+              "dominant": causes.get("dominant"),
+              "planner_zero": bool(planner_zero),
+              "longcontrol_slew": bool(longcontrol_slew),
+              "eb_effect": bool(eb_effect),
+              "downhill_coast": bool(downhill_coast),
+              "a_pos_cap": bool(causes.get("a_pos_cap")),
+              "jerk_cap": bool(causes.get("jerk_cap")),
+              "tr_bias_limit": bool(causes.get("tr_bias_limit")),
+              "dbg": causes.get("_dbg", {})
+            })
+
+          # 5) 요약 JSON 주기 저장
+          self._cause_write_summary()
+        except Exception:
+          # 로깅 관련 에러는 주행 영향 없도록 무시
+          pass
+        # ================================================================ #
 
         # ---------- Accel Zero 로깅 ----------
         def _ensure_stall_dir():
