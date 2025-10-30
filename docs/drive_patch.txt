@@ -64,3 +64,6 @@
 - 그 쪽은 계속 1.3x / 1.5x까지 여유를 풀어줘서 “고속에서도 더 깊게 더 빨리” 물어준다.
 
 설계한 대로 ①controlsd의 코너/저속 판정 → ②LatTorque로 힌트 전달 → ③FF/마찰킥/토크한계 동적 반영
+
+[2025-10-30]
+- (accel_capped / a_pos_max / a_neg_max / jerk_floor / jerk_max) 설정/조합이 잘못되면 실제로 “멍때림(accel≈0 유지)”을 유발
