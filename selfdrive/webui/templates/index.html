@@ -1163,6 +1163,66 @@ const DAR_MAX =  20;
 function clampInt(n, min, max){ return Math.min(max, Math.max(min, (parseInt(n,10)||0))); }
 function signedPercent(n){ return (n>0? `+${n}%` : `${n}%`); }
 
+// === [NEW] DAR → globalDfMod(=TR Safety Scale) 연동 규칙 ===
+// 목표: DAR +20% 일 때 gdf가 눈에 띄게 ↑ (시내보단 고속에서 조금 더)
+//       옵션 셀렉트 스텝(0.1 단위)에 "스냅"하여 부드럽고 일관되게 반영
+const GDF_MIN = 1.0, GDF_MAX = 2.5;
+const GDF_SNAP_STEP = 0.1;
+const DAR_K_CITY = 0.30;   // +20% → +0.06 (base 1.4 → 1.46 정도)
+const DAR_K_HWY  = 0.40;   // +20% → +0.08 (base 1.4 → 1.48 정도)
+// 프로파일 LONG일수록 약간 더 보수적으로 캡(이미 간격 여유)
+const DAR_LONG_CAP = 0.85;
+
+function roundToStep(val, step){
+  return Math.round(val / step) * step;
+}
+
+function snapGdfOptions(val){
+  // select 옵션이 0.1 step이라 0.1 단위로 스냅
+  const v = Math.min(GDF_MAX, Math.max(GDF_MIN, roundToStep(val, GDF_SNAP_STEP)));
+  return v.toFixed(1);
+}
+
+function currentGdf(){
+  const sel = document.getElementById('globalDF_select');
+  return sel ? parseFloat(sel.value) : 1.0;
+}
+
+function setGdf(val){
+  const sel = document.getElementById('globalDF_select');
+  if (!sel) return;
+  const snapped = snapGdfOptions(val);
+  setSelectValue('globalDF_select', snapped);   // 옵션 없으면 생성 후 셀렉트
+}
+
+function deriveGdfFromDAR(darPercent){
+  // 환경/프로파일 고려: 고속/시내, DistanceProfile, LONG 캡
+  const gps = latestGpsData || {};
+  const isHighway = !!gps.isHighway;
+  const state = getCurrentState();
+  const base = parseFloat(state.globalDfMod || currentGdf() || 1.0);
+  const k = isHighway ? DAR_K_HWY : DAR_K_CITY;             // 하이웨이 조금 더 크게
+  let delta = (darPercent/100) * k;                         // 선형 증분
+  if (String(state.distanceProfile).toUpperCase() === 'LONG'){
+    delta *= DAR_LONG_CAP;                                   // LONG은 과증가 억제
+  }
+  return Math.min(GDF_MAX, Math.max(GDF_MIN, base + delta));
+}
+async function persistGdfIfChanged(prevVal, nextVal){
+  const p = parseFloat(prevVal), n = parseFloat(nextVal);
+  if (!isFinite(p) || !isFinite(n) || Math.abs(p - n) < 1e-6) return;
+  const state = getCurrentState();
+  const body = {
+    AccelControl:  state.accelProfile,
+    DynamicTRGap:  state.distanceProfile,
+    minTR:         state.minTR,
+    globalDfMod:   nextVal   // ← gdf 반영
+  };
+  if (shouldPersist()){
+    await postParamsMerge(body);
+  }
+}
+
 function setDistanceAdvanceRatioUI(n){
   const v = clampInt(n, DAR_MIN, DAR_MAX);
   const el = document.getElementById('distanceAdvanceRatio_slider');
@@ -1203,6 +1263,20 @@ async function saveDistanceAdvanceRatio(n){
 async function refreshForDARChange(){
   updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
   refreshFilterBadges();
+
+  // === [NEW] DAR 변경 시 gdf 동조 (tmap 자동 적용 중이면 서버 권고 우선 → 동조 생략)
+  if (!isTmapSelected() || !decisionApplied){
+    const el = document.getElementById('distanceAdvanceRatio_slider');
+    const dar = el ? clampInt(el.value, DAR_MIN, DAR_MAX) : 0;
+    const prev = currentGdf();
+    const next = deriveGdfFromDAR(dar);
+    const snapped = snapGdfOptions(next);
+    setGdf(snapped);
+    // 셀렉터 변경에 맞춰 저장 루틴
+    detectCustomAndSave();
+    await persistGdfIfChanged(prev, snapped);
+  }
+
 
   if (isTmapSelected()) {
     if (!trafficEnabled) enableTrafficPolling();
