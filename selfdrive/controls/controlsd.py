@@ -318,6 +318,9 @@ class Controls:
         self._cause_last_flush_s = 0.0
         self._cause_day_dir = None
         self._cause_dirty = False
+        # frame당 중복 적용 방지 플래그
+        self._boost_applied_this_cycle = False
+
 
     # ============ 원인 카운터/요약 로거 유틸 ============ #
     def _cause_logger_daydir(self):
@@ -393,6 +396,35 @@ class Controls:
         if t < 0.0: t = 0.0
         if t > 1.0: t = 1.0
         return y0 + t * (y1 - y0)
+
+    # --- USER BOOST 유틸 ---
+    def _get_user_boost_pct(self) -> float:
+        """
+        Params("AccelBoost")에서 −20~+20(%)를 읽어옵니다.
+        저장값이 없거나 비정상이면 0으로 처리.
+        """
+        try:
+            s = Params().get("AccelBoost", encoding="utf8")
+            if s is None:
+                return 0.0
+            v = float(s)
+        except Exception:
+            v = 0.0
+        # 하드 클램프
+        return max(-20.0, min(20.0, v))
+
+    def _accel_scale_from_pct(self, pct: float) -> float:
+        """
+        부스트 퍼센트를 가속 스케일로 변환.
+        −20%→0.80, 0%→1.00, +20%→1.20 (0.80~1.20로 클램프)
+        """
+        try:
+            scale = 1.0 + (float(pct) / 100.0)
+        except Exception:
+            scale = 1.0
+        if not math.isfinite(scale):
+            scale = 1.0
+        return max(0.80, min(1.20, scale))
 
     def _speed_scaled_pedal_gain(self, level: int, v_kph: float) -> float:
         """
@@ -1224,8 +1256,40 @@ class Controls:
                     acc = 0.0
             except Exception:
                 acc = 0.0
+
+            #actuators.accel = acc
+            #self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
+
             actuators.accel = acc
+
+            # === USER ACCEL BOOST (−20% ~ +20%) : 플래너 외부, 출력 직전 적용 ===
+            try:
+                if not self._boost_applied_this_cycle:
+                    user_boost_pct = self._get_user_boost_pct()               # [-20, +20]
+                    boost_scale    = self._accel_scale_from_pct(user_boost_pct) # 0.80 ~ 1.20
+
+                    # 안전 가드: 브레이크 중/엔진브레이크 중에는 미적용
+                    eb_on = False
+                    try:
+                        eb_on = bool(self.sm['dynamicFollowData'].engineBrake)
+                    except Exception:
+                        eb_on = False
+
+                    if not CS.brakePressed and not eb_on:
+                        actuators.accel *= boost_scale
+
+                    # 내부 안전 캡(플래너 한계는 LoC에서 이미 적용됨)
+                    if not math.isfinite(actuators.accel):
+                        actuators.accel = 0.0
+                    actuators.accel = clip(actuators.accel, -3.0, 2.0)
+
+                    self._boost_applied_this_cycle = True
+            except Exception:
+                pass
+
+            # UI/로그용 퍼센트는 부스트 반영된 accel 기준
             self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
+
             # [SAFETY] 브레이크 페달 중엔 절대 가속 금지(1차 게이트)
             if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:
                 actuators.accel = 0.0
@@ -1429,6 +1493,8 @@ class Controls:
                 cloudlog.error(f"actuators.{p} not finite {actuators.to_dict()}")
                 setattr(actuators, p, 0.0)
 
+        # 프레임 종료: 부스트 중복 방지 플래그 리셋
+        self._boost_applied_this_cycle = False
         return actuators, lac_log
 
     def update_button_timers(self, buttonEvents):
@@ -1718,8 +1784,8 @@ class Controls:
         #  accel force zero (20250914)
         controlsState.forceAccelZero = bool(self.sm['dynamicFollowData'].forceAccelZero)
         controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
-        # accel zero status (20251028)
-        controlsState.stallDemandOpenroad = bool(self.stallDemandOpenroad)
+        # accel zero status (20251031)
+        controlsState.stallDemandOpenroad = bool(self.sm['dynamicFollowData'].stallDemandOpenroad)
         controlsState.totalCameraOffset = totalCameraOffset
 
         lat_tuning = self.CP.lateralTuning.which()
