@@ -1497,7 +1497,6 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">현재 속도 :</strong> <span id="profile_speed" style="color:#fff;">${speedText}</span>&nbsp;
   `;
 
-  removeProfileRoadStatus();
   if (profileName === "tmap") renderRoadStatus();
 
   updateApplyButtonEnabled();
