@@ -1160,40 +1160,6 @@ function applyProfile(name, categoryHint = null) {
 const DAR_MIN = -20;
 const DAR_MAX =  20;
 
-// DAR를 TR Safety Scale(globalDfMod)와 연동할지 여부와 최대 이동폭(±0.30)
-const LINK_DAR_TO_GDF = true;
-const MAX_GDF_SHIFT   = 0.30;   // dar=±20일 때 gdf를 최대 0.30 가감 (0.1 스텝 스냅)
-
-function _parseGdfBase(){
-  const sel = document.getElementById('globalDF_select');
-  // 부팅 스냅샷이 있으면 그 값을 기준으로, 없으면 현재 선택값 기준
-  const baseStr = (bootState && bootState.globalDfMod) ? String(bootState.globalDfMod)
-                 : (sel ? String(sel.value) : "1.0");
-  const n = parseFloat(baseStr);
-  return Number.isFinite(n) ? n : 1.0;
-}
-
-function recomputeAndApplyGdfFromDAR(dar, { persist = false } = {}){
-  if (!LINK_DAR_TO_GDF) return;
-  const sel = document.getElementById('globalDF_select');
-  if (!sel) return;
-  const base = _parseGdfBase();
-  const nDar = clampInt(dar, DAR_MIN, DAR_MAX);
-  // +DAR(민첩) => gdf 낮춤, -DAR(보수) => gdf 높임
-  let target = base + (-(nDar/20) * MAX_GDF_SHIFT);
-  target = clamp(target, 1.0, 2.5);
-  // 0.1 스텝으로 스냅 후 문자열(1자리 소수)
-  const targetStr = (Math.round(target * 10) / 10).toFixed(1);
-  setSelectValue('globalDF_select', targetStr);
-  // 프로필 상세 패널도 즉시 반영
-  const dfSpan = document.getElementById('profile_dfmod');
-  if (dfSpan) dfSpan.textContent = targetStr;
-  // 필요 시 서버에도 저장
-  if (persist && shouldPersist()){
-    postParamsMerge({ globalDfMod: targetStr });
-  }
-}
-
 function clampInt(n, min, max){ return Math.min(max, Math.max(min, (parseInt(n,10)||0))); }
 function signedPercent(n){ return (n>0? `+${n}%` : `${n}%`); }
 
@@ -1205,8 +1171,6 @@ function setDistanceAdvanceRatioUI(n){
   if (lab){ lab.textContent = signedPercent(v); }
   const pd = document.getElementById('profile_dar');
   if (pd) pd.textContent = signedPercent(v);
-  // UI 미리보기 단계에서도 TR Safety Scale 값을 동기화(저장은 나중에)
-  recomputeAndApplyGdfFromDAR(v, { persist: false });
 }
 
 async function saveDistanceAdvanceRatio(n){
@@ -1261,8 +1225,6 @@ function debounce(fn, delay){
 
 const applyDARLive = debounce(async (v) => {
   await saveDistanceAdvanceRatio(v);
-  // 저장 직후에는 서버에도 gdf를 반영
-  recomputeAndApplyGdfFromDAR(v, { persist: true });
   await refreshForDARChange();
 }, 600);
 
@@ -1274,14 +1236,12 @@ function bindDistanceAdvanceRatio(){
   el.addEventListener('input', ()=>{
     const v = clampInt(el.value, DAR_MIN, DAR_MAX);
     setDistanceAdvanceRatioUI(v);
-    applyDARLive(v); // 디바운스 저장
+    applyDARLive(v);
   });
 
   el.addEventListener('change', async ()=>{
     const v = clampInt(el.value, DAR_MIN, DAR_MAX);
     await saveDistanceAdvanceRatio(v);
-    // 최종 드롭 시 한번 더 확정 반영
-    recomputeAndApplyGdfFromDAR(v, { persist: true });
     await refreshForDARChange();
   });
 
@@ -2650,10 +2610,7 @@ async function onLoad(){
     }
     const darRaw = params?.DistanceAdvanceRatio ?? params?.distanceAdvanceRatio;
     if (darRaw != null) {
-      const initDar = parseInt(darRaw, 10);
-      setDistanceAdvanceRatioUI(initDar);
-      // 최초 진입 시에도 DAR 기준으로 TR Safety Scale 동기화(저장 없이 미리보기만)
-      recomputeAndApplyGdfFromDAR(initDar, { persist: false });
+      setDistanceAdvanceRatioUI(parseInt(darRaw, 10));
     } else {
       setDistanceAdvanceRatioUI(0);
     }
