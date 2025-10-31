@@ -630,7 +630,6 @@ def _start_monitor_bg() -> int:
 sm = messaging.SubMaster(['controlsState'])
 _latest_is_highway = False  # 항상 boolean
 _latest_is_engineBrake = False # 엔진 브레이크 ON/OFF
-_latest_commaPedalStatus = ""  # 콤마 페달 상태
 
 latest_traffic = {"features": []}
 # --- GPS 공유 상태 + 락 ---
@@ -943,7 +942,6 @@ def get_current_gps():
 def sm_updater():
     global _latest_is_highway
     global _latest_is_engineBrake
-    global _latest_commaPedalStatus
     while True:
         try:
             sm.update(0)  # 논블록킹
@@ -951,11 +949,9 @@ def sm_updater():
                 try:
                     _latest_is_highway = bool(getattr(sm['controlsState'], 'isHighway', False))
                     _latest_is_engineBrake = bool(getattr(sm['controlsState'], 'engineBrake', False))
-                    _latest_commaPedalStatus = getattr(sm['controlsState'], 'commaPedalStatus', "")
                 except Exception:
                     _latest_is_highway = False
                     _latest_is_engineBrake = False
-                    _latest_commaPedalStatus = ""
         except Exception as e:
             print("[SM Error]", e)
         time.sleep(0.05)  # 20Hz 정도
@@ -971,13 +967,6 @@ def get_is_engineBrake():
     # 최신 업데이트 여부와 무관하게 캐시된 값을 우선 돌려주자
     try:
         return bool(_latest_is_engineBrake)
-    except Exception:
-        return False
-
-def get_commaPedalStatus():
-    # 최신 업데이트 여부와 무관하게 캐시된 값을 우선 돌려주자
-    try:
-        return _latest_commaPedalStatus
     except Exception:
         return False
 
@@ -3332,7 +3321,6 @@ def gps_stream():
                 "speed": round(float(cur["speed"] or 0.0), 2),
                 "isHighway": bool(get_is_highway()),
                 "isEngineBrake": bool(get_is_engineBrake()),
-                "commaPedalStatus": get_commaPedalStatus(),
                 "ts": cur.get("ts"),
             }
 
@@ -3380,7 +3368,6 @@ def gps_status():
         response = last_gps_status.copy()
         response["isHighway"] = get_is_highway()
         response["isEngineBrake"] = get_is_engineBrake()
-        response["commaPedalStatus"] = get_commaPedalStatus()
         return jsonify(response)
     return jsonify({"error":"No GPS data"}),503
 

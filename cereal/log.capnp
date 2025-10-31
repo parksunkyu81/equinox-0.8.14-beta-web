@@ -638,7 +638,6 @@ struct ControlsState @0x97ff69c53601abf1 {
   isHighway @97 :Bool;
   forceAccelZero @98 :Bool;
   engineBrakeLevel @99 :UInt32;
-  commaPedalStatus @100 :Text;
   roadStatus @101 :Text;
   stallDemandOpenroad @102 :Bool;
 

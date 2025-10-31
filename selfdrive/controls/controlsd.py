@@ -336,7 +336,6 @@ class Controls:
         # controlsd is driven by can recv, expected at 100Hz
         self.rk = Ratekeeper(100, print_delay_threshold=None)
         self.prof = Profiler(False)  # off by default
-        self.commaPedalStatus = "Default"
 
         self.roadStatus = ""
         self.stallDemandOpenroad = False
@@ -1763,8 +1762,6 @@ class Controls:
         controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
         # accel zero status (20251028)
         controlsState.stallDemandOpenroad = bool(self.stallDemandOpenroad)
-        # comma pedal status (20251017)
-        controlsState.commaPedalStatus = self.commaPedalStatus
         # Road status (20251022)
         controlsState.roadStatus = self.roadStatus
         controlsState.totalCameraOffset = totalCameraOffset
