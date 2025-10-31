@@ -2717,6 +2717,7 @@ async function onLoad(){
     createSelectSimple("glide_select_adv",   ADV_GLIDE_OPTIONS,   "0.50", ()=>{ if (shouldPersist()) adv_saveParams(); });
     createSelectSimple("jerk_select_adv",    ADV_JERK_OPTIONS,    "3.00", ()=>{ if (shouldPersist()) adv_saveParams(); });
 
+    setInterval(()=>{ if (driverFailCount < 3) loadDriverStyle(); }, 10000);
     const b0 = document.getElementById('brake_slider');
     const a0 = document.getElementById('accel_slider');
     if (b0 && !b0.value) b0.value = '1.00';
