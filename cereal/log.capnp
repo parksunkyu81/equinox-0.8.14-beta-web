@@ -1890,6 +1890,7 @@ struct DynamicFollowData {
     brakeBias @3 :Float32;
     accelBias @4 :Float32;
     forceAccelZero @5 :Bool;
+    stallDemandOpenroad @6 :Bool;
 }
 
 struct LaneSpeed {
