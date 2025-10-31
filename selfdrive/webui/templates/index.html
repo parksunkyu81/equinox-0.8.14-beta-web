@@ -1342,22 +1342,6 @@ const applyDARLive = debounce(async (v) => {
   await refreshForDARChange();
 }, 600);
 
-function bindDistanceAdvanceRatio(){
-  const el = document.getElementById('distanceAdvanceRatio_slider');
-  if (!el) return;
-
-  el.addEventListener('input', ()=>{
-    const v = clampInt(el.value, DAR_MIN, DAR_MAX);
-    setDistanceAdvanceRatioUI(v);
-    applyDARLive(v);
-  });
-
-  el.addEventListener('change', async ()=>{
-    const v = clampInt(el.value, DAR_MIN, DAR_MAX);
-    await saveDistanceAdvanceRatio(v);
-    await refreshForDARChange();
-  });
-}
 
 function bindDistanceAdvanceRatio(){
   const el = document.getElementById('distanceAdvanceRatio_slider');
@@ -1669,23 +1653,46 @@ function refreshFilterBadges(){
 }
 
 let driverFailCount = 0;
+
+// ✅ 공통: 라벨/슬라이더/UI 색을 한 번에 맞춰주는 함수
+function setDriverStyleUI(brakeBias, accelBias){
+  const b = Math.min(2.0, Math.max(0.8, Number(brakeBias) || 1.00));
+  const a = Math.min(1.2, Math.max(0.7, Number(accelBias) || 1.00));
+  const bVal = b.toFixed(2);
+  const aVal = a.toFixed(2);
+  const bLab = document.getElementById('brake_val');
+  const aLab = document.getElementById('accel_val');
+  const bSl  = document.getElementById('brake_slider');
+  const aSl  = document.getElementById('accel_slider');
+  if (bLab) bLab.textContent = bVal;
+  if (aLab) aLab.textContent = aVal;
+  if (bSl)  bSl.value = bVal;
+  if (aSl)  aSl.value = aVal;
+  refreshDriverSlidersColor();
+}
+
+// ✅ 서버에서 실값을 받아와 즉시 반영 + 캐시 저장
 async function loadDriverStyle(){
   try{
-    const r = await fetch('/static/df_driver_style.json?ts='+Date.now());
+    const r = await fetch('/static/df_driver_style.json?ts='+Date.now(), { cache:'no-store' });
+    if (!r.ok) throw new Error('HTTP '+r.status);
     const d = await r.json();
-    document.getElementById('brake_val').textContent = Number(d.brake_bias).toFixed(2);
-    document.getElementById('accel_val').textContent = Number(d.accel_bias).toFixed(2);
-    document.getElementById('brake_slider').value = d.brake_bias;
-    document.getElementById('accel_slider').value = d.accel_bias;
-    refreshDriverSlidersColor();
+    const brake = Number(d.brake_bias);
+    const accel = Number(d.accel_bias);
+    setDriverStyleUI(brake, accel);
+    try {
+      localStorage.setItem('driverStyle.brake', String(brake));
+      localStorage.setItem('driverStyle.accel', String(accel));
+    } catch(_){}
     driverFailCount = 0;
   } catch(e){
     driverFailCount++;
-    const b = document.getElementById('brake_slider');
-    const a = document.getElementById('accel_slider');
-    if (b && !b.value) b.value = '1.00';
-    if (a && !a.value) a.value = '1.00';
-    refreshDriverSlidersColor();
+    // 실패 시: 캐시 → 기본값(1.00) 순으로 즉시 반영
+    let bCached = parseFloat(localStorage.getItem('driverStyle.brake'));
+    let aCached = parseFloat(localStorage.getItem('driverStyle.accel'));
+    if (!Number.isFinite(bCached)) bCached = 1.00;
+    if (!Number.isFinite(aCached)) aCached = 1.00;
+    setDriverStyleUI(bCached, aCached);
   }
 }
 
@@ -2717,12 +2724,18 @@ async function onLoad(){
     createSelectSimple("glide_select_adv",   ADV_GLIDE_OPTIONS,   "0.50", ()=>{ if (shouldPersist()) adv_saveParams(); });
     createSelectSimple("jerk_select_adv",    ADV_JERK_OPTIONS,    "3.00", ()=>{ if (shouldPersist()) adv_saveParams(); });
 
-    setInterval(()=>{ if (driverFailCount < 3) loadDriverStyle(); }, 10000);
-    const b0 = document.getElementById('brake_slider');
-    const a0 = document.getElementById('accel_slider');
-    if (b0 && !b0.value) b0.value = '1.00';
-    if (a0 && !a0.value) a0.value = '1.00';
-    refreshDriverSlidersColor();
+    // === 운전자 성향: 즉시 화면을 정상값으로 보이게 세팅(캐시 → 기본값) ===
+    (function primeDriverStyleUI(){
+      let bCached = parseFloat(localStorage.getItem('driverStyle.brake'));
+      let aCached = parseFloat(localStorage.getItem('driverStyle.accel'));
+      if (!Number.isFinite(bCached)) bCached = 1.00;
+      if (!Number.isFinite(aCached)) aCached = 1.00;
+      setDriverStyleUI(bCached, aCached);  // ✔ 라벨/슬라이더/컬러 즉시 일치
+    })();
+    // 즉시 1회 서버 값 로드 → 화면 갱신
+    await loadDriverStyle();
+    // 이후 주기 폴링(필요 시 간격 유지)
+    setInterval(loadDriverStyle, 10000);
 
     let params = null;
     try{
