@@ -91,34 +91,6 @@ class Controls:
         speed_conv_to_clu = CV.MS_TO_KPH if self.is_metric else CV.MS_TO_MPH
         return int(kph * CV.KPH_TO_MS * speed_conv_to_clu)
 
-    # --- RoadStatus 읽기: normal/uphill/downhill/lowspeed ---
-    def _read_road_status_hint(self) -> str:
-        try:
-            P = Params()
-            s = (P.get("RoadStatus", encoding="utf8") or "normal").strip().lower()
-        except Exception:
-            s = "normal"
-        mapping = {"일반도로": "normal", "오르막": "uphill", "내리막": "downhill", "저속": "lowspeed"}
-        return mapping.get(s, s if s in ("normal", "uphill", "downhill", "lowspeed") else "normal")
-
-    # --- 저속 힌트 시 크루즈 세트 속도 강제(기본 20 km/h, Param로 덮어쓰기 가능) ---
-    def _maybe_set_lowspeed_cruise(self, is_highway: bool):
-        try:
-            desired = float(Params().get("LowSpeedCruiseSetKph", encoding="utf8") or 20.0)
-        except Exception:
-            desired = 20.0
-        desired = float(clip(desired, MIN_SET_SPEED_KPH, MAX_SET_SPEED_KPH))
-        road_status = self._read_road_status_hint()
-        cond = (road_status == "lowspeed") and (not is_highway)
-        # 진입 시 1회만 강제 세트(사용자 버튼 입력을 계속 덮어쓰지 않도록 래치)
-        if cond:
-            if not getattr(self, "_lowspeed_cruise_latched", False) or abs(self.v_cruise_kph - desired) > 0.4:
-                self.v_cruise_kph = desired
-                self._lowspeed_cruise_latched = True
-        else:
-            self._lowspeed_cruise_latched = False
-
-
     def __init__(self, sm=None, pm=None, can_sock=None, CI=None):
         config_realtime_process(4 if TICI else 3, Priority.CTRL_HIGH)
 
@@ -337,7 +309,7 @@ class Controls:
         self.rk = Ratekeeper(100, print_delay_threshold=None)
         self.prof = Profiler(False)  # off by default
 
-        self.roadStatus = ""
+        # 콤마 페달 상태 비정상 동작 최후 보정 (2025-10-31)
         self.stallDemandOpenroad = False
 
         # -------- Stall 원인 카운터/요약 로거 --------
@@ -1101,13 +1073,6 @@ class Controls:
                                                     self.enabled, self.is_metric)
         elif CS.cruiseState.enabled:
             self.v_cruise_kph = CS.cruiseState.speed * CV.MS_TO_KPH
-        # ⬇︎ 저속 힌트일 때 20 km/h로 한 번 세트
-        try:
-            is_highway_now = bool(self.sm['roadLimitSpeed'].isHighway)
-        except Exception:
-            is_highway_now = False
-        self._maybe_set_lowspeed_cruise(is_highway_now)
-
 
         # decrement the soft disable timer at every step, as it's reset on
         # entrance in SOFT_DISABLING state
@@ -1167,13 +1132,6 @@ class Controls:
                     self.current_alert_types.append(ET.ENABLE)
                     if not self.CP.pcmCruise:
                         self.v_cruise_kph = initialize_v_cruise(CS.vEgo, CS.buttonEvents, self.v_cruise_kph_last)
-
-                    # 막 활성화될 때도 조건 성립 시 20 km/h로 초기 세트
-                    try:
-                        is_highway_now = bool(self.sm['roadLimitSpeed'].isHighway)
-                    except Exception:
-                        is_highway_now = False
-                    self._maybe_set_lowspeed_cruise(is_highway_now)
 
         # Check if actuators are enabled
         self.active = self.state == State.enabled or self.state == State.softDisabling
@@ -1762,8 +1720,6 @@ class Controls:
         controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
         # accel zero status (20251028)
         controlsState.stallDemandOpenroad = bool(self.stallDemandOpenroad)
-        # Road status (20251022)
-        controlsState.roadStatus = self.roadStatus
         controlsState.totalCameraOffset = totalCameraOffset
 
         lat_tuning = self.CP.lateralTuning.which()

@@ -638,8 +638,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   isHighway @97 :Bool;
   forceAccelZero @98 :Bool;
   engineBrakeLevel @99 :UInt32;
-  roadStatus @100 :Text;
-  stallDemandOpenroad @101 :Bool;
+  stallDemandOpenroad @100 :Bool;
 
   enum OpenpilotState @0xdbe58b96d2d1ac61 {
     disabled @0;

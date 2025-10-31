@@ -132,6 +132,9 @@ class DynamicFollow:
         self._event_alpha = 0.38  # (기존 0.25 권장 → 빠르게 반응)
         self._event_min = 0.90  # (기존 0.93) 출발 시 더 민첩
         self._event_max = 1.22  # (기존 1.30) 급감속/근접시 '중간 정도' 여유
+
+        # 콤마 페달 상태 비정상 동작 최후 보정 (2025-10-31)
+        self.stallDemandOpenroad = False
         # ------------------------------------------------------------- #
 
         # PubMaster (singleton pattern)
@@ -401,6 +404,7 @@ class DynamicFollow:
             ab = float(getattr(self, "accel_bias", self.driver_style.get("accel_bias", 1.0)))
             dat.dynamicFollowData.brakeBias = bb
             dat.dynamicFollowData.accelBias = ab
+            dat.dynamicFollowData.stallDemandOpenroad = bool(self.stallDemandOpenroad)   # 최후 콤마페달 원복(2025-10-31)
 
             try:
                 self.pm.send('dynamicFollowData', dat)
@@ -1014,6 +1018,17 @@ class DynamicFollow:
 
         now = sec_since_boot() if sec_since_boot else time.monotonic()
 
+        # === STALL OPENROAD 펄스 설정(전역 초기화: 항상 정의되도록) ===
+        try:
+            STALL_OPENROAD_PULSE_S = float(getattr(self, "stall_openroad_pulse_s", 0.30))
+        except Exception:
+            STALL_OPENROAD_PULSE_S = 0.30
+        if not hasattr(self, "_stall_openroad_pulse_t0"):
+            self._stall_openroad_pulse_t0 = -1.0
+        if not hasattr(self, "_stall_openroad_pulsed_epoch"):
+            # EB 래치 "에피소드(붙은 순간~해제까지)"에 1회만 펄스하기 위한 플래그
+            self._stall_openroad_pulsed_epoch = False
+
         # L0: 완전 비활성
         if eb_level == 0:
             for _n in (
@@ -1024,6 +1039,13 @@ class DynamicFollow:
                     pass
             self.force_accel_zero = False
             self.engine_brake_active = False
+            # EB 비활성화 시 펄스/플래그도 정리
+            try:
+                self._stall_openroad_pulse_t0 = -1.0
+                self._stall_openroad_pulsed_epoch = False
+                self.stallDemandOpenroad = False
+            except:
+                pass
             return TR_target
 
         # 운전자 coast 의지(dwell) — df 연동
@@ -1047,6 +1069,13 @@ class DynamicFollow:
         if v_kph < 2.0:
             self.engine_brake_active = False
             self.force_accel_zero = False
+            # 초저속 조기 리턴 시도 펄스/플래그 정리
+            try:
+                self._stall_openroad_pulse_t0 = -1.0
+                self._stall_openroad_pulsed_epoch = False
+                self.stallDemandOpenroad = False
+            except:
+                pass
             return TR_target
 
         # 컨텍스트
@@ -1268,6 +1297,14 @@ class DynamicFollow:
             self._fz_cooldown_frames = max(self._fz_cooldown_frames, cd_frames)
             self._coast_release_frames = 0
             self._go_open_frames = 0
+            # 해제되면 새 래치 에피소드에서 다시 1회 펄스 가능하도록 리셋
+            try:
+                self._stall_openroad_pulsed_epoch = False
+                self._stall_openroad_pulse_t0 = -1.0
+                # 해제 프레임에서는 강제로 False
+                self.stallDemandOpenroad = False
+            except:
+                pass
             try:
                 self._eb_last_release_t = now
                 if getattr(self, "debug", None) is not None:
@@ -1552,6 +1589,11 @@ class DynamicFollow:
                         pass
                     do_release("anti_stall_final", int(cooldown_s * loop_hz))
 
+            # === STALL OPENROAD 펄스 트리거(에피소드당 1회) ===
+            # 위의 해제 로직들을 모두 시도했음에도 래치가 남아있는 프레임에서 1회 펄스
+            if (getattr(self, "_fz_latch_frames", 0) > 0) and (not self._stall_openroad_pulsed_epoch):
+                self._stall_openroad_pulse_t0 = now
+                self._stall_openroad_pulsed_epoch = True
 
         # 최종 EB 상태
         self.force_accel_zero = (getattr(self, "_fz_latch_frames", 0) > 0)
@@ -1570,6 +1612,25 @@ class DynamicFollow:
         TR_floor = TR_min
         TR_cmd = max(TR_cmd_base, TR_floor)
         TR_new = 0.25 * TR_cmd + 0.75 * TR_target
+
+        # === stallDemandOpenroad 펄스 출력 ===
+        # t0로부터 STALL_OPENROAD_PULSE_S 동안만 True, 이후 자동 False
+        pulse_active = False
+        try:
+            t0 = float(getattr(self, "_stall_openroad_pulse_t0", -1.0))
+            if t0 >= 0.0:
+                age = now - t0
+                if age <= STALL_OPENROAD_PULSE_S:
+                    pulse_active = True
+                else:
+                    # 기간이 지났으면 자동 종료 및 리셋
+                    self._stall_openroad_pulse_t0 = -1.0
+        except Exception:
+            pass
+        try:
+            self.stallDemandOpenroad = bool(pulse_active)
+        except Exception:
+            pass
 
         # 디버그 노출(선택)
         try:
