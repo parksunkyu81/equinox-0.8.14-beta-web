@@ -371,7 +371,7 @@ class CarInterface(CarInterfaceBase):
         # ------------------------------------------------------------
         try:
             stall_flag = bool(getattr(self.controlsState, "stallDemandOpenroad", False))
-            print('stall_flag ================ : ', stall_flag)
+            #print('stall_flag ================ : ', stall_flag)
         except Exception:
             stall_flag = False
 
