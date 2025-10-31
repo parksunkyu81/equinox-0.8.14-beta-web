@@ -1310,6 +1310,12 @@ function bindDistanceAdvanceRatio(){
   el.addEventListener('input', ()=>{
     const v = clampInt(el.value, DAR_MIN, DAR_MAX);
     setDistanceAdvanceRatioUI(v);
+    // 미리보기 단계에서도 gdf 동조(로컬 UI만), 저장은 debounce로
+    if (!isTmapSelected() || !decisionApplied){
+      const preview = snapGdfOptions(deriveGdfFromDAR(v));
+      setGdf(preview);
+      detectCustomAndSave();
+    }
     applyDARLive(v);
   });
 
