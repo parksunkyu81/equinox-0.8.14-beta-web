@@ -189,32 +189,6 @@ input, select, textarea, button {
   font-size: 16px;
 }
 
-/* Road Status 섹션을 레이어 바로 아래로 붙이기 */
-#roadstatus_section { padding-top: 12px; margin-top: 12px; } /* px 누락 보정 */
-#roadstatus_section .roadstatus-title {
-  margin: 0 0 calc(12px);
-  line-height: 1.2;
-}
-
-#roadstatus_section .roadstatus-title { color: #16a34a; } /* 녹색 */
-
-/* Road Status: 2개씩 한 줄 배치 (세로 간격 50%로 축소) */
-#roadstatus_buttons {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 8px;   /* 가로 간격 */
-  row-gap: 8px;      /* 세로 간격(반으로) */
-  /* 또는 한 줄로: gap: 4px 8px;  ← (세로, 가로) 순서 */
-}
-
-#roadstatus_buttons > button {
-  margin: 0;                          /* 전역 button margin 리셋(중요) */
-  flex: 1 1 calc(50% - 4px);          /* (100% - column-gap)/2 */
-  min-width: 120px;
-}
-
-
-
 </style>
 </head>
 <body>
@@ -685,95 +659,11 @@ async function saveEngineBrakeLevel(v) {
   }
 }
 
-// ===== Road Status =====
-const ROAD_STATUS_OPTIONS = ["normal","uphill","downhill","lowspeed"];
-// 라벨(표시용, 저장 값은 영문 그대로 유지)
-const ROAD_STATUS_LABELS = {
-  normal:   "일반",
-  uphill:   "오르막",
-  downhill: "내리막",
-  lowspeed: "저속",
-};
-window.ROAD_STATUS_LABELS = ROAD_STATUS_LABELS;  // ← 이 줄 추가
-
-function createRoadStatusButtons(selected = "normal"){
-  const box = document.getElementById("roadstatus_buttons");
-  if (!box) return;
-  box.innerHTML = "";
-  ROAD_STATUS_OPTIONS.forEach(opt=>{
-    const b = document.createElement("button");
-    b.textContent = ROAD_STATUS_LABELS[opt] || opt;  // ← 한글 라벨
-    b.title = b.textContent;                         // 접근성/툴팁
-    b.setAttribute("aria-label", b.textContent);
-    if (opt === selected) b.classList.add("selected");
-    b.addEventListener("click", async ()=>{
-      await setRoadStatus(opt);
-    });
-    box.appendChild(b);
-  });
-}
-
-async function setRoadStatus(val){
-  const v = String(val || "normal").toLowerCase();
-  const allowed = new Set(ROAD_STATUS_OPTIONS);
-  const norm = allowed.has(v) ? v : "normal";
-  try { localStorage.setItem("RoadStatus", norm); } catch(_){}
-  window.currentRoadStatus = norm;
-  createRoadStatusButtons(norm);
-  // 파일(params.json)에도 저장
-  try {
-    await fetch("/update_json", {
-      method:"POST", headers:{ "Content-Type":"application/json" },
-      body: JSON.stringify({ RoadStatus: norm })
-    });
-  } catch(_){}
-  // Params에도 저장(백엔드 put_param_safe)
-  try {
-    const r = await fetch("/update_params", {
-      method:"POST", headers:{ "Content-Type":"application/json" },
-      body: JSON.stringify({ RoadStatus: norm })
-    });
-    if (!r.ok) console.warn("update_params RoadStatus failed", r.status);
-  } catch(_){}
-  // 프로파일 카드 즉시 갱신
-  try { updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData); } catch(_){}
-}
-
-function ensureRoadStatusLayer(){
-  const ebSel = document.getElementById("engineBrakeLevel_select");
-  if (!ebSel) return;
-  const ebBox = ebSel.closest(".section-box") || ebSel.parentElement;
-  if (!ebBox || document.getElementById("roadstatus_section")) return;
-
-  const sec = document.createElement("div");
-  sec.className = "section-box";
-  sec.id = "roadstatus_section";
-  sec.innerHTML = `
-    <h3 class="roadstatus-title">도로 상태</h3>
-    <div id="roadstatus_buttons"></div>
-  `;
-  ebBox.parentNode.insertBefore(sec, ebBox.nextSibling);
-  createRoadStatusButtons(window.currentRoadStatus || "normal");
-}
-
 document.addEventListener('DOMContentLoaded', () => {
   loadEngineBrakeLevel();
   document.getElementById('engineBrakeLevel_select').addEventListener('change', (ev) => {
     saveEngineBrakeLevel(ev.target.value);
   });
-  // RoadStatus UI 생성  초기화
-  ensureRoadStatusLayer();
-  (async ()=>{
-    try{
-      const r = await fetch("/get_params",{cache:"no-store"});
-      if (r.ok){
-        const p = await r.json();
-        const init = (p && typeof p.RoadStatus === "string") ? p.RoadStatus : (localStorage.getItem("RoadStatus") || "normal");
-        window.currentRoadStatus = String(init).toLowerCase();
-      }
-    }catch(_){}
-    createRoadStatusButtons(window.currentRoadStatus || "normal");
-  })();
 });
 
 async function loadDriverFeel(){
@@ -1563,16 +1453,6 @@ function detectCustomAndSave(){
   toggleTmapUI(k === "tmap");
 }
 
-function removeProfileRoadStatus(){
-  const span = document.getElementById('road_status');
-  if (!span) return;
-  const label = span.previousSibling && span.previousSibling.nodeName === 'STRONG' ? span.previousSibling : null;
-  const br = label && label.previousSibling && label.previousSibling.nodeName === 'BR' ? label.previousSibling : null;
-  try { span.remove(); } catch(_) {}
-  try { if (label) label.remove(); } catch(_) {}
-  try { if (br) br.remove(); } catch(_) {}
-}
-
 function toFixed1Str(v){
   const n = Number(v);
   return Number.isFinite(n) ? n.toFixed(1) : String(v ?? "");
@@ -1589,11 +1469,6 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
   let gpsText = gpsErrorMsg || "NO DATA";
   let roadTypeText = "-";
   let speedText = "-";
-
-  // 도로 상태(한글 라벨) 계산
-  const labels = (typeof ROAD_STATUS_LABELS !== 'undefined') ? ROAD_STATUS_LABELS : {};
-  const key = window.currentRoadStatus || 'normal';
-  const roadStatusTypeText = labels[key] || key || '-';
 
   if (gpsData && gpsData.lat != null && gpsData.lon != null) {
     const lat = Number(gpsData.lat);
@@ -1620,7 +1495,6 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">GPS:</strong> <span id="profile_gps" style="color:#fff;">${gpsText}</span>
     <strong style="color:orange;">도로 유형 :</strong> <span id="profile_roadtype" style="color:#fff;">${roadTypeText}</span><br>
     <strong style="color:orange;">현재 속도 :</strong> <span id="profile_speed" style="color:#fff;">${speedText}</span>&nbsp;
-    <strong style="color:orange;">도로 상태 :</strong> <span id="profile_roadtype" style="color:#fff;">${roadStatusTypeText}</span>
   `;
 
   removeProfileRoadStatus();
