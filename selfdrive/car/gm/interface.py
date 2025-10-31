@@ -386,6 +386,11 @@ class CarInterface(CarInterfaceBase):
           self.CS.adaptive_Cruise = True
           self.CS.enable_lkas = True   # 차선유지는 유지
           self._stall_kick_last_t = now_t
+          # 토글 성공 시, 해당 펄스 즉시 강제 종료(연속 토글 방지)
+          try:
+            setattr(self.controlsState, "stallDemandOpenroad", False)
+          except Exception:
+            pass
 
         self._stall_prev_flag = stall_flag
         # ------------------------------------------------------------
