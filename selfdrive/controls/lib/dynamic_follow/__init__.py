@@ -404,7 +404,7 @@ class DynamicFollow:
             ab = float(getattr(self, "accel_bias", self.driver_style.get("accel_bias", 1.0)))
             dat.dynamicFollowData.brakeBias = bb
             dat.dynamicFollowData.accelBias = ab
-            dat.dynamicFollowData.stallDemandOpenroad = bool(self.stallDemandOpenroad)   # 최후 콤마페달 원복(2025-10-31)
+            dat.dynamicFollowData.stallDemandOpenroad = bool(self.stallDemandOpenroad)   # 최후 콤마 페달 원복(2025-10-31)
 
             try:
                 self.pm.send('dynamicFollowData', dat)
