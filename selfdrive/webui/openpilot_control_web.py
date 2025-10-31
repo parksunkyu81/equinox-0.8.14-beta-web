@@ -655,7 +655,7 @@ PARAMS_WHITELIST = {
     "AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
     "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
     "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
-    "EngineBrakeLevel","DistanceAdvanceRatio", "AccelBoost", "RoadStatus",
+    "EngineBrakeLevel","DistanceAdvanceRatio", "AccelBoost",
 }
 
 def put_param_safe(key: str, value) -> bool:
@@ -3389,7 +3389,7 @@ def update_params():
             "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
             # ★ 신규 키
             "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
-            "EngineBrakeLevel","DistanceAdvanceRatio","RoadStatus"]
+            "EngineBrakeLevel","DistanceAdvanceRatio"]
     for key in keys:
         if key not in new_data: continue
         val = new_data[key]
@@ -3456,11 +3456,6 @@ def update_params():
                 iv = -40 if iv < -40 else (40 if iv > 40 else iv)  # -40~+40
                 data[key] = iv
                 put_param_safe("DistanceAdvanceRatio", iv)
-
-            elif key == "RoadStatus":
-                # 값은 문자열/숫자/불리언 모두 허용 → 문자열로 저장
-                data[key] = str(val)
-                put_param_safe("RoadStatus", val)  # ★ Params(바이트 인코딩)에도 기록
 
         except Exception as e:
             print(f"Error updating {key}: {e}")
