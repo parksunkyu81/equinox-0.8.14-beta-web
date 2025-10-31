@@ -358,32 +358,37 @@ class CarInterface(CarInterfaceBase):
                 self.CS.enable_lkas = True
 
         # ------------------------------------------------------------
-        # 최후 방어 로직 (멍때림 방지 재시동 킥)
-        # 조건:
-        #  - 크루즈가 현재 활성화되어 있음 (ret.cruiseState.enabled == True)
-        #  - adaptive_Cruise 가 True 상태 (우리가 크루즈 유지 중이라고 판단)
-        #  - stallDemandOpenroad 가 True (오픈로드에서 스톨로 멍때린 상황)
-        #
-        # 동작:
-        #  adaptive_Cruise 를 한 번 False로 떨궜다가 다시 True로 세팅.
-        #  이건 GM ACC 쪽이 가속을 다시 물도록 강제로 "재-arming" 시키는 효과를 노림.
-        #  (동일 프레임 내 토글이라도 우리 측 state에선 의도대로 반영됨)
-        # ------------------------------------------------------------
+        # 최후 방어 로직 (멍때림 방지 재시동 킥) - 보수화 + 에지/쿨다운
         try:
-            stall_flag = bool(getattr(self.controlsState, "stallDemandOpenroad", False))
-            #print('stall_flag ================ : ', stall_flag)
+          stall_flag = bool(getattr(self.controlsState, "stallDemandOpenroad", False))
         except Exception:
-            stall_flag = False
+          stall_flag = False
 
-        if stall_flag and ret.cruiseState.enabled and self.CS.adaptive_Cruise:
-            # 한 프레임 안에서 강제 토글
-            self.CS.adaptive_Cruise = False
-            #self.CS.adaptive_Cruise = True
-            # enable_lkas 는 그대로 True 유지 (차선유지 끊지 않음)
-            self.CS.enable_lkas = True
+        # 내부 상태 준비(상승엣지 검출 및 쿨다운)
+        if not hasattr(self, "_stall_prev_flag"):
+          self._stall_prev_flag = False
+        if not hasattr(self, "_stall_kick_last_t"):
+          self._stall_kick_last_t = 0.0
+
+        # ※ 이 파일 상단에선 enabled=available로 치환되므로, 실제 주행 상태를 더 보수적으로 판정
+        #   - available 대신: main_on & adaptive_Cruise 가 TRUE 인 경우만 허용
+        #   - 속도>0 또는 정지후 재출발 상황(standstill 해제)도 선택적으로 추가 가능
+        cruise_ready = bool(self.CS.main_on and self.CS.adaptive_Cruise)
+
+        # 상승엣지 + 쿨다운(0.8s)에서만 1회 토글
+        stall_rising = (stall_flag and not self._stall_prev_flag)
+        now_t = messaging.core.sec_since_boot() if hasattr(messaging, "core") else 0.0
+        cooldown_ok = (now_t - getattr(self, "_stall_kick_last_t", 0.0) >= 0.8)
+
+        if stall_rising and cruise_ready and cooldown_ok:
+          # 한 프레임 안에서 강제 토글(재-arming)
+          self.CS.adaptive_Cruise = False
+          self.CS.adaptive_Cruise = True
+          self.CS.enable_lkas = True   # 차선유지는 유지
+          self._stall_kick_last_t = now_t
+
+        self._stall_prev_flag = stall_flag
         # ------------------------------------------------------------
-
-        ###
 
         ret.events = events.to_msg()
 
