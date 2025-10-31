@@ -96,22 +96,6 @@ input[type="range"] {
 
 #btn_healthcheck { font-size:13px !important; padding:6px 10px !important; }
 
-/* === 운전 체감(UI) === */
-.driver-feel { margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.2); }
-.driver-feel-header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.driver-feel-header b { color:#4caf50; }
-.driver-feel-label { color:#fff; font-weight:700; }
-.driver-feel-tagline { color:#bbb; font-size:14px; }
-
-.df_rows { margin-top:6px; }
-.df_row { display:flex; align-items:center; gap:8px; margin:6px 0; }
-.df_name { width:88px; color:#ccc; font-size:14px; }
-.df_bar { flex:1; height:10px; background:#444; border-radius:6px; overflow:hidden; }
-.df_fill { height:100%; width:0%; background: linear-gradient(90deg,#f44336 0%, #fdd835 50%, #4caf50 100%); }
-.df_num { width:36px; text-align:right; font-variant-numeric: tabular-nums; color:#fff; }
-
-.df_error { color:#ffeb3b; font-size:13px; margin-top:6px; }
-
 /* === 엔진 브레이크 상태 박스 === */
 .eb-status {
   margin-top: 4px;
@@ -241,15 +225,6 @@ input, select, textarea, button {
     <button id="btn_healthcheck" style="flex:0 0 auto; width:auto; padding:8px 12px;">헬스 체크</button>
   </div>
   <div id="profile_details" style="font-size:16px; color:#fff; margin-top:8px; line-height:1.4;"></div>
-  <div id="driver_feel" class="driver-feel" aria-live="polite">
-    <div class="driver-feel-header">
-      <b>운전 체감 :</b>
-      <span id="df_label" class="driver-feel-label">-</span>
-      <span id="df_tagline" class="driver-feel-tagline"></span>
-    </div>
-    <div id="df_rows" class="df_rows"></div>
-    <div id="df_error" class="df_error" style="display:none;"></div>
-  </div>
 </div>
 
 <!-- Engine Brake Status (단일 div) -->
@@ -521,9 +496,6 @@ let lastDecision = null;
 let latestGpsData = null;
 let latestRoadNorm = null;
 
-// 프로파일 변경 감지용 시그니처
-let lastProfileSig = "";
-
 let selectionFreezeUntil = 0;
 let HYDRATING = true;
 const USER_CLICK_GRACE_MS = 1000;
@@ -683,24 +655,6 @@ function startGPSAutoUpdate(intervalMs = GPS_POLL_MS){
   startGpsSSE();
 }
 
-function getProfileSignature(){
-  const state = getCurrentState();
-  const boost = getAccelBoostPercent();
-  const ag = document.getElementById("agility_select_adv")?.value ?? "-";
-  const gl = document.getElementById("glide_select_adv")?.value ?? "-";
-  const jk = document.getElementById("jerk_select_adv")?.value ?? "-";
-  const profKey = getSelectedProfileKey();
-  return `${profKey}|${state.distanceProfile}|${state.accelProfile}|${state.minTR}|${state.globalDfMod}|${boost}|${ag}|${gl}|${jk}`;
-}
-
-async function triggerDriverFeelIfProfileChanged(){
-  const sig = getProfileSignature();
-  if (sig !== lastProfileSig){
-    lastProfileSig = sig;
-    await loadDriverFeel();
-  }
-}
-
 async function loadEngineBrakeLevel() {
   try {
     const res = await fetch('/api/params/EngineBrakeLevel');
@@ -825,73 +779,6 @@ document.addEventListener('DOMContentLoaded', () => {
     createRoadStatusButtons(window.currentRoadStatus || "normal");
   })();
 });
-
-function normalizeDriverFeel(j){
-  if (!j || typeof j !== 'object') return null;
-  const label   = j.label ?? j.type ?? j.kind ?? '-';
-  const tagline = j.tagline ?? j.subtitle ?? j.desc ?? '';
-
-  const s = j.scores || j.score || {};
-  const to100 = (v)=> {
-    const n = Number(v);
-    if (!Number.isFinite(n)) return null;
-    return Math.max(0, Math.min(100, Math.round(n)));
-  };
-
-  return {
-    label: String(label || '-'),
-    tagline: String(tagline || ''),
-    scores: {
-      accel:      to100(s.accel),
-      brake:      to100(s.brake),
-      distance:   to100(s.distance),
-      smoothness: to100(s.smoothness),
-    }
-  };
-}
-
-function renderDriverFeel(df, errMsg=null){
-  const elRows = document.getElementById('df_rows');
-  const elLab  = document.getElementById('df_label');
-  const elTag  = document.getElementById('df_tagline');
-  const elErr  = document.getElementById('df_error');
-  if (!elRows || !elLab || !elTag || !elErr) return;
-
-  if (errMsg){
-    elErr.style.display = '';
-    elErr.textContent = errMsg;
-    elRows.textContent = '';
-    return;
-  } else {
-    elErr.style.display = 'none';
-    elErr.textContent = '';
-  }
-
-  if (!df){
-    elLab.textContent = '-';
-    elTag.textContent = '';
-    elRows.textContent = '';
-    return;
-  }
-
-  elLab.textContent = df.label || '-';
-  elTag.textContent = df.tagline || '';
-
-  const s = df.scores || {};
-  const n = (v) => {
-    const num = Number(v);
-    return Number.isFinite(num) ? Math.max(0, Math.min(100, Math.round(num))) : '-';
-  };
-  const strong = (t) => `<strong style="color:orange">${t}</strong>`;
-
-  const line =
-    `${strong('가속:')} ${n(s.accel)} &nbsp;` +
-    `${strong('제동:')} ${n(s.brake)} &nbsp;` +
-    `${strong('차간:')} ${n(s.distance)} &nbsp;` +
-    `${strong('부드러움:')} ${n(s.smoothness)}`;
-
-  elRows.innerHTML = line;
-}
 
 async function loadDriverFeel(){
   let timer, ctrl;
@@ -1182,7 +1069,6 @@ async function saveCurrentState(profileName){
     try { await fetch("/update_json",  { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(jsonBody)  }); } catch(_) {}
     try { await postParamsMerge(paramsBody); } catch(_) {}
   }, 120);
-  triggerDriverFeelIfProfileChanged();
 }
 
 const CITY_KEYS = ["city_heavy","city_free","auto_city"];
@@ -2021,7 +1907,6 @@ function bindAccelBoost(){
 
     applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: shouldPersist() });
     updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
-    triggerDriverFeelIfProfileChanged();
   });
 }
 
@@ -2081,7 +1966,6 @@ function bindAccelBoost(){
 
     applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: shouldPersist() });
     updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
-    triggerDriverFeelIfProfileChanged();
   });
 
   // ▼ – / + 버튼
@@ -2522,7 +2406,6 @@ async function adv_saveParams(){
   };
   try { await postParamsMerge(body); } catch(_){}
   refreshFilterBadges();
-  triggerDriverFeelIfProfileChanged();
 }
 
 function setSelectValue(selectId, value) {
@@ -2834,8 +2717,6 @@ async function onLoad(){
     createSelectSimple("glide_select_adv",   ADV_GLIDE_OPTIONS,   "0.50", ()=>{ if (shouldPersist()) adv_saveParams(); });
     createSelectSimple("jerk_select_adv",    ADV_JERK_OPTIONS,    "3.00", ()=>{ if (shouldPersist()) adv_saveParams(); });
 
-    loadDriverStyle();
-    setInterval(()=>{ if (driverFailCount < 3) loadDriverStyle(); }, 10000);
     const b0 = document.getElementById('brake_slider');
     const a0 = document.getElementById('accel_slider');
     if (b0 && !b0.value) b0.value = '1.00';
@@ -2912,9 +2793,6 @@ async function onLoad(){
 
     // Health check 자동버튼
     //initHealthCheckButton();
-
-    lastProfileSig = getProfileSignature();
-    await loadDriverFeel();
 
     updateEngineBrakeStatus(false);
   } finally {
