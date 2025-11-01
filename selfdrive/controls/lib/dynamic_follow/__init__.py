@@ -1232,7 +1232,8 @@ class DynamicFollow:
 
         # 래치/쿨다운
         arm_frames_need = max(1, int(0.06 * S['arm'] * loop_hz))
-        base_hold_s = (0.55 if v_kph < 30.0 else 0.70) * S['hold']  # 레벨3의 hold 숫자를 더 키우면 (예: 1.10 → 1.30)
+        # [TUNE] 저속 hold 단축 → 도심 멍때림 억제
+        base_hold_s = (0.45 if v_kph < 30.0 else 0.60) * S['hold']
         hold_xgain = 0.0
         if x_lead > 20.0:
             hold_xgain = min(0.90, 0.008 * (x_lead - 20.0))
@@ -1404,13 +1405,19 @@ class DynamicFollow:
                 do_release("lead_go_now", int(0.50 * loop_hz))
 
             # ★ 플래너 미세 가속도 의지로 인식되도록 임계 완화(저속 가중)
-            rel_th_des = (0.025 if v_kph < 30.0 else 0.045) * RELEASE_SCALE
+            # [TUNE] 플래너 약한 의지도 해제 신호로 인정(저속 가중)
+            rel_th_des = (0.020 if v_kph < 30.0 else 0.040) * RELEASE_SCALE
             rel_th_cmd = 0.06 * RELEASE_SCALE
             planner_wants_accel = (
                     (accel_des >= rel_th_des) or
                     (accel_cmd_raw >= rel_th_cmd) or
                     (a_ego > 0.10)
             )
+
+            # === 디버그 워치: EB 래치 중 '의지 있는데 막힘' 표시 === (2025-11-01)
+            if self.engine_brake_active and ((accel_des > 0.02) or (accel_cmd_raw > 0.02) or (a_ego > 0.10)):
+                self._stall_openroad_pulse_t0 = now
+                self._stall_openroad_pulsed_epoch = True
 
             if (not gap_sustain_ok) and (now >= getattr(self, "_eb_min_release_t", 0.0)):
                 lead_opening = (
@@ -1522,10 +1529,15 @@ class DynamicFollow:
                     (x_lead > max(7.0, _safe_ref)) or
                     (math.isfinite(ttc) and ttc > 2.3)
             )
-            if (self._fz_latch_frames > 0) and (not closing_now) and safe_gap \
-                    and (now >= getattr(self, "_eb_min_release_t", 0.0)) and (not gap_sustain_ok):
-                # ★ 위협 소멸 시 해제 후 재ARM 감소
-                do_release("watchdog_no_threat_fast", int(0.40 * loop_hz))
+            # [FIX] sustain_ok이더라도 '충분히 안전'하면 해제 허용
+            sustain_soft_safe = (
+                    (x_lead > max(50.0, fz_trigger_dist * 1.20)) or
+                    (math.isfinite(ttc) and ttc > 6.0) or
+                    (v_rel >= 0.0)
+            )
+            if (self._fz_latch_frames > 0) and (now >= getattr(self, "_eb_min_release_t", 0.0)) \
+                    and safe_gap and (not closing_now) and (sustain_soft_safe or (not gap_sustain_ok)):
+                do_release("watchdog_no_threat_soft", int(0.55 * loop_hz))
 
             # 리드 상실 → 해제
             if self._fz_latch_frames > 0 and getattr(self, "_lead_lost_frames", 0) >= 3 \
@@ -1535,11 +1547,14 @@ class DynamicFollow:
             # 하드캡(안전)
             latch_age = (now - getattr(self, "_eb_latch_start_t", now))
             # ★ 하드 타임캡: 고속에서 0.2s 단축(2.0→1.8)
-            cap_s = (1.2 if v_kph < 40.0 else 1.8)
+            # [TUNE] 타임캡을 속도대별로 더 보수화
+            cap_s = (0.9 if v_kph < 30.0 else (1.3 if v_kph < 60.0 else 1.8))
             if self._fz_latch_frames > 0 and latch_age >= cap_s and \
                     ((not lead_valid) or (math.isfinite(ttc) and ttc > 2.8) or
                      (x_lead > 10.0) or (v_rel >= -0.4)):
-                do_release("failsafe_time_cap", int(0.38 * loop_hz))
+                # [FIX] 장시간 래치 후엔 더 긴 쿨다운으로 재ARM 깜빡임 방지
+                extra_cd = 0.80 if latch_age > 3.0 else 0.38
+                do_release("failsafe_time_cap", int(extra_cd * loop_hz))
 
             # -----------------------------------------------------
             # ★ 강제 워치독: 위협이 사실상 없거나 가속 의지가 보이면 0.6s 내 무조건 해제
