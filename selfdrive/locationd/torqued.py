@@ -210,7 +210,7 @@ class TorqueEstimator:
         self.offline_friction = 0.0
         self.offline_latAccelFactor = 0.0
         self.resets = 0.0
-        self._sat_active = False;
+        self._sat_active = False
 
         if CP.lateralTuning.which() == 'torque':
             self.offline_friction = float(TUNED_FRIC_BASE)
