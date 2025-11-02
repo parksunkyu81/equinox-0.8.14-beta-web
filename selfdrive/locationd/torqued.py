@@ -93,9 +93,9 @@ TUNED_FRIC_BASE = 0.18902
 #  - 앞 하중/타이어 스크럽 때문에 실제로 더 많은 토크를 넣어야 비슷한 yaw/ay가 나오는 경향
 #  - 초반 턴인에서 ‘움직이기 시작하는 마찰’이 큰 편
 TUNED_LAT_AF_MIN = 1.16
-TUNED_LAT_AF_MAX = 1.32
+TUNED_LAT_AF_MAX = 1.28
 TUNED_FRIC_MIN = 0.182
-TUNED_FRIC_MAX = 0.240
+TUNED_FRIC_MAX = 0.225
 
 VERSION = 5  # bump to invalidate old caches
 
@@ -593,7 +593,7 @@ class TorqueEstimator:
                 latAO_f_now = self.filtered_params['latAccelOffset'].x
                 fric_f_now = self.filtered_params['frictionCoefficient'].x
 
-                EXTRA_LAT_A_MAX = 0.25
+                EXTRA_LAT_A_MAX = 0.28
                 speed_mps = vego
                 speed_scale = np.clip(1.0 - (speed_mps / 22.0), 0.0, 1.0)
                 curv_scale  = np.clip((abs(yaw_rate) / max(speed_mps, 1e-3)) / 0.01, 0.0, 1.0)
@@ -603,10 +603,24 @@ class TorqueEstimator:
                 if abs(latAF_f_now) > 1e-3:
                     steer_ff = (a_lat_des - latAO_f_now) / latAF_f_now
 
-                # 프리로드 과민 억제: 클램프 축소 + 히스테리시스(0.25s)
-                steer_ff = float(np.clip(steer_ff, -0.15, 0.15))
-                preload_dir = np.sign(steer_ff)
+                # --- 조향 포화 감지: carControl 토크 명령이 ceiling 근처면 플래그 ---
+                steer_sat = bool(abs(steer) >= 0.95)
                 now_t = time.time()
+                if steer_sat and not self._sat_active:
+                    self._sat_active = True
+                    self._sat_t0 = now_t
+                elif (not steer_sat) and self._sat_active and (now_t - self._sat_t0) > 0.5:
+                    self._sat_active = False
+
+                # 프리로드 클램프: 속도·곡률·포화상태 기반 가변 (기본 ±0.18, 포화 시 최대 ±0.22)
+                base_ff_clamp = 0.18
+                curvature = abs(yaw_rate) / max(speed_mps, 1e-3)
+                if self._sat_active and (curvature > 0.006):
+                    base_ff_clamp = 0.22
+                steer_ff = float(np.clip(steer_ff, -base_ff_clamp, base_ff_clamp))
+
+                preload_dir = np.sign(steer_ff)
+
                 if preload_dir != 0.0 and preload_dir == self._last_preload_dir:
                     if not self._preload_hysteresis_on:
                         self._preload_hysteresis_on = True
@@ -614,7 +628,11 @@ class TorqueEstimator:
                 else:
                     self._preload_hysteresis_on = False
                     self._preload_enter_ts = now_t
-                if (now_t - self._preload_enter_ts) < 0.25:
+                # 코너 조건에서는 히스테리시스 짧게(0.15s) → 초입 반응 빠르게
+                preload_hys = 0.25
+                if curvature > 0.006 and speed_mps > 10.0:
+                    preload_hys = 0.15
+                if (now_t - self._preload_enter_ts) < preload_hys:
                     steer_ff = 0.0
                 self._last_preload_dir = preload_dir
 
@@ -623,12 +641,17 @@ class TorqueEstimator:
                 edge = (len(self._preview_hist_steer) >= 2 and
                         np.sign(self._preview_hist_steer[-1]) != np.sign(self._preview_hist_steer[-2]) and
                         abs(self._preview_hist_steer[-1]) > 0.02)
-                if edge and (now_t - self._last_fric_kick_ts) > 0.8:
+                if edge and (now_t - self._last_fric_kick_ts) > 0.7:
                     fric_kick = float(min(max(fric_f_now * 0.9, 0.0), 0.18))
                     self._last_fric_kick_ts = now_t
 
-                # cornerRateBoostDir: 체감 완화 (±0.35 수준)
-                corner_rate_boost = float(0.35 * self._corner_boost_dir) if self._corner_boost_active else 0.0
+                # cornerRateBoostDir: 포화·지속 코너에서 가변 강화 (최대 ±0.50)
+                corner_boost_gain = 0.35
+                if self._corner_boost_active and (curvature > 0.006):
+                    corner_boost_gain = 0.42
+                if self._sat_active and self._corner_boost_active:
+                    corner_boost_gain = 0.50
+                corner_rate_boost = float(corner_boost_gain * self._corner_boost_dir) if self._corner_boost_active else 0.0
 
                 # 저장 → get_msg()에서 퍼블리시
                 self._steer_preload_cmd = steer_ff
@@ -725,7 +748,7 @@ class TorqueEstimator:
 
         # === 새로 추가한 조향 반응성 힌트들 ===
         try:
-            # 라이브 유효(좌/우 밸런스 포함)일 때만 활성화
+            # 라이브 유효일 때만 활성화
             if self.filtered_points.is_valid():
                 ltp.steerPreloadFF = float(self._steer_preload_cmd)
                 ltp.frictionKick = float(self._steer_fric_kick)

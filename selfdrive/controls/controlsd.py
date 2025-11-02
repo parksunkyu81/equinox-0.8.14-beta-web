@@ -128,6 +128,13 @@ class Controls:
             present_ttl_s=0.35,  # tolerate short flickers
             vkph_go_max=15.0     # only at standstill/very low speed
         )
+        # === EB/GO tune state (anti-flap & soft-kick) ===
+        self._eb_on_prev = False
+        self._eb_last_end_t = -1.0
+        # hysteresis windows (s)
+        self._EB_MIN_REENTER_S = 0.80
+        self._SOFT_RELEASE_KICK_WINDOW_S = 0.60
+        self._SOFT_RELEASE_KICK_ACCEL = 0.32
 
         self.can_sock = can_sock
         if can_sock is None:
@@ -1268,14 +1275,42 @@ class Controls:
                     user_boost_pct = self._get_user_boost_pct()               # [-20, +20]
                     boost_scale    = self._accel_scale_from_pct(user_boost_pct) # 0.80 ~ 1.20
 
-                    # 안전 가드: 브레이크 중/엔진브레이크 중에는 미적용
                     eb_on = False
                     try:
                         eb_on = bool(self.sm['dynamicFollowData'].engineBrake)
                     except Exception:
                         eb_on = False
 
-                    if not CS.brakePressed and not eb_on:
+                    # EB anti-flap + soft-release kick
+                    now_s = sec_since_boot()
+                    # transition detect
+                    if getattr(self, "_eb_on_prev", False) and (not eb_on):
+                        self._eb_last_end_t = now_s
+                    self._eb_on_prev = bool(eb_on)
+
+                    # re-entry hysteresis
+                    eb_on_effective = bool(eb_on)
+                    if eb_on_effective and (self._eb_last_end_t > 0.0) and ((now_s - self._eb_last_end_t) < self._EB_MIN_REENTER_S):
+                        eb_on_effective = False
+
+                    # mild-close relax at very low |v_rel|
+                    v_rel = 0.0
+                    try:
+                        v_rel = float(getattr(self.sm['radarState'], 'leadVrel', 0.0) or 0.0)
+                    except Exception:
+                        v_rel = 0.0
+                    if (CS.vEgo * CV.MS_TO_KPH) <= 25.0 and abs(v_rel) <= 0.40 and eb_on_effective:
+                        eb_on_effective = False
+
+                    # soft-release kick: prevent 0-accel stall right after EB ends
+                    if (self._eb_last_end_t > 0.0) and ((now_s - self._eb_last_end_t) <= self._SOFT_RELEASE_KICK_WINDOW_S):
+                        if (not CS.brakePressed) and (not eb_on_effective):
+                            if not math.isfinite(actuators.accel):
+                                actuators.accel = 0.0
+                            if actuators.accel < self._SOFT_RELEASE_KICK_ACCEL:
+                                actuators.accel = self._SOFT_RELEASE_KICK_ACCEL
+
+                    if not CS.brakePressed and not eb_on_effective:
                         actuators.accel *= boost_scale
 
                     # 내부 안전 캡(플래너 한계는 LoC에서 이미 적용됨)
