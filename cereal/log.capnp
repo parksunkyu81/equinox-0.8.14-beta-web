@@ -1751,6 +1751,8 @@ struct LiveTorqueParameters {
   #  +1.0 = sustained right corner
   #   0.0 = none
   cornerRateBoostDir @18 :Float32;
+  centerHoldTorque  @19 :Float32;
+
 
 
 }
