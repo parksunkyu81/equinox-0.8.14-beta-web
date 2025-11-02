@@ -99,6 +99,13 @@ TUNED_FRIC_MAX = 0.240
 
 VERSION = 5  # bump to invalidate old caches
 
+# === 직선 센터 홀드 힌트 ===
+#  - 저곡률(사실상 직선) 구간에서 '직진 유지에 필요했던 평균 토크'를 EMA로 추정
+#  - 컨트롤러는 이 값을 반대 부호로 더해주면 중앙 수렴/LDW 억제에 즉효
+CENTER_CURV_THR   = 0.0015     # [rad/m] 저곡률 임계 (≈ 사실상 직선)
+CENTER_HOLD_ALPHA = 0.05       # EMA 계수 (크면 빠르게 추종)
+CENTER_HOLD_GAIN  = 0.85       # EMA 보정 적용 세기 (0~1)
+MAX_CENTER_HOLD   = 0.18       # 최대 상쇄 토크 절대값
 
 def slope2rot(slope: float) -> np.ndarray:
     s2 = slope * slope
@@ -291,12 +298,16 @@ class TorqueEstimator:
         self._preload_hysteresis_on = False
         self._preload_enter_ts = 0.0
 
+        # 직선 센터 홀드 EMA & 퍼블리시용 힌트
+        self._center_hold_ema = 0.0
+        self._center_hold_hint = 0.0
+
     def _init_logger(self):
         self._log_dir = os.environ.get('LTP_LOG_DIR', '/data/openpilot/ltp_logs')
         self._log_cols = [
             't', 'topic', 'vEgo', 'steer', 'yaw_rate', 'roll', 'lateral_acc',
             'active_all', 'override_any', 'added', 'points_total',
-            'latAF_f', 'latAO_f', 'fric_f', 'liveValid'
+            'latAF_f', 'latAO_f', 'fric_f', 'center_hold', 'liveValid'
         ]
         self._log_fh = None
         try:
@@ -492,6 +503,7 @@ class TorqueEstimator:
                 vego = float(np.interp(t, self.raw_points['carState_t'], self.raw_points['vego']))
                 steer = float(np.interp(t, self.raw_points['carControl_t'], self.raw_points['steer_torque']))
                 lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY)
+                curvature = abs(yaw_rate) / max(vego, 1e-3)
 
                 # ===== 0축 노이즈 억제(소조향) =====
                 added_flag = 0
@@ -623,6 +635,17 @@ class TorqueEstimator:
                 self._steer_fric_kick = fric_kick
                 self._corner_rate_boost = corner_rate_boost
 
+                # === 직선 센터 홀드 EMA ===
+                # 조건: 저곡률 & 소가속(거의 직진), LKAS 활성 & 수동오버라이드 없음
+                if (curvature < CENTER_CURV_THR) and (abs(lateral_acc) < 0.05) and lkas_en and (
+                not bool(np.any(steer_override))):
+                    # 현재 '직진 유지' 위해 쓰인 토크 명령(steer)을 EMA로 추정
+                    self._center_hold_ema = (
+                                                        1.0 - CENTER_HOLD_ALPHA) * self._center_hold_ema + CENTER_HOLD_ALPHA * steer
+                # 컨트롤러에 전달할 상쇄 힌트(반대 부호로 적용)
+                center_hold = -CENTER_HOLD_GAIN * self._center_hold_ema
+                self._center_hold_hint = float(np.clip(center_hold, -MAX_CENTER_HOLD, MAX_CENTER_HOLD))
+
                 # 항상 로깅 1줄
                 self._log_row({
                     't': time.time(), 'topic': 'LLK', 'vEgo': abs(vego * 3.6), 'steer': steer,
@@ -633,6 +656,7 @@ class TorqueEstimator:
                     'latAF_f': self.filtered_params['latAccelFactor'].x,
                     'latAO_f': self.filtered_params['latAccelOffset'].x,
                     'fric_f': self.filtered_params['frictionCoefficient'].x,
+                    'center_hold': self._center_hold_hint,
                     'liveValid': int(live_valid),
                 })
 
@@ -706,14 +730,19 @@ class TorqueEstimator:
                 ltp.steerPreloadFF = float(self._steer_preload_cmd)
                 ltp.frictionKick = float(self._steer_fric_kick)
                 ltp.cornerRateBoostDir = float(self._corner_rate_boost)
+                # 직선 센터 홀드 힌트도 함께 퍼블리시 (컨트롤러에서 반영 권장)
+                ltp.centerHoldTorque = float(self._center_hold_hint)
             else:
                 ltp.steerPreloadFF = 0.0
                 ltp.frictionKick = 0.0
                 ltp.cornerRateBoostDir = 0.0
+                ltp.centerHoldTorque = 0.0
         except Exception:
             ltp.steerPreloadFF = 0.0
             ltp.frictionKick = 0.0
             ltp.cornerRateBoostDir = 0.0
+            ltp.centerHoldTorque = 0.0
+
 
         return msg
 

@@ -41,6 +41,13 @@ class LatControlTorque(LatControl):
         #  - 초입 반응용 프리로드/마찰 킥만 사용
         self.low_speed_preload_allowed = False
 
+        # ----- LTP(liveTorqueParameters) 힌트 버퍼 -----
+        # torqued.py가 퍼블리시하는 즉시 반영용 힌트
+        self.ltp_preload_ff = 0.0         # 코너 초입 프리로드
+        self.ltp_friction_kick = 0.0      # 스틱션 깨는 소펄스
+        self.ltp_corner_rate_dir = 0.0    # -1/0/+1 (한 방향 rate 완화)
+        self.center_hold_torque = 0.0     # 직선 중앙유지 상쇄 토크
+
     def update_corner_boost_state(self,
                                   lvl1: bool,
                                   lvl2: bool,
@@ -83,6 +90,12 @@ class LatControlTorque(LatControl):
             p.frictionCoefficientFiltered,
             p.totalBucketPoints,
         )
+
+        # 선택 필드(없으면 0.0) — torqued.py에서 liveValid일 때만 퍼블리시
+        self.ltp_preload_ff      = float(getattr(p, 'steerPreloadFF', 0.0))
+        self.ltp_friction_kick   = float(getattr(p, 'frictionKick', 0.0))
+        self.ltp_corner_rate_dir = float(getattr(p, 'cornerRateBoostDir', 0.0))
+        self.center_hold_torque  = float(getattr(p, 'centerHoldTorque', 0.0))
 
     def update(self, active, CS, VM, params, last_actuators, steer_limited, desired_curvature, desired_curvature_rate, llk):
         pid_log = log.ControlsState.LateralTorqueState.new_message()
@@ -128,6 +141,18 @@ class LatControlTorque(LatControl):
                 friction_compensation=True,
             )
 
+            # ===== LTP 힌트 1) 직선 중앙 유지 상쇄 토크 =====
+            # torqued.py에서 부호 포함되어 옴 → 그대로 더하면 중앙 쏠림 억제
+            ff += self.center_hold_torque
+
+            # ===== LTP 힌트 2) 코너 초입 프리로드 + 스틱션 킥 =====
+            # 방향 부호는 (controlsd에서 내려온 boost_dir 우선) → 없으면 목표 곡률 부호 사용
+            dir_sign = self.boost_dir if abs(self.boost_dir) > 0.0 else (1.0 if desired_curvature >= 0.0 else -1.0)
+            ltp_ff_kick = abs(self.ltp_preload_ff) + abs(self.ltp_friction_kick)
+            # 과도 보호(이중적용 대비): 0.0~0.22 클램프
+            if ltp_ff_kick > 0.0:
+                ff += copysign(min(ltp_ff_kick, 0.22), dir_sign)
+
             # ===== Corner boost / Low-speed preload 적용부 =====   (2025-10-29 확장)
             #
             # case A) 고속/중고속 코너 부스트(boost_allowed_lvl1/lvl2):
@@ -143,6 +168,15 @@ class LatControlTorque(LatControl):
             #       * steer_max는 기본값 그대로 (안전: 깊이까지 막 벌리지 않음)
             #
             steer_max_dynamic = float(self.steer_max)
+
+            # LTP 힌트 3) cornerRateBoostDir: 같은 방향이면 한계를 살짝 풀어줌
+            # (torqued에서 이미 0.35 스케일 적용됨 → 여기선 1.12배만)
+            if self.ltp_corner_rate_dir != 0.0:
+                # 목표 곡률 부호와 cornerRateBoostDir 부호가 같을 때만 완화
+                goal_dir = 1.0 if desired_curvature >= 0.0 else -1.0
+                if copysign(1.0, goal_dir) == copysign(1.0, self.ltp_corner_rate_dir):
+                    steer_max_dynamic *= 1.12
+
 
             if self.boost_allowed_lvl1 or self.boost_allowed_lvl2:
                 # 고속/중고속용 강한 킥
