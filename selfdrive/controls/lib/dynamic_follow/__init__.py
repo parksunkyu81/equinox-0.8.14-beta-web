@@ -182,6 +182,69 @@ class DynamicFollow:
         self._setup_collector()
         self._setup_changing_variables()
 
+        # --- [NEW] 멍때림(가속의지 vs EB래치) 워치독 상태/임계 ---
+        self._stall_wd_t0 = -1.0  # 멍때림 후보 시작 시각(sec_since_boot)
+        self._stall_wd_active = False  # 현재 멍때림 워치독 활성 중
+        self._stall_wd_last_pulse = -1.0  # 최근 복구 펄스 시각(중복 방지)
+        self._stall_wd_cool_until = -1.0  # 복구 후 재ARM 쿨다운 종료 시각
+        self._stall_wd_count = 0  # 누적 발생 카운트(디버깅용)
+
+        # 임계(필요 시 Params로 꺼내도 됨)
+        self._STALL_WD_POS_TH = 0.020  # 플래너 accel_des 가속 의지 임계 (m/s^2)
+        self._STALL_WD_CMD_TH = 0.020  # 저수준 accel_cmd 양수 임계 (m/s^2)
+        self._STALL_WD_AGE_S_CITY = 0.70  # 저속/도심 멍때림 지속 허용 시간
+        self._STALL_WD_AGE_S_HWY = 0.90  # 고속 멍때림 지속 허용 시간
+        self._STALL_WD_COOLDOWN_S = 0.55  # 복구 후 재ARM 억제 시간
+        self._STALL_WD_PULSE_S = 0.30  # stallDemandOpenroad 펄스 길이
+
+    # ---------------------------
+    # [NEW] 안전 호출 래퍼(예외 보호 + 즉시 복구)
+    # ---------------------------
+    def _safe_call_with_recovery(self, fn, *, default_TR, ctx_label: str):
+        """
+        EB/거리 의사결정 핵심 구간을 try/except로 감싸
+        예외가 터지면 EB/accel=0을 즉시 해제하고 안전 TR로 복구.
+        KST 로그 + stallDemandOpenroad 1회 펄스.
+        """
+        try:
+            return fn()
+        except Exception as e:
+            now_s = sec_since_boot()
+            # 즉시 해제 + 짧은 쿨다운
+            try:
+                self.engine_brake_active = False
+                self.force_accel_zero = False
+                self._fz_latch_frames = 0
+                self._fz_cooldown_frames = max(getattr(self, "_fz_cooldown_frames", 0),
+                                               int(self._STALL_WD_COOLDOWN_S * max(20.0, min(100.0,
+                                                                                             getattr(self, "loop_hz",
+                                                                                                     50.0)))))
+                self._eb_last_release_t = now_s
+            except:
+                pass
+            # 에피소드당 1회 펄스
+            try:
+                self._stall_openroad_pulse_t0 = now_s
+                self.stallDemandOpenroad = True
+            except:
+                pass
+            # KST 로그
+            try:
+                os.makedirs(EB_LOG_DIR, exist_ok=True)
+                path = os.path.join(EB_LOG_DIR, time.strftime("eb_events_%Y-%m-%d.log"))
+                rec = {
+                    "ts": datetime.now(KST).isoformat(),
+                    "event": "EB_RECOVER_FROM_EXCEPTION",
+                    "ctx": ctx_label,
+                    "err": f"{type(e).__name__}: {str(e)}",
+                    "v_kph": round(float(getattr(self.car_data, "v_ego", 0.0)) * 3.6, 1),
+                }
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            except:
+                pass
+            return float(default_TR)
+
     # ---------------------------
     # Collector 설정
     # ---------------------------
@@ -696,8 +759,12 @@ class DynamicFollow:
 
             return max(self.min_TR, TR_smoothed) * eff_dfscale
 
-        # --- 앞차 있음: EB 처리 후 TR 산출 ---
-        TR_out = self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist, eb_level=None)
+        # --- 앞차 있음: EB 처리 후 TR 산출 (예외 안전 래퍼로 감쌈) ---
+        TR_out = self._safe_call_with_recovery(
+            lambda: self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist, eb_level=None),
+            default_TR=TR_target,
+            ctx_label="engine_brake_mod"
+        )
 
         # 앞차가 살짝이라도 움직이면 EB 즉시 해제
         #if lead_exists and (lead.v_lead or 0) > 0.05:
@@ -705,7 +772,109 @@ class DynamicFollow:
         #    self.force_accel_zero = False
 
         # ★ 최종: min_TR 바닥 → (TR_out) → globalDfMod * event_df 결합
-        return max(self.min_TR, TR_out) * eff_dfscale
+        TR_final = max(self.min_TR, TR_out) * eff_dfscale
+
+        # --- [NEW] 멍때림 워치독 샘플링 (주행 영향 無) ---
+        try:
+            self._stall_watchdog_sample(
+                now=now,
+                v_kph=(v_ego * 3.6),
+                accel_des=float(getattr(self, "accel_cmd_desired", getattr(self, "accel_cmd_plan", 0.0))),
+                accel_cmd=float(getattr(self, "accel_cmd", 0.0)),
+                brake=bool(getattr(self.car_data, "brake_pressed", False)),
+                lead_exists=bool(getattr(self.lead_data, "status", False)),
+            )
+        except:
+            pass
+
+        return TR_final
+
+    # ===========================
+    # [NEW] 멍때림 워치독 본체
+    # ===========================
+    def _stall_watchdog_sample(self, now: float, v_kph: float, accel_des: float, accel_cmd: float,
+                               brake: bool, lead_exists: bool):
+        """
+        '가속 의지(accel_des|cmd 양수) 있지만 EB/accel=0으로 묶여 있는' 상태가
+        속도대별 허용시간 이상 지속되면 강제로 EB 해제 및 쿨다운+펄스.
+        """
+        # 쿨다운 동안은 감시 off
+        if now < float(getattr(self, "_stall_wd_cool_until", -1.0)):
+            self._stall_wd_active = False
+            self._stall_wd_t0 = -1.0
+            return
+
+        # 현재 EB/강제제로인지 확인
+        eb_latched = bool(getattr(self, "_fz_latch_frames", 0) > 0) or bool(getattr(self, "engine_brake_active", False))
+        if brake:
+            # 운전자 브레이크면 워치독 리셋 (의도된 감속)
+            self._stall_wd_active = False
+            self._stall_wd_t0 = -1.0
+            return
+
+        # 가속 의지 판단
+        accel_intent = (accel_des > self._STALL_WD_POS_TH) or (accel_cmd > self._STALL_WD_CMD_TH)
+
+        if eb_latched and accel_intent:
+            # 후보 시작/유지
+            if not self._stall_wd_active:
+                self._stall_wd_active = True
+                self._stall_wd_t0 = now
+            age = now - float(self._stall_wd_t0)
+            age_need = self._STALL_WD_AGE_S_CITY if v_kph < 35.0 else self._STALL_WD_AGE_S_HWY
+
+            if age >= age_need:
+                # === 복구 실행 ===
+                loop_hz = max(20.0, min(100.0, float(getattr(self, "loop_hz", 50.0))))
+                cd_frames = int(self._STALL_WD_COOLDOWN_S * loop_hz)
+
+                # EB 해제 + 쿨다운 적치
+                try:
+                    self._fz_latch_frames = 0
+                    self._fz_cooldown_frames = max(getattr(self, "_fz_cooldown_frames", 0), cd_frames)
+                    self.engine_brake_active = False
+                    self.force_accel_zero = False
+                    self._eb_last_release_t = now
+                except:
+                    pass
+
+                # openroad 펄스(에피소드당 1회)
+                try:
+                    if (now - float(getattr(self, "_stall_wd_last_pulse", -10.0))) >= 0.25:
+                        self._stall_openroad_pulse_t0 = now
+                        self.stallDemandOpenroad = True
+                        self._stall_wd_last_pulse = now
+                except:
+                    pass
+
+                # KST 로그
+                try:
+                    os.makedirs(EB_LOG_DIR, exist_ok=True)
+                    path = os.path.join(EB_LOG_DIR, time.strftime("eb_events_%Y-%m-%d.log"))
+                    rec = {
+                        "ts": datetime.now(KST).isoformat(),
+                        "event": "EB_RECOVER_STALL_WATCHDOG",
+                        "age_s": round(age, 2),
+                        "v_kph": round(v_kph, 1),
+                        "accel_des": round(accel_des, 3),
+                        "accel_cmd": round(accel_cmd, 3),
+                        "lead_exists": bool(lead_exists),
+                        "cooldown_s": self._STALL_WD_COOLDOWN_S
+                    }
+                    with open(path, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                except:
+                    pass
+
+                # 다음 감시까지 쿨다운
+                self._stall_wd_count += 1
+                self._stall_wd_active = False
+                self._stall_wd_t0 = -1.0
+                self._stall_wd_cool_until = now + self._STALL_WD_COOLDOWN_S
+        else:
+            # 조건 해제 → 워치독 리셋
+            self._stall_wd_active = False
+            self._stall_wd_t0 = -1.0
 
     # ---------------------------
     # engine_brake_mod (간단하고 안전하게)
@@ -1413,11 +1582,6 @@ class DynamicFollow:
                     (accel_cmd_raw >= rel_th_cmd) or
                     (a_ego > 0.10)
             )
-
-            # === 디버그 워치: EB 래치 중 '의지 있는데 막힘' 표시 === (2025-11-01)
-            if self.engine_brake_active and ((accel_des > 0.02) or (accel_cmd_raw > 0.02) or (a_ego > 0.10)):
-                self._stall_openroad_pulse_t0 = now
-                self._stall_openroad_pulsed_epoch = True
 
             if (not gap_sustain_ok) and (now >= getattr(self, "_eb_min_release_t", 0.0)):
                 lead_opening = (
