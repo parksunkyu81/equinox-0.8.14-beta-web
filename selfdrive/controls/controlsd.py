@@ -1678,7 +1678,17 @@ class Controls:
         curvature = -self.VM.calc_curvature(steer_angle_without_offset, CS.vEgo, params.roll)
 
         # NDA Add.. (PSK)
-        road_limit_speed, left_dist, max_speed_log = self.cal_max_speed(self.sm.frame, CS.vEgo, self.sm, CS)
+        self.cal_max_speed(self.sm.frame, CS.vEgo, self.sm, CS)
+
+        # 2) 도로 제한속도 모듈 값 가져오기
+        try:
+            _rl = road_speed_limiter_get_max_speed(CS.vEgo, self.is_metric)
+            # apply_limit_speed, road_limit_speed, left_dist, first_started, max_speed_log
+            apply_limit_speed, road_limit_speed, left_dist, first_started, max_speed_log = _rl
+        except Exception:
+            apply_limit_speed, road_limit_speed, left_dist, first_started, max_speed_log = (
+                False, 0.0, 0.0, False, ""
+            )
 
         # 조향 토크 계산 (PSK) =========================== #
         # liveLocationKalman 메시지에서 yaw rate와 roll 가져오기
