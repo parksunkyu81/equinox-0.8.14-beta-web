@@ -348,6 +348,12 @@ class Controls:
         d = self._cause_logger_daydir()
         if not d: return
         try:
+            # 원인 태깅 누락 방지: dominant/gates 없으면 보강
+            if ("dominant" not in row) and hasattr(self, "_tag_stall_causes") and callable(self._tag_stall_causes):
+                try:
+                    row.update(self._tag_stall_causes())
+                except Exception:
+                    row.setdefault("dominant", "unknown")
             with open(os.path.join(d, fname), "a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
         except Exception:
@@ -1268,6 +1274,84 @@ class Controls:
             #self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
 
             actuators.accel = acc
+
+            # ---------- STALL/PLANNER-ZERO RECOVERY (open-road) ----------
+            # 조건: 브레이크 X, EB X, 플래너 가속 ~0, 도로 여건이 GO 쪽(리드 출발/언더/리드 v_rel>0)
+            if not getattr(self, "_stall_guard_inited", False):
+                self._stall_guard_inited = True
+                self._stall_t0 = -1.0
+                self._stall_kick_t0 = -1.0
+
+            now_s = sec_since_boot()
+            eb_on = False
+            try:
+                eb_on = bool(self.sm['dynamicFollowData'].engineBrake)
+            except Exception:
+                eb_on = False
+
+            # planner-zero 근접 판정 (현재 accel 명령 기준)
+            near_zero_accel = (-0.02 <= float(actuators.accel) <= 0.02)
+
+            # 리드 출발/언더 보조 신호
+            lead_present = False
+            v_rel = 0.0
+            try:
+                rs = self.sm['radarState']
+                lead_present = bool(getattr(rs, "leadOne", None) and rs.leadOne.status)
+                v_rel = float(getattr(rs, "leadVrel", 0.0) or 0.0)
+            except Exception:
+                pass
+
+            city_launch_window = (CS.vEgo * CV.MS_TO_KPH) <= 15.0
+            intent_go_flag = (lead_present and (v_rel > 0.0)) or city_launch_window
+
+            # EB 해제 직후 zero-hold 우회 게이트(브레이크 X + EB OFF 직후 0.35s)
+            zero_hold_plus = 0.18
+            zero_hold_window = (getattr(self, "_eb_last_end_t", -1.0) > 0.0) and ((now_s - self._eb_last_end_t) <= 0.35)
+            zero_hold_bypass = (zero_hold_window and (not CS.brakePressed) and intent_go_flag)
+
+            # stall 감지 타이머
+            stall_now = (near_zero_accel and (not CS.brakePressed) and (not eb_on) and intent_go_flag)
+            if stall_now and (self._stall_t0 < 0.0):
+                self._stall_t0 = now_s
+            if (not stall_now):
+                self._stall_t0 = -1.0
+
+            stall_age = (now_s - self._stall_t0) if (self._stall_t0 > 0.0) else 0.0
+
+            # 0.8s 이상 planner-zero에 머물면 최소가속 킥 + jerk/a_pos 임시 상향
+            if stall_age >= 0.80:
+                STALL_KICK_ACCEL = 0.40  # m/s^2
+                STALL_JERK_FLOOR = 1.20  # m/s^3 (초기 프레임 안전하게)
+                A_POS_TEMP_BOOST = 1.20  # +20%
+
+                # kick 0.8~0.9s 동안만
+                if self._stall_kick_t0 < 0.0:
+                    self._stall_kick_t0 = now_s
+                kick_age = now_s - self._stall_kick_t0
+                if kick_age <= 0.90:
+                    if (not CS.brakePressed):
+                        if not math.isfinite(actuators.accel) or (actuators.accel < STALL_KICK_ACCEL):
+                            actuators.accel = STALL_KICK_ACCEL
+                    # 토크/플래너 상한에 막히지 않도록 내부 상한 힌트(임시)
+                    try:
+                        self.LoC.pid.pos_limit = max(self.LoC.pid.pos_limit,
+                                                     A_POS_TEMP_BOOST * getattr(self.LoC.pid, "pos_limit", 1.0))
+                    except Exception:
+                        pass
+                    # jerk floor 힌트: LaC/LoC가 참조하는 값이 있다면 올려줌(없으면 무시)
+                    try:
+                        self.LoC.jerk_min = max(getattr(self.LoC, "jerk_min", 0.0), STALL_JERK_FLOOR)
+                    except Exception:
+                        pass
+                else:
+                    # 킥 윈도우 종료
+                    self._stall_kick_t0 = -1.0
+
+            # zero-hold 게이트 우회: EB 종료 직후 0.35s 동안은 작은 가속 캡 무시
+            if zero_hold_bypass and (actuators.accel > 0.0) and (actuators.accel < zero_hold_plus):
+                actuators.accel = zero_hold_plus
+            # ---------- STALL/PLANNER-ZERO RECOVERY END ----------
 
             # === USER ACCEL BOOST (−20% ~ +20%) : 플래너 외부, 출력 직전 적용 ===
             try:
