@@ -136,6 +136,11 @@ class Controls:
         self._SOFT_RELEASE_KICK_WINDOW_S = 0.60
         self._SOFT_RELEASE_KICK_ACCEL = 0.32
 
+        # EB 디바운스(최소 지속/최소 OFF) 추가
+        self._eb_last_start_t = -1.0
+        self._EB_MIN_ON_S = 0.50  # EB ON 최소 지속
+        self._EB_MIN_OFF_S = 0.80  # EB OFF 후 재진입 최소
+
         self.can_sock = can_sock
         if can_sock is None:
             can_timeout = None if os.environ.get('NO_CAN_TIMEOUT', False) else 100
@@ -1282,12 +1287,32 @@ class Controls:
                 self._stall_t0 = -1.0
                 self._stall_kick_t0 = -1.0
 
-            now_s = sec_since_boot()
-            eb_on = False
+            # --- EB 원신호 ---
+            eb_on_raw = False
             try:
-                eb_on = bool(self.sm['dynamicFollowData'].engineBrake)
+                eb_on_raw = bool(self.sm['dynamicFollowData'].engineBrake)
             except Exception:
-                eb_on = False
+                eb_on_raw = False
+
+            # --- EB 디바운스 적용 ---
+            now_s = sec_since_boot()
+            eb_on = eb_on_raw
+            # ON 에지
+            if eb_on_raw and not self._eb_on_prev:
+                self._eb_last_start_t = now_s
+            # OFF 에지
+            if (not eb_on_raw) and self._eb_on_prev:
+                self._eb_last_end_t = now_s
+
+            # 최소 ON 보장
+            if self._eb_on_prev and not eb_on_raw:
+                if (self._eb_last_start_t > 0.0) and ((now_s - self._eb_last_start_t) < self._EB_MIN_ON_S):
+                    eb_on = True
+            # 최소 OFF 보장(재진입 금지)
+            if (not self._eb_on_prev) and eb_on_raw:
+                if (self._eb_last_end_t > 0.0) and ((now_s - self._eb_last_end_t) < self._EB_MIN_OFF_S):
+                    eb_on = False
+            self._eb_on_prev = eb_on_raw
 
             # planner-zero 근접 판정 (현재 accel 명령 기준)
             near_zero_accel = (-0.02 <= float(actuators.accel) <= 0.02)
@@ -1348,6 +1373,40 @@ class Controls:
                     # 킥 윈도우 종료
                     self._stall_kick_t0 = -1.0
 
+            # ★ Watchdog 승급: 1.20s 이상 지속 → 더 강한 킥 + PID I 리셋
+            if stall_age >= 1.20:
+                HARD_KICK = 0.55
+                if (not CS.brakePressed) and (not eb_on):
+                    if not math.isfinite(actuators.accel) or (actuators.accel < HARD_KICK):
+                        actuators.accel = HARD_KICK
+                try:
+                    # PID windup 제거
+                    if hasattr(self.LoC, "pid") and hasattr(self.LoC.pid, "reset"):
+                        self.LoC.pid.reset()
+                    elif hasattr(self.LoC, "reset"):
+                        self.LoC.reset(v_pid=CS.vEgo)
+                except Exception:
+                    pass
+                # STALL 이벤트 로깅(원인 태깅)
+                try:
+                    causes = self._tag_stall_causes(
+                        is_highway=bool(self.sm['roadLimitSpeed'].isHighway),
+                        city_launch_window=city_launch_window, brake_now=CS.brakePressed,
+                        engine_brake_on=eb_on, zero_hold_plus=0.18,
+                        eb_release_t=getattr(self, "_eb_last_end_t", -1.0),
+                        now_s=now_s, after_gain=float(actuators.accel),
+                        a_pos_max=getattr(self.LoC.pid, "pos_limit", 1.6),
+                        jerk_floor=getattr(self.LoC, "jerk_min", 1.0), jerk_max=1.5, soft_gain_pre=1.0,
+                        EB_RESUME_FLOOR=0.18, launch_floor=0.28,
+                        boost_pct=self._get_user_boost_pct(),
+                        eb_level=int(Params().get("EngineBrakeLevel", encoding="utf8") or 2),
+                    )
+                    row = {"event": "STALL", "ts": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")}
+                    row.update(causes)
+                    self._cause_write_jsonl("stall_events.jsonl", row)
+                except Exception:
+                    pass
+
             # zero-hold 게이트 우회: EB 종료 직후 0.35s 동안은 작은 가속 캡 무시
             if zero_hold_bypass and (actuators.accel > 0.0) and (actuators.accel < zero_hold_plus):
                 actuators.accel = zero_hold_plus
@@ -1368,9 +1427,9 @@ class Controls:
                     # EB anti-flap + soft-release kick
                     now_s = sec_since_boot()
                     # transition detect
-                    if getattr(self, "_eb_on_prev", False) and (not eb_on):
+                    if getattr(self, "_eb_on_prev_effective", False) and (not eb_on):
                         self._eb_last_end_t = now_s
-                    self._eb_on_prev = bool(eb_on)
+                    self._eb_on_prev_effective = bool(eb_on)
 
                     # re-entry hysteresis
                     eb_on_effective = bool(eb_on)
@@ -1786,7 +1845,7 @@ class Controls:
         dat = messaging.new_message('controlsState')
         dat.valid = CS.canValid
 
-        # ★ 여기가 핵심: 우리가 계산한 stall_demand_openroad 를 캡넙 메시지에 싱크
+        # ★ stallDemandOpenroad 싱크 (우리 계산값 유지)
         try:
             dat.controlsState.stallDemandOpenroad =bool(self.stallDemandOpenroad)
         except Exception:
@@ -1904,7 +1963,7 @@ class Controls:
         controlsState.forceAccelZero = bool(self.sm['dynamicFollowData'].forceAccelZero)
         controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
         # accel zero status (20251031)
-        controlsState.stallDemandOpenroad = bool(self.sm['dynamicFollowData'].stallDemandOpenroad)
+        #controlsState.stallDemandOpenroad = bool(self.sm['dynamicFollowData'].stallDemandOpenroad)
         controlsState.totalCameraOffset = totalCameraOffset
 
         lat_tuning = self.CP.lateralTuning.which()
@@ -1994,12 +2053,40 @@ class Controls:
             self.prof.checkpoint("State transition")
 
         # Compute actuators (runs PID loops and lateral MPC)
-        actuators, lac_log = self.state_control(CS)
+        try:
+            actuators, lac_log = self.state_control(CS)
+        except Exception as e:
+            # 최상단 예외 가드: 사이클 생존 + 안전 바닥가속
+            try:
+                import traceback, json
+                tb = traceback.format_exc()
+                row = {
+                    "event": "EXCEPTION",
+                    "ts": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                    "type": str(type(e).__name__), "msg": str(e)
+                }
+                self._cause_write_jsonl("exceptions.jsonl", row)
+                cloudlog.event("controlsd_exception", error=True, tb=tb)
+            except Exception:
+                pass
+            # 안전 기본값
+            CC = car.CarControl.new_message()
+            actuators = CC.actuators
+            actuators.accel = 0.0
+            lac_log = log.ControlsState.LateralDebugState.new_message()
 
         self.prof.checkpoint("State Control")
 
         # Publish data
-        self.publish_logs(CS, start_time, actuators, lac_log)
+        try:
+            self.publish_logs(CS, start_time, actuators, lac_log)
+        except Exception as e:
+            try:
+                import traceback
+                cloudlog.event("publish_logs_exception", error=True, tb=traceback.format_exc())
+            except Exception:
+                pass
+
         self.prof.checkpoint("Sent")
 
         self.update_button_timers(CS.buttonEvents)
