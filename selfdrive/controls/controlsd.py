@@ -1294,7 +1294,33 @@ class Controls:
             except Exception:
                 eb_on_raw = False
 
-            # --- EB 디바운스 적용 ---
+            # === EB 플랩 감지 / 격리(Quarantine) ===
+            now_s = sec_since_boot()
+            if not hasattr(self, "_eb_raw_prev"):
+                self._eb_raw_prev = eb_on_raw
+            if not hasattr(self, "_eb_edge_times"):
+                from collections import deque
+                self._eb_edge_times = deque()
+            if not hasattr(self, "_eb_quarantine_until"):
+                self._eb_quarantine_until = -1.0
+
+            if eb_on_raw != self._eb_raw_prev:
+                # 엣지 기록
+                self._eb_edge_times.append(now_s)
+                self._eb_raw_prev = eb_on_raw
+                # 창에서 오래된 엣지 제거
+                EB_FLAP_WINDOW_S = 5.0
+                while self._eb_edge_times and (now_s - self._eb_edge_times[0]) > EB_FLAP_WINDOW_S:
+                    self._eb_edge_times.popleft()
+                # 과다 엣지 → 격리 시작
+                # (6~8 이상이면 현실적으로 잦은 플랩. 튜닝 여지: 6~10)
+                EB_FLAP_EDGE_N = 8
+                if len(self._eb_edge_times) >= EB_FLAP_EDGE_N:
+                    EB_QUARANTINE_S = 1.8
+                    self._eb_quarantine_until = now_s + EB_QUARANTINE_S
+
+
+            # 디바운스 + 격리 적용된 EB 유효 신호
             now_s = sec_since_boot()
             eb_on = eb_on_raw
             # ON 에지
@@ -1313,6 +1339,10 @@ class Controls:
                 if (self._eb_last_end_t > 0.0) and ((now_s - self._eb_last_end_t) < self._EB_MIN_OFF_S):
                     eb_on = False
             self._eb_on_prev = eb_on_raw
+
+            # 플랩 격리 창에서는 EB 무시(=False 처리)
+            if self._eb_quarantine_until > 0.0 and now_s < self._eb_quarantine_until:
+                eb_on = False
 
             # planner-zero 근접 판정 (현재 accel 명령 기준)
             near_zero_accel = (-0.02 <= float(actuators.accel) <= 0.02)
@@ -1341,6 +1371,8 @@ class Controls:
                 self._stall_t0 = now_s
             if (not stall_now):
                 self._stall_t0 = -1.0
+                # STALL 종료 시 플래그 리셋
+                self.stallDemandOpenroad = False
 
             stall_age = (now_s - self._stall_t0) if (self._stall_t0 > 0.0) else 0.0
 
@@ -1349,6 +1381,8 @@ class Controls:
                 STALL_KICK_ACCEL = 0.40  # m/s^2
                 STALL_JERK_FLOOR = 1.20  # m/s^3 (초기 프레임 안전하게)
                 A_POS_TEMP_BOOST = 1.20  # +20%
+                # 외부 방어 로직용 플래그를 명확히 ON
+                self.stallDemandOpenroad = True
 
                 # kick 0.8~0.9s 동안만
                 if self._stall_kick_t0 < 0.0:
@@ -1387,6 +1421,9 @@ class Controls:
                         self.LoC.reset(v_pid=CS.vEgo)
                 except Exception:
                     pass
+                # 하드 스톨 구간에서도 외부에 플래그 유지
+                self.stallDemandOpenroad = True
+
                 # STALL 이벤트 로깅(원인 태깅)
                 try:
                     causes = self._tag_stall_causes(
