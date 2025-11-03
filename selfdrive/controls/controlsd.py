@@ -87,76 +87,6 @@ EBUpAutoPosCap = 1.20
 
 class Controls:
 
-    # ======================== 프로파일 유틸 ======================== #
-    def _get_accel_profile_name(self) -> str:
-        """
-        현재 가속/주행 프로파일 문자열을 반환.
-        우선순위: dynamicFollowData.accelProfile → Params("AccelControl")
-        반환값: "ECO" | "TRAFFIC" | "AUTO"
-        """
-        name = None
-        try:
-            name = getattr(self.sm['dynamicFollowData'], 'accelProfile', None)
-            if isinstance(name, bytes):
-                name = name.decode('utf-8', errors='ignore')
-        except Exception:
-            name = None
-        if not name:
-            try:
-                name = Params().get("AccelControl", encoding="utf8")
-            except Exception:
-                name = None
-        name = (name or "TRAFFIC").strip().upper()
-        if name not in ("ECO", "TRAFFIC", "AUTO"):
-            name = "TRAFFIC"
-        return name
-
-    def _profile_cfg(self, vkph: float) -> dict:
-        """
-        프로파일별 파라미터 집합.
-          - ay_allow ≈ max(ay_lo, ay_hi_base - ay_slope * vkph)
-          - horizon_s: 커브 예측 지평선 (초) (min,max)
-          - softband_pts: [40,80,120] kph에서의 소프트밴드(kph)
-          - brake_bonus_kph: 브레이크 중 소프트밴드 가산
-          - fall_kph_s_pts: [50,80,130] kph에서의 하강율(kph/s)
-        """
-        prof = self._get_accel_profile_name()
-        ECO = dict(
-            ay_hi_base=2.35, ay_slope=0.020, ay_lo=1.05,
-            horizon_s=(0.7, 2.5),
-            softband_pts=(4.0, 6.0, 8.0),
-            brake_bonus_kph=1.5,
-            fall_kph_s_pts=(8.0, 6.5, 5.0),
-        )
-        TRAFFIC = dict(
-            ay_hi_base=2.55, ay_slope=0.016, ay_lo=1.20,
-            horizon_s=(0.5, 2.0),
-            softband_pts=(5.0, 7.0, 9.0),
-            brake_bonus_kph=2.0,
-            fall_kph_s_pts=(7.0, 6.0, 4.5),
-        )
-        AUTO = dict(
-            ay_hi_base=2.45, ay_slope=0.018, ay_lo=1.15,
-            horizon_s=(0.6, 2.2),
-            softband_pts=(5.5, 7.5, 9.5),
-            brake_bonus_kph=2.5,
-            fall_kph_s_pts=(7.5, 6.0, 4.5),
-        )
-        return {"ECO": ECO, "TRAFFIC": TRAFFIC, "AUTO": AUTO}.get(prof, TRAFFIC)
-
-    @staticmethod
-    def _interp3(x: float, x_pts, y_pts) -> float:
-        """3점 보간 유틸 (x_pts는 오름차순 3개)."""
-        x0, x1, x2 = x_pts
-        y0, y1, y2 = y_pts
-        if x <= x0: return y0
-        if x >= x2: return y2
-        if x <= x1:
-            t = (x - x0) / max(1e-6, (x1 - x0))
-            return y0 + t * (y1 - y0)
-        t = (x - x1) / max(1e-6, (x2 - x1))
-        return y1 + t * (y2 - y1)
-
     def kph_to_clu(self, kph):
         speed_conv_to_clu = CV.MS_TO_KPH if self.is_metric else CV.MS_TO_MPH
         return int(kph * CV.KPH_TO_MS * speed_conv_to_clu)
@@ -773,97 +703,161 @@ class Controls:
             self.curve_speed_ms = 255."""
 
     def cal_curve_speed(self, sm, v_ego, frame):
-        """
-        예측형 커브 속도 계산 + 프로파일 분기(ECO/TRAFFIC/AUTO)
-        """
-        lp = sm['lateralPlan']
-        model_ok = lp.mpcSolutionValid and (lp.lProb + lp.rProb) > 0.9
-        vkph = v_ego * CV.MS_TO_KPH
-        cfg = self._profile_cfg(vkph)
 
-        target_ms = 255.0
-        if len(lp.curvatures) == CONTROL_N and model_ok:
-            curvs = np.array(lp.curvatures, dtype=float)
-            # 프로파일별 예측 지평선 적용
-            h_lo, h_hi = cfg["horizon_s"]
-            horizon_frames = int(min(max(h_lo / DT_CTRL, 8), min(CONTROL_N, h_hi / DT_CTRL)))
-            scan = curvs[-horizon_frames:]
-            max_curv = float(np.max(np.abs(scan)))
+        lateralPlan = sm['lateralPlan']
+        if len(lateralPlan.curvatures) == CONTROL_N:
+            curv = lateralPlan.curvatures[-1]
 
-           # 프로파일별 허용 횡가속(속도 의존)
-            ay_hi_base = cfg["ay_hi_base"]
-            ay_slope   = cfg["ay_slope"]
-            ay_lo      = cfg["ay_lo"]
-            ay_allow = max(ay_lo, ay_hi_base - ay_slope * vkph)
+            # 기존 최대 횡가속 a_y_max
+            a_y_max = 2.975 - v_ego * 0.0375  # ~1.85 @ 75mph, ~2.6 @ 25mph
+            v_curvature = sqrt(a_y_max / max(abs(curv), 1e-4))
 
-            if max_curv > 1e-4 and ay_allow > 0.2:
-                model_speed = sqrt(ay_allow / max_curv)
-                target_ms = float(max(model_speed, MIN_CURVE_SPEED))
+            # 민감도를 전반적으로 높이기 위해 계수 낮춤 (0.85 → 0.7)
+            model_speed = v_curvature * 0.7
 
-        self.curve_speed_ms = target_ms if np.isfinite(target_ms) else 255.0
+            # 현재 속도보다 여유 있게 감속 개입 (3 m/s 여유)
+            if model_speed < (v_ego - 3.0):
+                self.curve_speed_ms = float(max(model_speed, MIN_CURVE_SPEED))
+            else:
+                self.curve_speed_ms = 255.
+
+            if np.isnan(self.curve_speed_ms):
+                self.curve_speed_ms = 255.
+
+        else:
+            self.curve_speed_ms = 255.
 
     # [크루즈 MAX 속도 설정] START ============================================================== #
     def cal_max_speed(self, frame: int, vEgo, sm, CS):
         """
-        최종 크루즈 상한(클러스터)을 결정.
-        - 예측형 커브 속도(self.curve_speed_ms)를 기반으로 하강만 레이트 제한.
-        - 운전자가 브레이크를 직접 쓰므로, OP의 개입 강도를 '권고형'으로 유지:
-          · 브레이크 페달이 눌린 동안은 추가 하향 개입 억제(충돌/버벅임 방지).
-          · 라인/플래너 신뢰도 낮으면 제한 완화.
-        - 도로제한속도 모듈과 최소값 결합.
-
-        최종 크루즈 상한(클러스터) 결정 + 프로파일 분기(ECO/TRAFFIC/AUTO)
+        커브 제한 속도 계산을 cal_max_speed에 통합.
+        - 커브 제한 하강을 '하강만 레이트 제한' + 소프트밴드로 부드럽게 적용
+        - 커브 구간에서 횡가속(ay) 기반 최대 12% 추가 감속(CORNER_SLOW_PCT) 램프 적용
+        - 운전자가 브레이크 직접 제어(+ 콤마페달 가속) 환경에서 고속 커브 진입시 '확 잡히는' 느낌 완화
+        - 반환값/동작은 기존 cal_max_speed와 동일
         """
-        # 1) 예측형 커브 속도 최신화
-        self.cal_curve_speed(sm, vEgo, frame)
-        vkph_now = vEgo * CV.MS_TO_KPH
-        cfg = self._profile_cfg(vkph_now)
+        from math import sqrt
 
-        # 2) 신뢰도/운전자 개입 게이트
-        lp = sm['lateralPlan']
-        model_ok = lp.mpcSolutionValid and (lp.lProb + lp.rProb) > 0.9
-        brake_now = bool(getattr(CS, "brakePressed", False))
+        # 커브에서 약 10% 정도의 추가 감속을 적용하기 위한 상수값
+        CORNER_SLOW_PCT = 0.12  # 최대 10% 추가 감속 (0.0~0.20 권장)
+        CORNER_SLOW_MIN_AY = 0.8  # m/s^2: 이 수준의 횡가속부터 서서히 감속 시작
+        CORNER_SLOW_MAX_AY = 2.0  # m/s^2: 여기서 10% 풀로 적용
 
-        # 소프트밴드(권고 상한을 느슨히 적용) — 프로파일별
-        softband_pts = cfg["softband_pts"]  # (at 40,80,120kph)
-        softband_kph = self._interp3(vkph_now, (40.0, 80.0, 120.0), softband_pts)
+        # ===== 1) 커브 기반 모델 속도 계산 + 하강만 레이트 제한 =====
+        lateralPlan = sm['lateralPlan']
+        if len(lateralPlan.curvatures) == CONTROL_N:
+            curv = float(lateralPlan.curvatures[-1])
 
-        # 브레이크 중엔 강제 하향을 더 억제 (운전자 의도를 우선)
-        if brake_now:
-            softband_kph += float(cfg["brake_bonus_kph"])
+            # 기존 최대 횡가속 모델 (vEgo: m/s)
+            a_y_max = 2.975 - vEgo * 0.0375
+            v_curvature = sqrt(a_y_max / max(abs(curv), 1e-4))
 
-        # 3) 곡률 기반 제한 후보
-        target_ms = float(self.curve_speed_ms)
-        if (not np.isfinite(target_ms)) or (target_ms <= 0.0):
+            # 기존 민감도(유지)
+            factor = 0.7
+            model_speed = v_curvature * 0.7 * factor  # m/s
+
+            # [CORNER-10%] 횡가속 기반 추가 감속 램프
+            # ay_now = v^2 * |curv|
+            ay_now = (vEgo * vEgo) * abs(curv)
+
+            def _ramp_unit(x, lo, hi):
+                if hi <= lo:
+                    return 1.0 if x >= hi else 0.0
+                t = (x - lo) / (hi - lo)
+                return 0.0 if t <= 0.0 else (1.0 if t >= 1.0 else t)
+
+            slow_scale = _ramp_unit(ay_now, CORNER_SLOW_MIN_AY, CORNER_SLOW_MAX_AY)  # 0.0~1.0
+            model_speed_adj = model_speed * (1.0 - CORNER_SLOW_PCT * slow_scale)
+
+            # 제한 후보(없으면 255 유지): 현재속도 대비 3 m/s 여유가 있을 때만 제한
+            if model_speed_adj < (vEgo - 3.0):
+                target_ms = float(max(model_speed_adj, MIN_CURVE_SPEED))
+            else:
+                target_ms = 255.0
+        else:
             target_ms = 255.0
 
-        # 신뢰도 낮으면 제한 완화
-        if not model_ok:
-            target_ms = 255.0
-
-        # 4) 하강만 레이트 제한 (속도대 가변)
+        # 필터 상태 초기화
         if not hasattr(self, "_curve_ms_filt"):
             self._curve_ms_filt = target_ms
 
+        # 제한 해제는 즉시 반영, 하강만 레이트 제한
         if target_ms >= 255.0:
             self._curve_ms_filt = 255.0
+            self.curve_speed_ms = 255.0
         else:
-            # 고속일수록 더 천천히 하강(부드럽게) — 프로파일별
-            fall_pts = cfg["fall_kph_s_pts"]  # (at 50,80,130kph)
-            max_fall_kph_s = self._interp3(vkph_now, (50.0, 80.0, 130.0), fall_pts)
+            # 고속일수록 더 천천히 떨어지게 (km/h/s): 60→120km/h에서 7→5
+            v_kph_now = vEgo * CV.MS_TO_KPH
+            max_fall_kph_s = interp(v_kph_now, [60.0, 80.0, 120.0], [7.0, 6.0, 5.0])
             max_fall_ms_step = max_fall_kph_s * CV.KPH_TO_MS * DT_CTRL
+
             if self._curve_ms_filt > target_ms:
                 self._curve_ms_filt = max(target_ms, self._curve_ms_filt - max_fall_ms_step)
             else:
                 self._curve_ms_filt = target_ms
 
-        # 소프트밴드 적용: 운전자 브레이크 기반 환경에서 '제안 상한' 성격을 강화
-        if self._curve_ms_filt < 255.0:
             self.curve_speed_ms = float(self._curve_ms_filt)
-            curve_limit_ms = float(self._curve_ms_filt + softband_kph * CV.KPH_TO_MS)
+
+        # ===== 2) 도로 제한속도 모듈 조회 =====
+        road_speed_limiter = get_road_speed_limiter()
+        apply_limit_speed, road_limit_speed, left_dist, first_started, max_speed_log = \
+            road_speed_limiter_get_max_speed(vEgo, self.is_metric)
+        # apply_limit_speed: 클러스터 단위 (m/s→CLU 변환계수: self.speed_conv_to_clu)
+
+        # 카메라 제한 과속 여부 계산(통일된 단위 사용)
+        rl = road_speed_limiter.roadLimitSpeed
+        if rl is not None:
+            camSpeedFactor = clip(rl.camSpeedFactor, 1.0, 1.1)
+            rl_ms = rl.camLimitSpeed * CV.KPH_TO_MS
+            self.over_speed_limit = (rl.camLimitSpeedLeftDist > 0) and (0 < rl_ms * camSpeedFactor < (vEgo + 2.0))
         else:
-            self.curve_speed_ms = 255.0
-            curve_limit_ms = 255.0
+            self.over_speed_limit = False
+
+        # ===== 3) 커브 제한 적용 (소프트밴드로 부드럽게) → 클러스터 단위 계산 =====
+        if self.slow_on_curves and SLOW_ON_CURVES and self.curve_speed_ms >= MIN_CURVE_SPEED:
+            # 소프트밴드(km/h): 60→120km/h에서 6→9
+            v_kph_now = vEgo * CV.MS_TO_KPH
+            softband_kph = interp(v_kph_now, [60.0, 80.0, 100.0, 120.0], [6.0, 7.0, 8.0, 9.0])
+            curve_limit_ms = float(self.curve_speed_ms + softband_kph * CV.KPH_TO_MS)
+
+            # 크루즈 설정속도(v_cruise_kph)를 m/s로 변환 후 커브 제한과 최소 선택
+            cruise_ms = self.v_cruise_kph * CV.KPH_TO_MS
+            max_speed_ms = min(cruise_ms, curve_limit_ms)
+
+            max_speed_clu = max_speed_ms * self.speed_conv_to_clu
+            curv_limit_flag = True
+        else:
+            # 커브 제한 미적용: 단순히 크루즈 설정속도 사용
+            max_speed_clu = self.kph_to_clu(self.v_cruise_kph)
+            curv_limit_flag = False
+
+        # ===== 4) 도로제한속도 적용 및 알림/초기화 =====
+        min_set_speed_clu = self.kph_to_clu(V_CRUISE_MIN)
+        if apply_limit_speed >= min_set_speed_clu:
+            # 초기 진입 보정(단위 수정: CLU를 사용)
+            if first_started:
+                self.max_speed_clu = vEgo * self.speed_conv_to_clu  # ← 단위 일치
+
+            # 최종 상한: 도로제한 vs 커브/크루즈
+            max_speed_clu = min(max_speed_clu, apply_limit_speed)
+
+            # 감속 알림 판단(단위 일치: vEgo[m/s] vs apply_limit_speed[CLU] → m/s로 환산)
+            apply_limit_speed_ms = apply_limit_speed / max(1e-6, self.speed_conv_to_clu)
+            if vEgo > apply_limit_speed_ms:
+                if not self.slowing_down_alert and not self.slowing_down:
+                    self.slowing_down_sound_alert = True
+                    self.slowing_down = True
+                self.slowing_down_alert = True
+            else:
+                self.slowing_down_alert = False
+        else:
+            self.slowing_down_alert = False
+            self.slowing_down = False
+
+        # ===== 5) 출력 갱신 =====
+        self.update_max_speed(int(max_speed_clu + 0.5), CS, curv_limit_flag and (int(max_speed_clu) != 0))
+
+        return road_limit_speed, left_dist, (max_speed_log or "")
 
     # [크루즈 MAX 속도 설정] END ============================================================ #
     def update_max_speed(self, max_speed, CS, limited_curv):
@@ -1678,17 +1672,7 @@ class Controls:
         curvature = -self.VM.calc_curvature(steer_angle_without_offset, CS.vEgo, params.roll)
 
         # NDA Add.. (PSK)
-        self.cal_max_speed(self.sm.frame, CS.vEgo, self.sm, CS)
-
-        # 2) 도로 제한속도 모듈 값 가져오기
-        try:
-            _rl = road_speed_limiter_get_max_speed(CS.vEgo, self.is_metric)
-            # apply_limit_speed, road_limit_speed, left_dist, first_started, max_speed_log
-            apply_limit_speed, road_limit_speed, left_dist, first_started, max_speed_log = _rl
-        except Exception:
-            apply_limit_speed, road_limit_speed, left_dist, first_started, max_speed_log = (
-                False, 0.0, 0.0, False, ""
-            )
+        road_limit_speed, left_dist, max_speed_log = self.cal_max_speed(self.sm.frame, CS.vEgo, self.sm, CS)
 
         # 조향 토크 계산 (PSK) =========================== #
         # liveLocationKalman 메시지에서 yaw rate와 roll 가져오기
