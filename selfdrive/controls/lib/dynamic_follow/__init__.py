@@ -468,6 +468,11 @@ class DynamicFollow:
             dat.dynamicFollowData.brakeBias = bb
             dat.dynamicFollowData.accelBias = ab
             dat.dynamicFollowData.stallDemandOpenroad = bool(self.stallDemandOpenroad)   # 최후 콤마 페달 원복(2025-10-31)
+            # 출발 가속 부스트(외부에서 accel *= goLaunchGain 로 곱해 사용)
+            try:
+                dat.dynamicFollowData.goLaunchGain = float(getattr(self, "go_launch_gain", 1.0))
+            except Exception:
+                dat.dynamicFollowData.goLaunchGain = 1.0
 
             try:
                 self.pm.send('dynamicFollowData', dat)
@@ -683,6 +688,11 @@ class DynamicFollow:
             self.force_accel_zero = False
             self.engine_brake_active = False
 
+            # ★ 출발 직후 2초 동안 가속 +10% 부스트 윈도우
+            #   (외부 모듈/콤마페달에서 accel *= self.go_launch_gain 적용)
+            self.go_launch_gain = 1.10
+            self._go_launch_gain_until = now + 2.0
+
             # ★ 출발 직후 1초 동안 globalDfMod 하한 5% 완화 허용 플래그
             try:
                 self._df_allow_below_base_until = max(
@@ -757,6 +767,12 @@ class DynamicFollow:
             self.engine_brake_active = False
             self.force_accel_zero = False
 
+            # 부스트 윈도우 만료 처리(2초 지난 뒤엔 자동 복귀)
+            try:
+                if now >= float(getattr(self, "_go_launch_gain_until", 0.0)):
+                    self.go_launch_gain = 1.0
+            except Exception:
+                self.go_launch_gain = 1.0
             return max(self.min_TR, TR_smoothed) * eff_dfscale
 
         # --- 앞차 있음: EB 처리 후 TR 산출 (예외 안전 래퍼로 감쌈) ---
@@ -787,6 +803,12 @@ class DynamicFollow:
         except:
             pass
 
+        # 부스트 윈도우 만료 처리(2초 지난 뒤엔 자동 복귀)
+        try:
+            if now >= float(getattr(self, "_go_launch_gain_until", 0.0)):
+                self.go_launch_gain = 1.0
+        except Exception:
+            self.go_launch_gain = 1.0
         return TR_final
 
     # ===========================

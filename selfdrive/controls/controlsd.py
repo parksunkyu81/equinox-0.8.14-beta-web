@@ -1339,10 +1339,45 @@ class Controls:
             except Exception:
                 acc = 0.0
 
-            #actuators.accel = acc
-            #self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
-
             actuators.accel = acc
+
+            # ===== 출발 직후 2초 +10% 가속 보강 =====
+            # 트리거: (도심 저속창에서) 앞차가 움직이기 시작(v_rel>0) & 브레이크 OFF & EB OFF
+            try:
+               now_s = sec_since_boot()
+               v_kph_now = float(CS.vEgo * CV.MS_TO_KPH)
+               lead_present = False
+               v_rel = 0.0
+               try:
+                   rs = self.sm['radarState']
+                   lead_present = bool(getattr(rs, "leadOne", None) and rs.leadOne.status)
+                   # leadVrel/leadOne.vRel 어느 쪽이든 우선 사용
+                   v_rel = float(getattr(rs, "leadVrel", getattr(getattr(rs, "leadOne", object()), "vRel", 0.0)) or 0.0)
+               except Exception:
+                   pass
+               # EB 원신호(효과적 ON은 아래서 디바운스/격리하지만, 출발 보강 트리거는 원신호만 봐도 충분)
+               eb_on_raw = False
+               try:
+                   eb_on_raw = bool(self.sm['dynamicFollowData'].engineBrake)
+               except Exception:
+                   eb_on_raw = False
+
+               sng_window = (v_kph_now <= 15.0)
+               lead_departing = bool(lead_present and (v_rel > 0.0) and sng_window)
+
+               # 출발 트리거 감지 → 2초 윈도우 설정
+               if lead_departing and (not CS.brakePressed) and (not eb_on_raw):
+                   self._go_boost_until = max(self._go_boost_until, now_s + 2.0)
+
+               # 윈도우 유효 시 가속 +10% (양의 가속일 때만), 브레이크 중엔 미적용
+               if (self._go_boost_until > now_s) and (actuators.accel > 0.0) and (not CS.brakePressed):
+                   actuators.accel *= 1.10
+
+               # 속도 상승/브레이크/EB로 보강 종료 조건
+               if (v_kph_now > 25.0) or CS.brakePressed or eb_on_raw:
+                   self._go_boost_until = -1.0
+            except Exception:
+                pass
 
             # ================== UI>0 vs accel≈0 mismatch (throws) ==================
             # 1) 샘플 수집
@@ -2005,6 +2040,8 @@ class Controls:
 
         # 프레임 종료: 부스트 중복 방지 플래그 리셋
         self._boost_applied_this_cycle = False
+        # --- SNG(정지-출발) 가속 보강 윈도우(출발 직후 2s +10%) ---
+        self._go_boost_until = -1.0
         # ★ throws로 올라간 stallDemandOpenroad의 유지 타이머 처리
         try:
             now_s = sec_since_boot()
