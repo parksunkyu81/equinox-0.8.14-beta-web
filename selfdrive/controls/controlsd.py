@@ -45,6 +45,21 @@ from datetime import timezone, timedelta
 
 KST = timezone(timedelta(hours=9))
 
+# UI>0 vs accel≈0 throws용 예외 + JSONL 로거
+class UIAccelMismatchThrow(RuntimeError):
+  """UI(Comma Pedal %)는 가속을 지시하지만, 최종 accel이 0 근처로 지속되는 불일치 상황"""
+  pass
+
+def _log_jsonl(path: str, rec: dict):
+  rec["ts_kst"] = datetime.datetime.now(tz=KST).strftime("%Y-%m-%d %H:%M:%S")
+  try:
+    import json
+    with open(path, "a", encoding="utf-8") as f:
+      f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+  except Exception:
+    pass
+
+
 try:
   from .camera_lead_tracker import CameraLeadTracker   # package-relative
 except ImportError:
@@ -250,6 +265,28 @@ class Controls:
         self.desired_curvature_rate = 0.0
         self.comma_pedal = 0.0
         self.comma_pedal_target = 0.0
+
+        # ---- 멍때림(UI>0 vs accel≈0) throws 탐지기 파라미터/상태 ----
+        self.stallDemandOpenroad = False  # 기본값 명시
+
+        # throws on/off 및 민감도
+        self.MISMATCH_THROW_ENABLED = True  # 탐지되면 예외 던지기
+        self.MISMATCH_UI_RAW_MIN = 0.01  # UI raw > 0.01
+        self.MISMATCH_UI_PCT_MIN = 1.0  # UI %  > 1%
+        self.MISMATCH_ACCEL_MAX = 0.01  # 최종 accel ≤ 0.01이면 ≈0 간주
+        self.MISMATCH_HOLD_S = 0.25  # 위 조건들이 연속 유지되어야 하는 시간(초)
+        self.MISMATCH_SPEED_KPH_MIN = 3.0  # 너무 저속은 제외
+        self.MISMATCH_RETHROW_COOLDOWN_S = 2.0  # 재-throw 쿨다운(초)
+
+        # 조건 누적용 윈도우
+        try:
+            from collections import deque  # 최상단에 이미 있으면 생략 가능
+        except Exception:
+            pass
+        self._mismatch_win = deque(maxlen=50)  # 20Hz 기준 ≈1.0s
+
+        # 마지막 throw 시각(쿨다운 게이트용)
+        self._last_mismatch_throw_t = -1.0
 
         # scc smoother
         self.is_cruise_enabled = False
@@ -1279,6 +1316,95 @@ class Controls:
             #self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
 
             actuators.accel = acc
+
+            # ================== UI>0 vs accel≈0 mismatch (throws) ==================
+            # 1) 샘플 수집
+            try:
+                ui_raw = float(getattr(self, "CommaPedalTargetRaw", getattr(self, "comma_pedal_target", 0.0)) or 0.0)
+                ui_pct = float(getattr(self, "CommaPedalTargetPct", 0.0) or 0.0)
+            except Exception:
+                ui_raw, ui_pct = 0.0, 0.0
+
+            try:
+                accel_final = float(actuators.accel)
+            except Exception:
+                accel_final = 0.0
+
+            try:
+                v_kph = float(max(self.sm['carState'].vEgo, 0.0) * CV.MS_TO_KPH)
+                brake_now = bool(getattr(self.sm['carState'], 'brakePressed', False))
+            except Exception:
+                v_kph, brake_now = 0.0, False
+
+            # EB 강제제로면 의도된 0이므로 제외
+            eb_on = False
+            try:
+                eb_on = bool(self.sm['dynamicFollowData'].engineBrake)
+            except Exception:
+                eb_on = False
+
+            # 가속 여유(플래너/캡 진짜 0인 경우를 배제)
+            a_pos_max = float(locals().get("a_pos_max", 0.0))
+            jerk_floor = float(locals().get("jerk_floor", 0.0))
+            jerk_max = float(locals().get("jerk_max", 0.0))
+            accel_des = float(getattr(self, "accel_des", 0.0))
+
+            sample = {
+                "ok_ui": (ui_raw > self.MISMATCH_UI_RAW_MIN or ui_pct > self.MISMATCH_UI_PCT_MIN),
+                "no_acc": (accel_final <= self.MISMATCH_ACCEL_MAX),
+                "eb_off": (not eb_on),
+                "brk_off": (not brake_now),
+                "spd_ok": (v_kph >= self.MISMATCH_SPEED_KPH_MIN),
+                "has_room": (a_pos_max >= 0.5 or accel_des > 0.10 or (jerk_max - jerk_floor) > 0.10),
+                "ui_raw": ui_raw, "ui_pct": ui_pct, "accel": accel_final,
+                "v_kph": v_kph, "eb_on": eb_on, "brake": brake_now,
+                "a_pos_max": a_pos_max, "jerk_floor": jerk_floor, "jerk_max": jerk_max, "accel_des": accel_des,
+            }
+            self._mismatch_win.append(sample)
+
+            def _window_satisfies():
+                # 윈도우에서 조건이 MISMATCH_HOLD_S 이상 연속 만족하면 True
+                if not self.MISMATCH_THROW_ENABLED or len(self._mismatch_win) < 3:
+                    return False
+                try:
+                    dt = float(DT_CTRL)  # 보통 0.02
+                except Exception:
+                    dt = 0.02
+                hold = 0.0
+                for s in reversed(self._mismatch_win):
+                    cond = (s["ok_ui"] and s["no_acc"] and s["eb_off"] and s["brk_off"] and s["spd_ok"] and s[
+                        "has_room"])
+                    if cond:
+                        hold += dt
+                        if hold >= self.MISMATCH_HOLD_S:
+                            return True
+                    else:
+                        if hold > 0.0:  # 연속성 끊기면 중단
+                            break
+                return False
+
+            # 2) 조건 충족 시 throws (쿨다운 게이트 포함)
+            try:
+                now_s = sec_since_boot()
+                if _window_satisfies():
+                    if (self._last_mismatch_throw_t < 0.0) or (
+                            (now_s - self._last_mismatch_throw_t) >= self.MISMATCH_RETHROW_COOLDOWN_S):
+                        self._last_mismatch_throw_t = now_s
+                        raise UIAccelMismatchThrow("UI>0 but accel≈0 while EB OFF / brake OFF / speed OK / room OK")
+            except UIAccelMismatchThrow as e:
+                # 3) 스냅샷 JSONL 로깅
+                try:
+                    import traceback
+                    rec = {
+                        "event": "UI_ACCEL_MISMATCH_THROW",
+                        "msg": str(e),
+                        "win": list(self._mismatch_win)[-int(max(1, self.MISMATCH_HOLD_S / 0.02)) + 2:],  # 최근 구간
+                        "trace": traceback.format_stack(limit=10),
+                    }
+                    _log_jsonl("/data/openpilot/mismatch_throws.jsonl", rec)
+                except Exception:
+                    pass
+            # ================== /mismatch (throws) ==================
 
             # ---------- STALL/PLANNER-ZERO RECOVERY (open-road) ----------
             # 조건: 브레이크 X, EB X, 플래너 가속 ~0, 도로 여건이 GO 쪽(리드 출발/언더/리드 v_rel>0)
