@@ -268,6 +268,8 @@ class Controls:
 
         # ---- 멍때림(UI>0 vs accel≈0) throws 탐지기 파라미터/상태 ----
         self.stallDemandOpenroad = False  # 기본값 명시
+        # throws/조기-스톨 알림 유지 타이머(throws 시 즉시 True → 짧게 유지)
+        self._stall_demand_until = -1.0
 
         # throws on/off 및 민감도
         self.MISMATCH_THROW_ENABLED = True  # 탐지되면 예외 던지기
@@ -1390,7 +1392,11 @@ class Controls:
                     if (self._last_mismatch_throw_t < 0.0) or (
                             (now_s - self._last_mismatch_throw_t) >= self.MISMATCH_RETHROW_COOLDOWN_S):
                         self._last_mismatch_throw_t = now_s
+                        # ★ throws 직전: 외부 복구가 즉시 움직일 수 있도록 플래그 ON + 타이머 1.2s
+                        self.stallDemandOpenroad = True
+                        self._stall_demand_until = now_s + 1.2
                         raise UIAccelMismatchThrow("UI>0 but accel≈0 while EB OFF / brake OFF / speed OK / room OK")
+
             except UIAccelMismatchThrow as e:
                 # 3) 스냅샷 JSONL 로깅
                 try:
@@ -1402,6 +1408,13 @@ class Controls:
                         "trace": traceback.format_stack(limit=10),
                     }
                     _log_jsonl("/data/openpilot/mismatch_throws.jsonl", rec)
+                except Exception:
+                    pass
+                # ★ throws 후에도 타이머가 살아있는 동안은 플래그 유지
+                try:
+                    now_s = sec_since_boot()
+                    if (self._stall_demand_until > 0.0) and (now_s <= self._stall_demand_until):
+                        self.stallDemandOpenroad = True
                 except Exception:
                     pass
             # ================== /mismatch (throws) ==================
@@ -1836,6 +1849,16 @@ class Controls:
 
         # 프레임 종료: 부스트 중복 방지 플래그 리셋
         self._boost_applied_this_cycle = False
+        # ★ throws로 올라간 stallDemandOpenroad의 유지 타이머 처리
+        try:
+            now_s = sec_since_boot()
+            if (self._stall_demand_until > 0.0) and (now_s > self._stall_demand_until):
+                # 단, 본문 스톨 복구 로직이 이미 True로 유지 중이면 건드리지 않음
+                if not (hasattr(self, "_stall_t0") and self._stall_t0 > 0.0 and (now_s - self._stall_t0) >= 0.80):
+                    self.stallDemandOpenroad = False
+                self._stall_demand_until = -1.0
+        except Exception:
+            pass
         return actuators, lac_log
 
     def update_button_timers(self, buttonEvents):
