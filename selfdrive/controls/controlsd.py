@@ -114,10 +114,6 @@ SafetyModel = car.CarParams.SafetyModel
 IGNORED_SAFETY_MODES = [SafetyModel.silent, SafetyModel.noOutput]
 CSID_MAP = {"0": EventName.roadCameraError, "1": EventName.wideRoadCameraError, "2": EventName.driverCameraError}
 
-# 언덕 에서 가속 상승 비율 (20%)
-EBUpAutoBoostGain = 1.20
-EBUpAutoPosCap = 1.20
-
 class Controls:
 
     def kph_to_clu(self, kph):
