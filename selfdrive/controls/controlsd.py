@@ -279,6 +279,9 @@ class Controls:
         self.desired_curvature_rate = 0.0
         self.comma_pedal = 0.0
         self.comma_pedal_target = 0.0
+        # UI 타깃 기본값(멤버 수준 디폴트) — 다른 코드가 바로 참조해도 안전
+        self.CommaPedalTargetRaw = 0.0  # UI/내부 로직에서 쓰는 원시(정규화) 타깃
+        self.CommaPedalTargetPct = 0.0  # UI 퍼센트(표시용)
 
         # ---- 멍때림(UI>0 vs accel≈0) throws 탐지기 파라미터/상태 ----
         self.stallDemandOpenroad = False  # 기본값 명시
@@ -396,6 +399,9 @@ class Controls:
         self._cause_dirty = False
         # frame당 중복 적용 방지 플래그
         self._boost_applied_this_cycle = False
+
+        # UI 표시에 사용할 최근 부스트 스케일(0.80~1.20), 기본 1.0
+        self._last_boost_scale = 1.0
 
 
     # ============ 원인 카운터/요약 로거 유틸 ============ #
@@ -1447,6 +1453,16 @@ class Controls:
             }
             self._mismatch_win.append(sample)
 
+            """
+             - 윈도우의 각 샘플 s에 대해 아래 6가지 조건을 전부 만족하는지 확인해요:
+
+                [ok_ui] : UI가 가속 의도를 냈다(예: CommaPedalTarget이 의미 있게 > 0).
+                [no_acc] : 실제 최종 가속은 거의 0이다.
+                [eb_off] : 엔진브레이크(EB)가 꺼져 있다.
+                [brk_off] : 브레이크 페달이 꺼져 있다.
+                [spd_ok] : 속도가 너무 낮지 않다(완전 정지급 제외).
+                [has_room] : 플래너/캡이 허용하는 “가속 여유”가 있다(가속 상한/저크 상한만으로 막힌 상황 아님).
+            """
             def _window_satisfies():
                 # 윈도우에서 조건이 MISMATCH_HOLD_S 이상 연속 만족하면 True
                 if not self.MISMATCH_THROW_ENABLED or len(self._mismatch_win) < 3:
@@ -1557,16 +1573,21 @@ class Controls:
                     eb_on_effective &= (not zero_hold_window)
 
                     # EB-on-stuck 캐치: 속도 상한 확장(≤ self.EB_ON_STALL_SPEED_MAX_KPH)
+                    # “EB=ON + 가야 하는 의도 + 실제 가속 0 근처”가 잠깐이 아니라 일정 시간 지속되면,
+                    # 즉시 복구 플래그를 세우고(≥1초 유지) 진단 로그를 남기는 안전장치
                     if eb_on_effective and (v_kph <= self.EB_ON_STALL_SPEED_MAX_KPH) and intent_go_flag:
                         ui_flat = _ui_flat_over(self.UI_CONST_HOLD_S)
+                        # UI는 가속을 계속 요구하는데, 실제 가속은 거의 0이고, 브레이크도 안 밟는 상황
                         if ui_flat and (accel_final <= self.MISMATCH_ACCEL_MAX) and (not brake_now):
                             # 기록 + 외부 방어 승급 (EB=ON stuck)
                             self.stallDemandOpenroad = True
                             self._stall_demand_until = max(self._stall_demand_until, now_s + 1.0)
                             try:
-                                _log_jsonl("/data/openpilot/mismatch_throws.jsonl", {
+                                _log_jsonl("/data/openpilot/eb_logs/mismatch_throws.jsonl", {
+                                    "ts": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
                                     "event": "UI_ACCEL_STUCK_EB_ON",
-                                    "msg": "UI flat (≈const) + accel≈0 under EB ON (low-speed GO intent)",
+                                    "msg": "EB가 켜진 상태에서(저속 출발 의도) UI 가속 지시가 **거의 일정(평탄)**하게 유지되는데, "
+                                           "실제 가속은 거의 0인 상황",
                                     "v_kph": v_kph, "ui_raw": ui_raw, "ui_pct": ui_pct, "accel": accel_final,
                                 })
                             except Exception:
@@ -1704,6 +1725,12 @@ class Controls:
                     self._stall_kick_t0 = -1.0
 
             # ★ Watchdog 승급: 1.20s 이상 지속 → 더 강한 킥 + PID I 리셋
+            """
+                - 가속이 거의 0이고(near-zero accel)
+                - 브레이크는 안 밟았고 
+                - EB도 꺼져 있고 
+                - 출발/진행 의도가 있는(intent_go_flag) 상태
+            """
             if stall_age >= 1.20:
                 HARD_KICK = 0.55
                 if (not CS.brakePressed) and (not eb_on):
@@ -1717,6 +1744,7 @@ class Controls:
                         self.LoC.reset(v_pid=CS.vEgo)
                 except Exception:
                     pass
+
                 # 하드 스톨 구간에서도 외부에 플래그 유지
                 self.stallDemandOpenroad = True
 
@@ -1732,7 +1760,7 @@ class Controls:
                         jerk_floor=getattr(self.LoC, "jerk_min", 1.0), jerk_max=1.5, soft_gain_pre=1.0,
                         EB_RESUME_FLOOR=0.18, launch_floor=0.28,
                         boost_pct=self._get_user_boost_pct(),
-                        eb_level=int(Params().get("EngineBrakeLevel", encoding="utf8") or 2),
+                        eb_level=int(Params().get("EngineBrakeLevel", encoding="utf8") or 0),
                     )
                     row = {"event": "STALL", "ts": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")}
                     row.update(causes)
@@ -1823,6 +1851,9 @@ class Controls:
                     if not CS.brakePressed and not eb_on_effective:
                         actuators.accel *= boost_scale
 
+                    # UI 표시를 위해 최근 부스트 스케일을 저장(0.80~1.20)
+                    self._last_boost_scale = float(boost_scale)
+
                     # 내부 안전 캡(플래너 한계는 LoC에서 이미 적용됨)
                     if not math.isfinite(actuators.accel):
                         actuators.accel = 0.0
@@ -1832,8 +1863,27 @@ class Controls:
             except Exception:
                 pass
 
-            # UI/로그용 퍼센트는 부스트 반영된 accel 기준
-            self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
+            # UI/로그용 퍼센트는 "부스트 −20%~+20%" 기준으로 표시 (80~120%)
+            #  - 0.80 → 80%, 1.00 → 100%, 1.20 → 120%
+            ui_pct = 0.0
+            try:
+                ui_pct = float(self._last_boost_scale) * 100.0
+            except Exception:
+                ui_pct = 100.0
+
+            # 가속에 대해 반영한 최종값 (2025-11-05)
+            self.comma_pedal = max(0.0, min(ui_pct, (actuators.accel * ui_pct)))
+
+            # UI 타깃 멤버를 항상 갱신해 다른 곳에서 바로 참조 가능하게 ==================== #
+            try:
+                final_acc = float(actuators.accel)
+            except Exception:
+                final_acc = 0.0
+            # Raw: 내부에서 0.0~1.0 스케일처럼 취급하는 용도라면 양(+) 가속을 기준으로 둠
+            # (필요 시 프로젝트 스케일에 맞게 조정 가능)
+            self.CommaPedalTargetRaw = max(0.0, final_acc)
+            # Pct: 현재 구현과 동일한 표시 규칙(0~100%)을 멤버에도 반영
+            self.CommaPedalTargetPct = self.comma_pedal
 
             # [SAFETY] 브레이크 페달 중엔 절대 가속 금지(1차 게이트)
             if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:

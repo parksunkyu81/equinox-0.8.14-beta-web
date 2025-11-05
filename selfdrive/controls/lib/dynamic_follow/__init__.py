@@ -231,7 +231,12 @@ class DynamicFollow:
             # KST 로그
             try:
                 os.makedirs(EB_LOG_DIR, exist_ok=True)
-                path = os.path.join(EB_LOG_DIR, time.strftime("eb_events_%Y-%m-%d.log"))
+                # 파일명 날짜도 KST(UTC+9) 기준으로
+                try:
+                    _KST = KST  # 상단에서 이미 정의되어 있으면 그대로 사용
+                except NameError:
+                    _KST = timezone(timedelta(hours=9))
+                path = os.path.join(EB_LOG_DIR, f"eb_events_{datetime.now(_KST).strftime('%Y-%m-%d')}.log")
                 rec = {
                     "ts": datetime.now(KST).isoformat(),
                     "event": "EB_RECOVER_FROM_EXCEPTION",
@@ -872,7 +877,11 @@ class DynamicFollow:
                 # KST 로그
                 try:
                     os.makedirs(EB_LOG_DIR, exist_ok=True)
-                    path = os.path.join(EB_LOG_DIR, time.strftime("eb_events_%Y-%m-%d.log"))
+                    try:
+                        _KST = KST  # 상단에서 이미 정의되어 있으면 그대로 사용
+                    except NameError:
+                        _KST = timezone(timedelta(hours=9))
+                    path = os.path.join(EB_LOG_DIR, f"eb_events_{datetime.now(_KST).strftime('%Y-%m-%d')}.log")
                     rec = {
                         "ts": datetime.now(KST).isoformat(),
                         "event": "EB_RECOVER_STALL_WATCHDOG",
@@ -1002,38 +1011,6 @@ class DynamicFollow:
                 pass
         return out
 
-    def _ensure_eb_logpath(self):
-        """날짜별 파일 경로 생성/롤오버."""
-        try:
-            os.makedirs(EB_LOG_DIR, exist_ok=True)
-        except:
-            pass
-        today = time.strftime("%Y-%m-%d")
-        path = os.path.join(EB_LOG_DIR, f"eb_events_{today}.log")
-        # 날짜 바뀌면 경로 갱신
-        if getattr(self, "_eb_log_path", None) != path:
-            setattr(self, "_eb_log_path", path)
-        return path
-
-    def _eb_log_event(self, event: str, now_ts: float, ctx: dict, payload: dict):
-        """EB 시작/종료 한 줄 JSON 기록 (전환 시에만 호출)."""
-        try:
-            path = self._ensure_eb_logpath(self)
-            rec = {
-                "ts": datetime.fromtimestamp(now_ts, KST).isoformat(),
-                "event": event,  # "EB_START" | "EB_END"
-                "boot_ts": now_ts,  # sec_since_boot() 기준이면 그대로
-                "is_highway": bool(ctx.get("is_highway", False)),
-                "lat": ctx.get("lat"),  # 없으면 None
-                "lon": ctx.get("lon"),  # 없으면 None
-                **payload,
-            }
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        except Exception as e:
-            # 로그 실패는 주행에 영향 없도록 무시
-            pass
-
     # =================================== [EB 시작] ==================================== #
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None, eb_level=None):
         """
@@ -1078,9 +1055,14 @@ class DynamicFollow:
         def _ensure_eb_logpath():
             try:
                 os.makedirs(EB_LOG_DIR, exist_ok=True)
-            except:
+            except Exception:
                 pass
-            today = time.strftime("%Y-%m-%d")
+            # KST(UTC+9) 보장: 상단에 KST 있으면 사용, 없으면 여기서 생성
+            try:
+                _KST = KST  # already defined somewhere above
+            except NameError:
+                _KST = timezone(timedelta(hours=9))
+            today = datetime.now(_KST).strftime("%Y-%m-%d")
             path = os.path.join(EB_LOG_DIR, f"eb_events_{today}.log")
             if getattr(self, "_eb_log_path", None) != path:
                 setattr(self, "_eb_log_path", path)
