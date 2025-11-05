@@ -1601,7 +1601,6 @@ class Controls:
             if not getattr(self, "_stall_guard_inited", False):
                 self._stall_guard_inited = True
                 self._stall_t0 = -1.0
-                self._stall_kick_t0 = -1.0
 
             # --- EB 원신호 ---
             eb_on_raw = False
@@ -1694,83 +1693,6 @@ class Controls:
 
             stall_age = (now_s - self._stall_t0) if (self._stall_t0 > 0.0) else 0.0
 
-            # 0.8s 이상 planner-zero에 머물면 최소가속 킥 + jerk/a_pos 임시 상향
-            if stall_age >= 0.80:
-                STALL_KICK_ACCEL = 0.40  # m/s^2
-                STALL_JERK_FLOOR = 1.20  # m/s^3 (초기 프레임 안전하게)
-                A_POS_TEMP_BOOST = 1.20  # +20%
-                # 외부 방어 로직용 플래그를 명확히 ON
-                self.stallDemandOpenroad = True
-
-                # kick 0.8~0.9s 동안만
-                if self._stall_kick_t0 < 0.0:
-                    self._stall_kick_t0 = now_s
-                kick_age = now_s - self._stall_kick_t0
-                if kick_age <= 0.90:
-                    if (not CS.brakePressed):
-                        if not math.isfinite(actuators.accel) or (actuators.accel < STALL_KICK_ACCEL):
-                            actuators.accel = STALL_KICK_ACCEL
-                    # 토크/플래너 상한에 막히지 않도록 내부 상한 힌트(임시)
-                    try:
-                        self.LoC.pid.pos_limit = max(self.LoC.pid.pos_limit,
-                                                     A_POS_TEMP_BOOST * getattr(self.LoC.pid, "pos_limit", 1.0))
-                    except Exception:
-                        pass
-                    # jerk floor 힌트: LaC/LoC가 참조하는 값이 있다면 올려줌(없으면 무시)
-                    try:
-                        self.LoC.jerk_min = max(getattr(self.LoC, "jerk_min", 0.0), STALL_JERK_FLOOR)
-                    except Exception:
-                        pass
-                else:
-                    # 킥 윈도우 종료
-                    self._stall_kick_t0 = -1.0
-
-            # ★ Watchdog 승급: 1.20s 이상 지속 → 더 강한 킥 + PID I 리셋
-            """
-                - 가속이 거의 0이고(near-zero accel)
-                - 브레이크는 안 밟았고 
-                - EB도 꺼져 있고 
-                - 출발/진행 의도가 있는(intent_go_flag) 상태
-            """
-            if stall_age >= 1.20:
-                HARD_KICK = 0.55
-                if (not CS.brakePressed) and (not eb_on):
-                    if not math.isfinite(actuators.accel) or (actuators.accel < HARD_KICK):
-                        actuators.accel = HARD_KICK
-                try:
-                    # PID windup 제거
-                    if hasattr(self.LoC, "pid") and hasattr(self.LoC.pid, "reset"):
-                        self.LoC.pid.reset()
-                    elif hasattr(self.LoC, "reset"):
-                        self.LoC.reset(v_pid=CS.vEgo)
-                except Exception:
-                    pass
-
-                # 하드 스톨 구간에서도 외부에 플래그 유지
-                self.stallDemandOpenroad = True
-
-                # STALL 이벤트 로깅(원인 태깅)
-                try:
-                    causes = self._tag_stall_causes(
-                        is_highway=bool(self.sm['roadLimitSpeed'].isHighway),
-                        city_launch_window=city_launch_window, brake_now=CS.brakePressed,
-                        engine_brake_on=eb_on, zero_hold_plus=0.18,
-                        eb_release_t=getattr(self, "_eb_last_end_t", -1.0),
-                        now_s=now_s, after_gain=float(actuators.accel),
-                        a_pos_max=getattr(self.LoC.pid, "pos_limit", 1.6),
-                        jerk_floor=getattr(self.LoC, "jerk_min", 1.0), jerk_max=1.5, soft_gain_pre=1.0,
-                        EB_RESUME_FLOOR=0.22, launch_floor=0.35,
-                        boost_pct=self._get_user_boost_pct(),
-                        eb_level=int(Params().get("EngineBrakeLevel", encoding="utf8") or 0),
-                    )
-                    row = {"event": "STALL", "ts": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")}
-                    row.update(causes)
-                    self._cause_write_jsonl("stall_events.jsonl", row)
-                except Exception:
-                    pass
-
-            # ---------- STALL/PLANNER-ZERO RECOVERY END ----------
-
             # ---------- HARD-STUCK BACKSTOP (EB 무시 + 바닥가속, UI 의도 기반) ----------
             # 조건: EB on/off 무관, 브레이크 X, UI 의도 있음, accel≈0 지속 & 방어 로직 미발화
             try:
@@ -1860,16 +1782,8 @@ class Controls:
             except Exception:
                 pass
 
-            # UI/로그용 퍼센트는 "부스트 −20%~+20%" 기준으로 표시 (80~120%)
-            #  - 0.80 → 80%, 1.00 → 100%, 1.20 → 120%
-            ui_pct = 0.0
-            try:
-                ui_pct = float(self._last_boost_scale) * 100.
-            except Exception:
-                ui_pct = 100.0
-
             # 가속에 대해 반영한 최종값 (2025-11-05)
-            self.comma_pedal = max(0.0, (actuators.accel * 100.0))
+            self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
 
             # UI 타깃 멤버를 항상 갱신해 다른 곳에서 바로 참조 가능하게 ==================== #
             try:
