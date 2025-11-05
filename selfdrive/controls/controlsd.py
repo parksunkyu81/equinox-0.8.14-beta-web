@@ -1702,7 +1702,7 @@ class Controls:
                 - 출발/진행 의도가 있는(intent_go_flag) 상태
             """
             # 하드 킥은 '정지 완전 0kph' 상태에선 걸지 않는다 (0.1kph 초과에서만 발동)
-            if (stall_age >= 0.60) and ((CS.vEgo * CV.MS_TO_KPH) > 0.1):
+            if (stall_age >= 1.20) and ((CS.vEgo * CV.MS_TO_KPH) > 0.1):
                 HARD_KICK = 0.55
                 if (not CS.brakePressed) and (not eb_on):
                     if not math.isfinite(actuators.accel) or (actuators.accel < HARD_KICK):
