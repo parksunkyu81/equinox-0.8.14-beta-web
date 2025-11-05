@@ -251,6 +251,13 @@ class Controls:
         self.comma_pedal = 0.0
         self.comma_pedal_target = 0.0
 
+        # --- UI 콤마페달 퍼센트 슬루(상승 50% 가속) ---
+        # 화면에 보이는 퍼센트만 빠르게(상승 150 %/s) 반응하도록 별도 상태를 둔다.
+        # 주행 제어에는 영향 X (표시 전용).
+        self._ui_pedal_pct = 0.0          # 화면에 표시될 퍼센트(0~100)
+        self._ui_pedal_up_rate = 150.0    # %/s, 기존 100 가정 → +50% 빠르게
+        self._ui_pedal_down_rate = 300.0  # %/s, 하강은 보기 좋게 더 빠르게
+
         # scc smoother
         self.is_cruise_enabled = False
         self.applyMaxSpeed = 0
@@ -1503,7 +1510,24 @@ class Controls:
                 pass
 
             # UI/로그용 퍼센트는 부스트 반영된 accel 기준
-            self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
+            #self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
+
+            # UI/로그용 퍼센트(표시 전용): 부스트 반영된 accel → 퍼센트 변환 후,
+            # 화면 슬루를 적용해 상승 속도를 50% 빠르게 보이게 한다.
+            target_pct = max(0.0, min(100.0, (actuators.accel * 100.0)))
+            try:
+                dt = DT_CTRL if math.isfinite(DT_CTRL) else 0.02
+            except Exception:
+                dt = 0.02
+            delta = target_pct - self._ui_pedal_pct
+            if delta > 0.0:
+                # 상승: 150 %/s (기존 100 가정 대비 +50%)
+                step = min(delta, self._ui_pedal_up_rate * dt)
+            else:
+                # 하강: 더 빠르게 떨어지도록
+                step = max(delta, -self._ui_pedal_down_rate * dt)
+            self._ui_pedal_pct += step
+            self.comma_pedal = self._ui_pedal_pct
 
             # [SAFETY] 브레이크 페달 중엔 절대 가속 금지(1차 게이트)
             if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:
