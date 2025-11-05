@@ -648,8 +648,8 @@ class Controls:
         jerk_max = _f("jerk_max", 1.5)
         soft_gain_pre = _f("soft_gain_pre", 1.0)
 
-        EB_RESUME_FLOOR = _f("EB_RESUME_FLOOR", 0.18)
-        launch_floor = _f("launch_floor", 0.28)
+        EB_RESUME_FLOOR = _f("EB_RESUME_FLOOR", 0.22)
+        launch_floor = _f("launch_floor", 0.35)
 
         desired_tr = _f("desired_tr", 1.2)      # 앞차 멈춘 TR 값
         tr_s = kw.get("tr_s", None)
@@ -1445,7 +1445,8 @@ class Controls:
                 "eb_off": (not eb_on),
                 "brk_off": (not brake_now),
                 "spd_ok": (v_kph >= self.MISMATCH_SPEED_KPH_MIN),
-                "has_room": (a_pos_max_safe >= 0.5 or accel_des_safe > 0.10 or (jerk_max_safe - jerk_floor_safe) > 0.10),
+                "has_room": (a_pos_max_safe >= 0.40 or accel_des_safe > 0.08 or (
+                            jerk_max_safe - jerk_floor_safe) > 0.08),
                 "ui_raw": ui_raw, "ui_pct": ui_pct, "accel": accel_final,
                 "v_kph": v_kph, "eb_on": eb_on, "brake": brake_now,
                 "a_pos_max": a_pos_max_safe, "jerk_floor": jerk_floor_safe, "jerk_max": jerk_max_safe,
@@ -1678,8 +1679,8 @@ class Controls:
             intent_go_flag = (lead_present and (v_rel > 0.0)) or city_launch_window or ui_go_intent_main
 
             # EB 해제 직후 zero-hold 우회 게이트(브레이크 X + EB OFF 직후 0.35s)
-            zero_hold_plus = 0.24   # 바닥가속 조금 더 보장
-            zero_hold_window = (getattr(self, "_eb_last_end_t", -1.0) > 0.0) and ((now_s - self._eb_last_end_t) <= 0.35)
+            zero_hold_plus = 0.30   # 바닥가속 조금 더 보장
+            zero_hold_window = (getattr(self, "_eb_last_end_t", -1.0) > 0.0) and ((now_s - self._eb_last_end_t) <= 0.70)
             zero_hold_bypass = (zero_hold_window and (not CS.brakePressed) and intent_go_flag)
 
             # stall 감지 타이머
@@ -1758,7 +1759,7 @@ class Controls:
                         now_s=now_s, after_gain=float(actuators.accel),
                         a_pos_max=getattr(self.LoC.pid, "pos_limit", 1.6),
                         jerk_floor=getattr(self.LoC, "jerk_min", 1.0), jerk_max=1.5, soft_gain_pre=1.0,
-                        EB_RESUME_FLOOR=0.18, launch_floor=0.28,
+                        EB_RESUME_FLOOR=0.22, launch_floor=0.35,
                         boost_pct=self._get_user_boost_pct(),
                         eb_level=int(Params().get("EngineBrakeLevel", encoding="utf8") or 0),
                     )
@@ -1768,9 +1769,6 @@ class Controls:
                 except Exception:
                     pass
 
-            # zero-hold 게이트 우회: EB 종료 직후 0.35s 동안은 작은 가속 캡 무시
-            if zero_hold_bypass and (actuators.accel > 0.0) and (actuators.accel < zero_hold_plus):
-                actuators.accel = zero_hold_plus
             # ---------- STALL/PLANNER-ZERO RECOVERY END ----------
 
             # ---------- HARD-STUCK BACKSTOP (EB 무시 + 바닥가속, UI 의도 기반) ----------
@@ -1857,8 +1855,7 @@ class Controls:
                     # 내부 안전 캡(플래너 한계는 LoC에서 이미 적용됨)
                     if not math.isfinite(actuators.accel):
                         actuators.accel = 0.0
-                    actuators.accel = clip(actuators.accel, -3.0, 2.0)
-
+                    # (최종 순서 고정은 아래 "FINALIZATION ORDER" 블록에서 수행)
                     self._boost_applied_this_cycle = True
             except Exception:
                 pass
@@ -1868,12 +1865,11 @@ class Controls:
             ui_pct = 0.0
             try:
                 ui_pct = float(self._last_boost_scale) * 100.
-                print('ui_pct : =============', ui_pct)
             except Exception:
                 ui_pct = 100.0
 
             # 가속에 대해 반영한 최종값 (2025-11-05)
-            self.comma_pedal = max(0.0, (actuators.accel * ui_pct))
+            self.comma_pedal = max(0.0, (actuators.accel * 100.0))
 
             # UI 타깃 멤버를 항상 갱신해 다른 곳에서 바로 참조 가능하게 ==================== #
             try:
@@ -1886,10 +1882,17 @@ class Controls:
             # Pct: 현재 구현과 동일한 표시 규칙(0~100%)을 멤버에도 반영
             self.CommaPedalTargetPct = self.comma_pedal
 
+            # === FINALIZATION ORDER (중간에 0으로 덮이는 현상 방지) ===
+            # 1) zero-hold bypass: EB 종료 직후 작은 양가속을 바닥까지 끌어올려 고착 방지
+            if zero_hold_bypass and (actuators.accel > 0.0) and (actuators.accel < zero_hold_plus):
+                actuators.accel = zero_hold_plus
+            # 2) 최종 안전 클립
+            actuators.accel = clip(actuators.accel, -3.0, 2.0)
+
             # [SAFETY] 브레이크 페달 중엔 절대 가속 금지(1차 게이트)
             if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:
                 actuators.accel = 0.0
-            # ======================================================================================= #
+            # ===================================================== #
 
             # --- 속도별 가속 보정 적용 [PSK] --- #
             """v_kph = CS.vEgo * 3.6  # m/s → km/h 변환
