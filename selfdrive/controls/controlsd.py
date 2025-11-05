@@ -45,39 +45,6 @@ from datetime import timezone, timedelta
 
 KST = timezone(timedelta(hours=9))
 
-""" =========================================================================
-UI>0 vs accel≈0 불일치 탐지 + 쿨다운(throws) ✔
-
-EB=ON 저속/출발 의도 구간 “UI 평탄 + accel≈0” 캐치(EB_ON_STALL_SPEED_MAX=70) ✔
-
-EB 디바운스(최소 ON/OFF) + 플랩 격리(퀘런틴) ✔
-
-EB 해제 직후 zero-hold 우회(0.24) ✔
-
-planner-zero 지속(≥0.8s) 킥(0.40) + 1.2s 하드킥(0.55) + pos_limit/jerk_floor 임시 상향 ✔
-
-UI 의도 기반 하드-스턱 백스탑(EB 무시 + 바닥가속 0.30/0.36/0.40) ✔
-
-브레이크 중 가속 절단 1·2차 게이트 ✔
-
-사용자 부스트(−20~+20%) 적용 위치 안전 ✔
-=========================================================================== """
-
-# UI>0 vs accel≈0 throws용 예외 + JSONL 로거
-class UIAccelMismatchThrow(RuntimeError):
-  """UI(Comma Pedal %)는 가속을 지시하지만, 최종 accel이 0 근처로 지속되는 불일치 상황"""
-  pass
-
-def _log_jsonl(path: str, rec: dict):
-  rec["ts_kst"] = datetime.datetime.now(tz=KST).strftime("%Y-%m-%d %H:%M:%S")
-  try:
-    import json
-    with open(path, "a", encoding="utf-8") as f:
-      f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-  except Exception:
-    pass
-
-
 try:
   from .camera_lead_tracker import CameraLeadTracker   # package-relative
 except ImportError:
@@ -113,6 +80,10 @@ SafetyModel = car.CarParams.SafetyModel
 
 IGNORED_SAFETY_MODES = [SafetyModel.silent, SafetyModel.noOutput]
 CSID_MAP = {"0": EventName.roadCameraError, "1": EventName.wideRoadCameraError, "2": EventName.driverCameraError}
+
+# 언덕 에서 가속 상승 비율 (20%)
+EBUpAutoBoostGain = 1.20
+EBUpAutoPosCap = 1.20
 
 class Controls:
 
@@ -279,44 +250,6 @@ class Controls:
         self.desired_curvature_rate = 0.0
         self.comma_pedal = 0.0
         self.comma_pedal_target = 0.0
-        # UI 타깃 기본값(멤버 수준 디폴트) — 다른 코드가 바로 참조해도 안전
-        self.CommaPedalTargetRaw = 0.0  # UI/내부 로직에서 쓰는 원시(정규화) 타깃
-        self.CommaPedalTargetPct = 0.0  # UI 퍼센트(표시용)
-
-        # ---- 멍때림(UI>0 vs accel≈0) throws 탐지기 파라미터/상태 ----
-        self.stallDemandOpenroad = False  # 기본값 명시
-        # throws/조기-스톨 알림 유지 타이머(throws 시 즉시 True → 짧게 유지)
-        self._stall_demand_until = -1.0
-
-        # throws on/off 및 민감도
-        self.MISMATCH_THROW_ENABLED = True  # 탐지되면 예외 던지기
-        self.MISMATCH_UI_RAW_MIN = 0.01  # UI raw > 0.01
-        self.MISMATCH_UI_PCT_MIN = 1.0  # UI %  > 1%
-        self.MISMATCH_ACCEL_MAX = 0.02  # 최종 accel ≤ 0.02이면 ≈0 간주(“0 바로 위” 흡착도 캐치)
-        self.MISMATCH_HOLD_S = 0.25  # 위 조건들이 연속 유지되어야 하는 시간(초)
-        self.MISMATCH_SPEED_KPH_MIN = 3.0  # 너무 저속은 제외
-        self.MISMATCH_RETHROW_COOLDOWN_S = 2.0  # 재-throw 쿨다운(초)
-
-        # === “UI가 상수처럼 고정 + accel≈0” 평탄성 기반 캐치 파라미터 ===
-        self.UI_CONST_HOLD_S = 0.40        # 평탄 구간 최소 지속(도심 반응성 개선)
-        self.UI_CONST_RAW_RANGE_MAX = 0.010  # Raw 변화폭 최대(절대)
-        self.UI_CONST_PCT_RANGE_MAX = 2.0    # %  변화폭 최대(절대)
-        self.EB_ON_STALL_SPEED_MAX_KPH = 70.0  # EB ON 스턱 캐치 범위 확장(중속 포함)
-        self.MISMATCH_INCLUDE_EB = True     # EB=ON 케이스도 별도 이벤트로 기록/승급
-
-        # 하드-스턱 백스탑(EB 무시+바닥가속)용 타이머
-        self._hard_stuck_until = -1.0
-        self._eb_force_ignore_until = -1.0
-
-        # 조건 누적용 윈도우
-        try:
-            from collections import deque  # 최상단에 이미 있으면 생략 가능
-        except Exception:
-            pass
-        self._mismatch_win = deque(maxlen=50)  # 20Hz 기준 ≈1.0s
-
-        # 마지막 throw 시각(쿨다운 게이트용)
-        self._last_mismatch_throw_t = -1.0
 
         # scc smoother
         self.is_cruise_enabled = False
@@ -399,9 +332,6 @@ class Controls:
         self._cause_dirty = False
         # frame당 중복 적용 방지 플래그
         self._boost_applied_this_cycle = False
-
-        # UI 표시에 사용할 최근 부스트 스케일(0.80~1.20), 기본 1.0
-        self._last_boost_scale = 1.0
 
 
     # ============ 원인 카운터/요약 로거 유틸 ============ #
@@ -648,8 +578,8 @@ class Controls:
         jerk_max = _f("jerk_max", 1.5)
         soft_gain_pre = _f("soft_gain_pre", 1.0)
 
-        EB_RESUME_FLOOR = _f("EB_RESUME_FLOOR", 0.22)
-        launch_floor = _f("launch_floor", 0.35)
+        EB_RESUME_FLOOR = _f("EB_RESUME_FLOOR", 0.18)
+        launch_floor = _f("launch_floor", 0.28)
 
         desired_tr = _f("desired_tr", 1.2)      # 앞차 멈춘 TR 값
         tr_s = kw.get("tr_s", None)
@@ -1345,256 +1275,10 @@ class Controls:
             except Exception:
                 acc = 0.0
 
+            #actuators.accel = acc
+            #self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
+
             actuators.accel = acc
-
-            # ===== 출발 직후 2초 +10% 가속 보강 =====
-            # 트리거: (도심 저속창에서) 앞차가 움직이기 시작(v_rel>0) & 브레이크 OFF & EB OFF
-            try:
-               now_s = sec_since_boot()
-               v_kph_now = float(CS.vEgo * CV.MS_TO_KPH)
-               lead_present = False
-               v_rel = 0.0
-               try:
-                   rs = self.sm['radarState']
-                   lead_present = bool(getattr(rs, "leadOne", None) and rs.leadOne.status)
-                   # leadVrel/leadOne.vRel 어느 쪽이든 우선 사용
-                   v_rel = float(getattr(rs, "leadVrel", getattr(getattr(rs, "leadOne", object()), "vRel", 0.0)) or 0.0)
-               except Exception:
-                   pass
-               # EB 원신호(효과적 ON은 아래서 디바운스/격리하지만, 출발 보강 트리거는 원신호만 봐도 충분)
-               eb_on_raw = False
-               try:
-                   eb_on_raw = bool(self.sm['dynamicFollowData'].engineBrake)
-               except Exception:
-                   eb_on_raw = False
-
-               sng_window = (v_kph_now <= 15.0)
-               lead_departing = bool(lead_present and (v_rel > 0.0) and sng_window)
-
-               # 출발 트리거 감지 → 2초 윈도우 설정
-               if lead_departing and (not CS.brakePressed) and (not eb_on_raw):
-                   self._go_boost_until = max(self._go_boost_until, now_s + 2.0)
-
-               # 윈도우 유효 시 가속 +10% (양의 가속일 때만), 브레이크 중엔 미적용
-               if (self._go_boost_until > now_s) and (actuators.accel > 0.0) and (not CS.brakePressed):
-                   actuators.accel *= 1.10
-
-               # 속도 상승/브레이크/EB로 보강 종료 조건
-               if (v_kph_now > 25.0) or CS.brakePressed or eb_on_raw:
-                   self._go_boost_until = -1.0
-            except Exception:
-                pass
-
-            # ================== UI>0 vs accel≈0 mismatch (throws) ==================
-            # 1) 샘플 수집
-            try:
-                ui_raw = float(getattr(self, "CommaPedalTargetRaw", getattr(self, "comma_pedal_target", 0.0)) or 0.0)
-                ui_pct = float(getattr(self, "CommaPedalTargetPct", 0.0) or 0.0)
-            except Exception:
-                ui_raw, ui_pct = 0.0, 0.0
-
-            try:
-                accel_final = float(actuators.accel)
-            except Exception:
-                accel_final = 0.0
-
-            try:
-                v_kph = float(max(self.sm['carState'].vEgo, 0.0) * CV.MS_TO_KPH)
-                brake_now = bool(getattr(self.sm['carState'], 'brakePressed', False))
-            except Exception:
-                v_kph, brake_now = 0.0, False
-
-            # EB 강제제로면 의도된 0이므로 제외
-            eb_on = False
-            try:
-                eb_on = bool(self.sm['dynamicFollowData'].engineBrake)
-            except Exception:
-                eb_on = False
-
-            # 가속 여유(플래너/캡 진짜 0인 경우를 배제)
-            a_pos_max = float(locals().get("a_pos_max", 0.0))
-            jerk_floor = float(locals().get("jerk_floor", 0.0))
-            jerk_max = float(locals().get("jerk_max", 0.0))
-            accel_des = float(getattr(self, "accel_des", 0.0))
-
-            # LoC/플래너 실제 상한값을 안전하게 채워 has_room 거짓 양상을 방지
-            a_pos_max_safe = 0.0
-            try:
-                a_pos_max_safe = float(getattr(self.LoC.pid, "pos_limit", 1.6))
-            except Exception:
-                a_pos_max_safe = 1.6
-            jerk_floor_safe = 0.8
-            jerk_max_safe = 1.5
-            try:
-                jerk_floor_safe = float(getattr(self.LoC, "jerk_min", 0.8))
-            except Exception:
-                pass
-            try:
-                jerk_max_safe = float(getattr(self.LoC, "jerk_max", 1.5))
-            except Exception:
-                pass
-            accel_des_safe = 0.0
-            try:
-                accel_des_safe = float(getattr(self, "accel_des", 0.0))
-            except Exception:
-                accel_des_safe = 0.0
-
-            sample = {
-                "ok_ui": (ui_raw > self.MISMATCH_UI_RAW_MIN or ui_pct > self.MISMATCH_UI_PCT_MIN),
-                "no_acc": (accel_final <= self.MISMATCH_ACCEL_MAX),
-                "eb_off": (not eb_on),
-                "brk_off": (not brake_now),
-                "spd_ok": (v_kph >= self.MISMATCH_SPEED_KPH_MIN),
-                "has_room": (a_pos_max_safe >= 0.40 or accel_des_safe > 0.08 or (
-                            jerk_max_safe - jerk_floor_safe) > 0.08),
-                "ui_raw": ui_raw, "ui_pct": ui_pct, "accel": accel_final,
-                "v_kph": v_kph, "eb_on": eb_on, "brake": brake_now,
-                "a_pos_max": a_pos_max_safe, "jerk_floor": jerk_floor_safe, "jerk_max": jerk_max_safe,
-                "accel_des": accel_des_safe,
-            }
-            self._mismatch_win.append(sample)
-
-            """
-             - 윈도우의 각 샘플 s에 대해 아래 6가지 조건을 전부 만족하는지 확인해요:
-
-                [ok_ui] : UI가 가속 의도를 냈다(예: CommaPedalTarget이 의미 있게 > 0).
-                [no_acc] : 실제 최종 가속은 거의 0이다.
-                [eb_off] : 엔진브레이크(EB)가 꺼져 있다.
-                [brk_off] : 브레이크 페달이 꺼져 있다.
-                [spd_ok] : 속도가 너무 낮지 않다(완전 정지급 제외).
-                [has_room] : 플래너/캡이 허용하는 “가속 여유”가 있다(가속 상한/저크 상한만으로 막힌 상황 아님).
-            """
-            def _window_satisfies():
-                # 윈도우에서 조건이 MISMATCH_HOLD_S 이상 연속 만족하면 True
-                if not self.MISMATCH_THROW_ENABLED or len(self._mismatch_win) < 3:
-                    return False
-                try:
-                    dt = float(DT_CTRL)  # 보통 0.02
-                except Exception:
-                    dt = 0.02
-                hold = 0.0
-                for s in reversed(self._mismatch_win):
-                    cond = (s["ok_ui"] and s["no_acc"] and s["eb_off"] and s["brk_off"] and s["spd_ok"] and s[
-                        "has_room"])
-                    if cond:
-                        hold += dt
-                        if hold >= self.MISMATCH_HOLD_S:
-                            return True
-                    else:
-                        if hold > 0.0:  # 연속성 끊기면 중단
-                            break
-                return False
-
-            # === UI 평탄성(상수처럼) 검사: 최근 창에서 변화폭(range)로 간단히 체크 ===
-            def _ui_flat_over(t_hold: float):
-                if len(self._mismatch_win) < 3:
-                    return False
-                try:
-                    dt = float(DT_CTRL)
-                except Exception:
-                    dt = 0.02
-                hold = 0.0
-                raw_max = -1e9; raw_min = 1e9
-                pct_max = -1e9; pct_min = 1e9
-                for s in reversed(self._mismatch_win):
-                    # UI 유효 & 브레이크 OFF & 속도 OK (저속 출발/주행만)
-                    if (s["ok_ui"] and s["brk_off"] and s["spd_ok"]):
-                        raw_max = max(raw_max, s["ui_raw"]); raw_min = min(raw_min, s["ui_raw"])
-                        pct_max = max(pct_max, s["ui_pct"]); pct_min = min(pct_min, s["ui_pct"])
-                        hold += dt
-                        if hold >= t_hold:
-                            break
-                    else:
-                        if hold > 0.0:
-                            break
-                if hold < t_hold:
-                    return False
-                raw_range = raw_max - raw_min
-                pct_range = pct_max - pct_min
-                return (raw_range <= self.UI_CONST_RAW_RANGE_MAX) or (pct_range <= self.UI_CONST_PCT_RANGE_MAX)
-
-            # 2A) EB=OFF 표준 mismatch 충족 시 throws (쿨다운 게이트 포함)
-            try:
-                now_s = sec_since_boot()
-                if _window_satisfies():
-                    if (self._last_mismatch_throw_t < 0.0) or (
-                            (now_s - self._last_mismatch_throw_t) >= self.MISMATCH_RETHROW_COOLDOWN_S):
-                        self._last_mismatch_throw_t = now_s
-                        # ★ throws 직전: 외부 복구가 즉시 움직일 수 있도록 플래그 ON + 타이머 1.2s
-                        self.stallDemandOpenroad = True
-                        self._stall_demand_until = now_s + 1.2
-                        raise UIAccelMismatchThrow("UI>0 but accel≈0 while EB OFF / brake OFF / speed OK / room OK")
-
-            except UIAccelMismatchThrow as e:
-                # 3) 스냅샷 JSONL 로깅
-                try:
-                    import traceback
-                    rec = {
-                        "event": "UI_ACCEL_MISMATCH_THROW",
-                        "msg": str(e),
-                        "win": list(self._mismatch_win)[-int(max(1, self.MISMATCH_HOLD_S / 0.02)) + 2:],  # 최근 구간
-                        "trace": traceback.format_stack(limit=10),
-                    }
-                    _log_jsonl("/data/openpilot/mismatch_throws.jsonl", rec)
-                except Exception:
-                    pass
-                # ★ throws 후에도 타이머가 살아있는 동안은 플래그 유지
-                try:
-                    now_s = sec_since_boot()
-                    if (self._stall_demand_until > 0.0) and (now_s <= self._stall_demand_until):
-                        self.stallDemandOpenroad = True
-                except Exception:
-                    pass
-            # ================== /mismatch (throws) ==================
-
-            # 2B) (옵션) EB=ON 이지만, 저속/출발 의도 구간에서
-            #     "UI가 상수처럼 고정 + accel≈0" 이면 stuck 이벤트로 캐치/승급
-            if self.MISMATCH_INCLUDE_EB:
-                try:
-                    # GO 의도(리드 출발 또는 도심 저속창) + EB가 유효하게 ON
-                    lead_present = False; v_rel = 0.0
-                    try:
-                        rs = self.sm['radarState']; lead_present = bool(getattr(rs, "leadOne", None) and rs.leadOne.status)
-                        v_rel = float(getattr(rs, "leadVrel", 0.0) or 0.0)
-                    except Exception:
-                        pass
-                    city_launch_window = (v_kph <= 15.0)
-                    # UI 의도(CommaPedalTarget 기반)를 추가해 리드 끊김·20~35km/h에서도 GO로 인정
-                    ui_go_intent = (ui_raw >= 0.03) or (ui_pct >= 3.0)
-                    intent_go_flag = (lead_present and (v_rel > 0.0)) or city_launch_window or ui_go_intent
-
-                    # EB가 ‘의미있게’ ON인 상태(최소 ON 지속 & zero-hold 윈도우 아님)
-                    now_s = sec_since_boot()
-                    eb_on_effective = bool(eb_on)
-                    # 최소 ON 보장(초단 플랩 제외)
-                    if getattr(self, "_eb_last_start_t", -1.0) > 0.0:
-                        eb_on_effective &= ((now_s - self._eb_last_start_t) >= max(0.30, getattr(self, "_EB_MIN_ON_S", 0.50)))
-                    # EB OFF 직후 zero-hold 윈도우에서는 제외
-                    zero_hold_window = (getattr(self, "_eb_last_end_t", -1.0) > 0.0) and ((now_s - self._eb_last_end_t) <= 0.35)
-                    eb_on_effective &= (not zero_hold_window)
-
-                    # EB-on-stuck 캐치: 속도 상한 확장(≤ self.EB_ON_STALL_SPEED_MAX_KPH)
-                    # “EB=ON + 가야 하는 의도 + 실제 가속 0 근처”가 잠깐이 아니라 일정 시간 지속되면,
-                    # 즉시 복구 플래그를 세우고(≥1초 유지) 진단 로그를 남기는 안전장치
-                    if eb_on_effective and (v_kph <= self.EB_ON_STALL_SPEED_MAX_KPH) and intent_go_flag:
-                        ui_flat = _ui_flat_over(self.UI_CONST_HOLD_S)
-                        # UI는 가속을 계속 요구하는데, 실제 가속은 거의 0이고, 브레이크도 안 밟는 상황
-                        if ui_flat and (accel_final <= self.MISMATCH_ACCEL_MAX) and (not brake_now):
-                            # 기록 + 외부 방어 승급 (EB=ON stuck)
-                            self.stallDemandOpenroad = True
-                            self._stall_demand_until = max(self._stall_demand_until, now_s + 1.0)
-                            try:
-                                _log_jsonl("/data/openpilot/eb_logs/mismatch_throws.jsonl", {
-                                    "ts": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                                    "event": "UI_ACCEL_STUCK_EB_ON",
-                                    "msg": "EB가 켜진 상태에서(저속 출발 의도) UI 가속 지시가 **거의 일정(평탄)**하게 유지되는데, "
-                                           "실제 가속은 거의 0인 상황",
-                                    "v_kph": v_kph, "ui_raw": ui_raw, "ui_pct": ui_pct, "accel": accel_final,
-                                })
-                            except Exception:
-                                pass
-                except Exception:
-                    pass
 
             # ---------- STALL/PLANNER-ZERO RECOVERY (open-road) ----------
             # 조건: 브레이크 X, EB X, 플래너 가속 ~0, 도로 여건이 GO 쪽(리드 출발/언더/리드 v_rel>0)
@@ -1660,8 +1344,8 @@ class Controls:
             if self._eb_quarantine_until > 0.0 and now_s < self._eb_quarantine_until:
                 eb_on = False
 
-            # planner-zero 근접 판정 (현재 accel 명령 기준) — 범위 완화
-            near_zero_accel = (-0.03 <= float(actuators.accel) <= 0.03)
+            # planner-zero 근접 판정 (현재 accel 명령 기준)
+            near_zero_accel = (-0.02 <= float(actuators.accel) <= 0.02)
 
             # 리드 출발/언더 보조 신호
             lead_present = False
@@ -1674,13 +1358,11 @@ class Controls:
                 pass
 
             city_launch_window = (CS.vEgo * CV.MS_TO_KPH) <= 15.0
-            # UI 의도 포함(리드 끊김·20~35km/h 완화)
-            ui_go_intent_main = (ui_raw >= 0.03) or (ui_pct >= 3.0)
-            intent_go_flag = (lead_present and (v_rel > 0.0)) or city_launch_window or ui_go_intent_main
+            intent_go_flag = (lead_present and (v_rel > 0.0)) or city_launch_window
 
             # EB 해제 직후 zero-hold 우회 게이트(브레이크 X + EB OFF 직후 0.35s)
-            zero_hold_plus = 0.30   # 바닥가속 조금 더 보장
-            zero_hold_window = (getattr(self, "_eb_last_end_t", -1.0) > 0.0) and ((now_s - self._eb_last_end_t) <= 0.70)
+            zero_hold_plus = 0.18
+            zero_hold_window = (getattr(self, "_eb_last_end_t", -1.0) > 0.0) and ((now_s - self._eb_last_end_t) <= 0.35)
             zero_hold_bypass = (zero_hold_window and (not CS.brakePressed) and intent_go_flag)
 
             # stall 감지 타이머
@@ -1694,8 +1376,8 @@ class Controls:
 
             stall_age = (now_s - self._stall_t0) if (self._stall_t0 > 0.0) else 0.0
 
-            # 0.6s 이상 planner-zero에 머물면 최소가속 킥 + jerk/a_pos 임시 상향
-            if stall_age >= 0.60:
+            # 0.8s 이상 planner-zero에 머물면 최소가속 킥 + jerk/a_pos 임시 상향
+            if stall_age >= 0.80:
                 STALL_KICK_ACCEL = 0.40  # m/s^2
                 STALL_JERK_FLOOR = 1.20  # m/s^3 (초기 프레임 안전하게)
                 A_POS_TEMP_BOOST = 1.20  # +20%
@@ -1726,13 +1408,7 @@ class Controls:
                     self._stall_kick_t0 = -1.0
 
             # ★ Watchdog 승급: 1.20s 이상 지속 → 더 강한 킥 + PID I 리셋
-            """
-                - 가속이 거의 0이고(near-zero accel)
-                - 브레이크는 안 밟았고 
-                - EB도 꺼져 있고 
-                - 출발/진행 의도가 있는(intent_go_flag) 상태
-            """
-            if (stall_age >= 0.60) and ((CS.vEgo * CV.MS_TO_KPH) > 0.1):
+            if stall_age >= 1.20:
                 HARD_KICK = 0.55
                 if (not CS.brakePressed) and (not eb_on):
                     if not math.isfinite(actuators.accel) or (actuators.accel < HARD_KICK):
@@ -1745,7 +1421,6 @@ class Controls:
                         self.LoC.reset(v_pid=CS.vEgo)
                 except Exception:
                     pass
-
                 # 하드 스톨 구간에서도 외부에 플래그 유지
                 self.stallDemandOpenroad = True
 
@@ -1759,9 +1434,9 @@ class Controls:
                         now_s=now_s, after_gain=float(actuators.accel),
                         a_pos_max=getattr(self.LoC.pid, "pos_limit", 1.6),
                         jerk_floor=getattr(self.LoC, "jerk_min", 1.0), jerk_max=1.5, soft_gain_pre=1.0,
-                        EB_RESUME_FLOOR=0.22, launch_floor=0.35,
+                        EB_RESUME_FLOOR=0.18, launch_floor=0.28,
                         boost_pct=self._get_user_boost_pct(),
-                        eb_level=int(Params().get("EngineBrakeLevel", encoding="utf8") or 0),
+                        eb_level=int(Params().get("EngineBrakeLevel", encoding="utf8") or 2),
                     )
                     row = {"event": "STALL", "ts": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")}
                     row.update(causes)
@@ -1769,37 +1444,10 @@ class Controls:
                 except Exception:
                     pass
 
+            # zero-hold 게이트 우회: EB 종료 직후 0.35s 동안은 작은 가속 캡 무시
+            if zero_hold_bypass and (actuators.accel > 0.0) and (actuators.accel < zero_hold_plus):
+                actuators.accel = zero_hold_plus
             # ---------- STALL/PLANNER-ZERO RECOVERY END ----------
-
-            # ---------- HARD-STUCK BACKSTOP (EB 무시 + 바닥가속, UI 의도 기반) ----------
-            # 조건: EB on/off 무관, 브레이크 X, UI 의도 있음, accel≈0 지속 & 방어 로직 미발화
-            try:
-                # 하드-스턱 게이트 시간
-                now_s = sec_since_boot()
-                hard_gate = (ui_go_intent_main and (not CS.brakePressed) and near_zero_accel)
-                # 이미 강제 무시/플로어 윈도우 중이면 유지
-                if self._hard_stuck_until > 0.0 and now_s <= self._hard_stuck_until:
-                    hard_gate = True
-                if hard_gate:
-                    # EB 강제 무시 윈도우(최대 0.8s) 및 바닥가속 주입
-                    if self._hard_stuck_until < now_s:
-                        self._hard_stuck_until = now_s + 0.80
-                        self._eb_force_ignore_until = now_s + 0.80
-                    # EB 무시
-                    eb_on = False
-                    # 속도대별 바닥가속(더딘 출발 억제)
-                    vk = CS.vEgo * CV.MS_TO_KPH
-                    base = 0.30 if vk <= 15.0 else (0.36 if vk <= 35.0 else 0.40)
-                    if not math.isfinite(actuators.accel) or (actuators.accel < base):
-                        actuators.accel = base
-                    self.stallDemandOpenroad = True
-                else:
-                    self._hard_stuck_until = -1.0
-                    self._eb_force_ignore_until = -1.0
-            except Exception:
-                pass
-            # ---------- /HARD-STUCK BACKSTOP ----------
-
 
             # === USER ACCEL BOOST (−20% ~ +20%) : 플래너 외부, 출력 직전 적용 ===
             try:
@@ -1834,10 +1482,6 @@ class Controls:
                     if (CS.vEgo * CV.MS_TO_KPH) <= 25.0 and abs(v_rel) <= 0.40 and eb_on_effective:
                         eb_on_effective = False
 
-                    # 강제 EB 무시 윈도우가 열려있으면 EB 무시
-                    if self._eb_force_ignore_until > 0.0 and now_s <= self._eb_force_ignore_until:
-                        eb_on_effective = False
-
                     # soft-release kick: prevent 0-accel stall right after EB ends
                     if (self._eb_last_end_t > 0.0) and ((now_s - self._eb_last_end_t) <= self._SOFT_RELEASE_KICK_WINDOW_S):
                         if (not CS.brakePressed) and (not eb_on_effective):
@@ -1849,50 +1493,22 @@ class Controls:
                     if not CS.brakePressed and not eb_on_effective:
                         actuators.accel *= boost_scale
 
-                    # UI 표시를 위해 최근 부스트 스케일을 저장(0.80~1.20)
-                    self._last_boost_scale = float(boost_scale)
-
                     # 내부 안전 캡(플래너 한계는 LoC에서 이미 적용됨)
                     if not math.isfinite(actuators.accel):
                         actuators.accel = 0.0
-                    # (최종 순서 고정은 아래 "FINALIZATION ORDER" 블록에서 수행)
+                    actuators.accel = clip(actuators.accel, -3.0, 2.0)
+
                     self._boost_applied_this_cycle = True
             except Exception:
                 pass
 
-            # UI/로그용 퍼센트는 "부스트 −20%~+20%" 기준으로 표시 (80~120%)
-            #  - 0.80 → 80%, 1.00 → 100%, 1.20 → 120%
-            ui_pct = 0.0
-            try:
-                ui_pct = float(self._last_boost_scale) * 100.
-            except Exception:
-                ui_pct = 100.0
-
-            # 가속에 대해 반영한 최종값 (2025-11-05)
-            self.comma_pedal = max(0.0, (actuators.accel * 100.0))
-
-            # UI 타깃 멤버를 항상 갱신해 다른 곳에서 바로 참조 가능하게 ==================== #
-            try:
-                final_acc = float(actuators.accel)
-            except Exception:
-                final_acc = 0.0
-            # Raw: 내부에서 0.0~1.0 스케일처럼 취급하는 용도라면 양(+) 가속을 기준으로 둠
-            # (필요 시 프로젝트 스케일에 맞게 조정 가능)
-            self.CommaPedalTargetRaw = max(0.0, final_acc)
-            # Pct: 현재 구현과 동일한 표시 규칙(0~100%)을 멤버에도 반영
-            self.CommaPedalTargetPct = self.comma_pedal
-
-            # === FINALIZATION ORDER (중간에 0으로 덮이는 현상 방지) ===
-            # 1) zero-hold bypass: EB 종료 직후 작은 양가속을 바닥까지 끌어올려 고착 방지
-            if zero_hold_bypass and (actuators.accel > 0.0) and (actuators.accel < zero_hold_plus):
-                actuators.accel = zero_hold_plus
-            # 2) 최종 안전 클립
-            actuators.accel = clip(actuators.accel, -3.0, 2.0)
+            # UI/로그용 퍼센트는 부스트 반영된 accel 기준
+            self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
 
             # [SAFETY] 브레이크 페달 중엔 절대 가속 금지(1차 게이트)
             if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:
                 actuators.accel = 0.0
-            # ===================================================== #
+            # ======================================================================================= #
 
             # --- 속도별 가속 보정 적용 [PSK] --- #
             """v_kph = CS.vEgo * 3.6  # m/s → km/h 변환
@@ -2094,21 +1710,7 @@ class Controls:
 
         # 프레임 종료: 부스트 중복 방지 플래그 리셋
         self._boost_applied_this_cycle = False
-        # --- SNG(정지-출발) 가속 보강 윈도우(출발 직후 2s +10%) ---
-        self._go_boost_until = -1.0
-        # ★ throws로 올라간 stallDemandOpenroad의 유지 타이머 처리
-        try:
-            now_s = sec_since_boot()
-            if (self._stall_demand_until > 0.0) and (now_s > self._stall_demand_until):
-                # 단, 본문 스톨 복구 로직이 이미 True로 유지 중이면 건드리지 않음
-                if not (hasattr(self, "_stall_t0") and self._stall_t0 > 0.0 and (now_s - self._stall_t0) >= 0.80):
-                    self.stallDemandOpenroad = False
-                self._stall_demand_until = -1.0
-        except Exception:
-            pass
         return actuators, lac_log
-
-
 
     def update_button_timers(self, buttonEvents):
         # increment timer for buttons still pressed
