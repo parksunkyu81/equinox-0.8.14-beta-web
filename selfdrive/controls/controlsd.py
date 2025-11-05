@@ -1872,7 +1872,7 @@ class Controls:
                 ui_pct = 100.0
 
             # 가속에 대해 반영한 최종값 (2025-11-05)
-            self.comma_pedal = max(0.0, min(ui_pct, (actuators.accel * ui_pct)))
+            self.comma_pedal = max(0.0, (actuators.accel * ui_pct))
 
             # UI 타깃 멤버를 항상 갱신해 다른 곳에서 바로 참조 가능하게 ==================== #
             try:
