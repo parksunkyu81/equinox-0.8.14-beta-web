@@ -1867,7 +1867,8 @@ class Controls:
             #  - 0.80 → 80%, 1.00 → 100%, 1.20 → 120%
             ui_pct = 0.0
             try:
-                ui_pct = float(self._last_boost_scale) * 100.0
+                ui_pct = float(self._last_boost_scale) * 100.
+                print('ui_pct : =============', ui_pct)
             except Exception:
                 ui_pct = 100.0
 
