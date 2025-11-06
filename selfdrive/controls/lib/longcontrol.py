@@ -50,29 +50,6 @@ def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
 
   return long_control_state
 
-# [ANCHOR] BEGIN_REFRESH_PLANNER_HINTS
-  def _refresh_planner_hints(self):
-    """
-# [ANCHOR] HINT_USE_SNGBOOST
-# [ANCHOR] HINT_USE_KICK_AX
-    플래너가 Params로 내려주는 힌트(SngBoostActive, PlannerKickAxHint) 즉시 반영.
-    100ms 주기로만 읽어서 부하 최소화.
-    """
-    try:
-      now = float(sec_since_boot())
-    except Exception:
-      import time as _t
-      now = float(getattr(self, "_last_hint_read_t", 0.0) or _t.monotonic())
-    if now - float(getattr(self, "_last_hint_read_t", 0.0) or 0.0) < 0.10:
-      return
-    try:
-      raw_active = self._params.get("SngBoostActive", encoding="utf8") or "0"
-      raw_hint   = self._params.get("PlannerKickAxHint", encoding="utf8") or "0"
-      self._sng_boost_active = (raw_active.strip() == "1")
-      self._planner_kick_ax  = float(raw_hint)
-    except Exception:
-      pass
-    self._last_hint_read_t = now
 
 class LongControl:
   """
@@ -128,7 +105,6 @@ class LongControl:
     self._just_launched_until = 0.0
     self._prev_standstill = True
 
-
   def _refresh_runtime_params(self):
     """1초 주기 파라미터 갱신"""
     try:
@@ -160,6 +136,27 @@ class LongControl:
       pass
 
     self._last_params_read_t = now
+
+  def _refresh_planner_hints(self):
+    """
+    플래너가 Params로 내려주는 힌트(SngBoostActive, PlannerKickAxHint) 즉시 반영.
+    100ms 주기로만 읽어서 부하 최소화.
+    """
+    try:
+      now = float(sec_since_boot())
+    except Exception:
+      import time as _t
+      now = float(getattr(self, "_last_hint_read_t", 0.0) or _t.monotonic())
+    if now - float(getattr(self, "_last_hint_read_t", 0.0) or 0.0) < 0.10:
+      return
+    try:
+      raw_active = self._params.get("SngBoostActive", encoding="utf8") or "0"
+      raw_hint = self._params.get("PlannerKickAxHint", encoding="utf8") or "0"
+      self._sng_boost_active = (raw_active.strip() == "1")
+      self._planner_kick_ax = float(raw_hint)
+    except Exception:
+      pass
+    self._last_hint_read_t = now
 
   def update(self, active, CS, long_plan, accel_limits, t_since_plan):
     """
