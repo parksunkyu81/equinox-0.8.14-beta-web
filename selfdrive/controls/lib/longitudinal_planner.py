@@ -21,8 +21,8 @@ LON_MPC_STEP = 0.2
 AWARENESS_DECEL = -0.2
 
 # ---- 저속 우/좌회전 시 ‘멍때림’ 방지용 바닥값 ----
-TURN_CRAWL_SPEED_MAX = 4.5   # m/s (~16.2 km/h)
-TURN_CRAWL_AX_MIN    = 0.25  # m/s^2 (아주 보수적 크롤 가속 하한)
+TURN_CRAWL_SPEED_MAX = 5.5   # m/s (~19.8 km/h)
+TURN_CRAWL_AX_MIN    = 0.35  # m/s^2 (저속 회전 체감 멍때림 완화)
 
 # === 임시 스위치: 파라미터(Agility/Jerk/Glide) 무시하고 MPC 기반으로 추정 === (2025-10-30)
 USE_MPC_TUNING = False
@@ -177,12 +177,12 @@ class Planner:
     self._edge_boost_until = 0.0
 
     self._sng_boost_until = 0.0
-    self.SNG_WINDOW_S        = 1.0   # 부스트 유지 시간(초) ← 지연 50% 체감 목표
-    self.SNG_AX_MIN          = 0.45  # 출발 가속 하한 (m/s^2)
-    self.SNG_JERK_MIN        = 4.0   # 출발 초기에 보장할 최소 저크 한계
-    self.SNG_LEAD_VREL_MIN   = 0.20  # 리드 상대속도 시작 판단 (m/s)
-    self.SNG_LEAD_A_MIN      = 0.20  # 리드 가속 시작 판단 (m/s^2)
-    self.SNG_LEAD_DREL_MIN   = 2.5   # 너무 근접하면 부스트 금지 (m)
+    self.SNG_WINDOW_S        = 1.2   # 부스트 유지 시간(초) 상향
+    self.SNG_AX_MIN          = 0.60  # 출발 가속 하한 (m/s^2) ↑
+    self.SNG_JERK_MIN        = 5.0   # 출발 초기에 보장할 최소 저크 한계 ↑
+    self.SNG_LEAD_VREL_MIN   = 0.10  # 리드 상대속도 시작 판단 (m/s) 완화
+    self.SNG_LEAD_A_MIN      = 0.10  # 리드 가속 시작 판단 (m/s^2) 완화
+    self.SNG_LEAD_DREL_MIN   = 1.8   # 너무 근접하면 부스트 금지 (m) 완화
 
   # ===== [ADD] 파라미터 로딩 유틸 =====
   def _read_param_float(self, name: str, default: float) -> float:
@@ -314,7 +314,7 @@ class Planner:
     # Glide: 앞차 없고 목표속도 근접/초과면 상한 축소
     if not has_lead:
       speed_err = v_cruise - v_ego  # m/s
-      if speed_err <= 0.3:
+      if speed_err <= 0.6:
         scale = max(0.30, 1.0 - 0.5 * self.glide_aggr)  # 최대 50% 축소
         # 저속(≤15km/h)에서는 축소 폭을 추가로 제한해 멍때림 체감 감소
         if v_kph <= 15.0:
@@ -437,7 +437,7 @@ class Planner:
     if not has_lead:
       speed_err = v_cruise - v_ego
       if speed_err <= 0.3:
-        accel_limits_turns[1] = max(accel_limits_turns[1], 0.10)
+        accel_limits_turns[1] = max(accel_limits_turns[1], 0.20)
 
     # [보강] 최종 안전 정렬: a_min <= a_max 보장
     if accel_limits_turns[0] > accel_limits_turns[1]:
