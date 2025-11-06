@@ -178,6 +178,11 @@ class Controls:
             safety_config.safetyModel = car.CarParams.SafetyModel.noOutput
             self.CP.safetyConfigs = [safety_config]
 
+        # Write CarParams for radard
+        cp_bytes = self.CP.to_bytes()
+        params.put("CarParams", cp_bytes)
+        put_nonblocking("CarParamsCache", cp_bytes)
+
         self.CC = car.CarControl.new_message()
         self.AM = AlertManager()
         self.events = Events()
@@ -690,6 +695,11 @@ class Controls:
         self.slowing_down_alert = False
         self.slowing_down_sound_alert = False
 
+    def get_lead(self, sm):
+        radar = sm['radarState']
+        if radar.leadOne.status:
+            return radar.leadOne
+        return None
 
     """def cal_curve_speed(self, sm, v_ego, frame):
 
