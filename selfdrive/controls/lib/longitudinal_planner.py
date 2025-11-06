@@ -2,6 +2,7 @@
 import math
 import numpy as np
 import time
+import time as pytime
 from common.numpy_fast import interp
 
 import cereal.messaging as messaging
@@ -561,7 +562,7 @@ class Planner:
     accel_limits_turns = self._apply_glide_agility_to_limits(v_ego, v_cruise, has_lead, accel_limits_turns)
 
     # === SNG 부스트: 부스트 윈도 동안 a_max/jerk 최소 보장 ===
-    now = time.monotonic()
+    now = pytime.monotonic()
     if now < self._sng_boost_until:
       # 종가속 상한을 최소 보장 (너무 작게 잘리는 것을 방지)
       accel_limits_turns[1] = max(accel_limits_turns[1], self.SNG_AX_MIN)
