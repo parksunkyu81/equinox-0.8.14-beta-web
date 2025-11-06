@@ -208,7 +208,7 @@ class DynamicFollow:
         """
         try:
             return fn()
-        except Exception as e:
+        except Exception as e:     # fn() 에서 어떤 예외라도 터지면 여기로 내려와 [즉시 복구 루틴] 시작
             now_s = sec_since_boot()
             # 즉시 해제 + 짧은 쿨다운
             try:
@@ -217,8 +217,8 @@ class DynamicFollow:
                 self._fz_latch_frames = 0
                 self._fz_cooldown_frames = max(getattr(self, "_fz_cooldown_frames", 0),
                                                int(self._STALL_WD_COOLDOWN_S * max(20.0, min(100.0,
-                                                                                             getattr(self, "loop_hz",
-                                                                                                     50.0)))))
+                                                                                    getattr(self, "loop_hz",
+                                                                                    50.0)))))
                 self._eb_last_release_t = now_s
             except:
                 pass
@@ -236,12 +236,12 @@ class DynamicFollow:
                     _KST = KST  # 상단에서 이미 정의되어 있으면 그대로 사용
                 except NameError:
                     _KST = timezone(timedelta(hours=9))
-                path = os.path.join(EB_LOG_DIR, f"eb_events_{datetime.now(_KST).strftime('%Y-%m-%d')}.log")
+                path = os.path.join(EB_LOG_DIR, f"eb_recover_from_exception_{datetime.now(_KST).strftime('%Y-%m-%d')}.log")
                 rec = {
                     "ts": datetime.now(KST).isoformat(),
                     "event": "EB_RECOVER_FROM_EXCEPTION",
                     "ctx": ctx_label,
-                    "err": f"{type(e).__name__}: {str(e)}",
+                    "err": f"{type(e).__name__}: {str(e)}",  # 에러 내용
                     "v_kph": round(float(getattr(self.car_data, "v_ego", 0.0)) * 3.6, 1),
                 }
                 with open(path, "a", encoding="utf-8") as f:
@@ -784,8 +784,60 @@ class DynamicFollow:
         TR_out = self._safe_call_with_recovery(
             lambda: self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist, eb_level=None),
             default_TR=TR_target,
-            ctx_label="engine_brake_mod"
+            ctx_label="engine_brake_mod",
+            recover_ms=800.0
         )
+
+        # TR 후검증: 전 속도(all speeds)에서 유효성/레이트 제한 + Fail-Open 게이트
+        try:
+            vkph = float(v_ego * CV.MS_TO_KPH)
+
+            # 절대 허용 범위(필요 시 Params로 조정 가능)
+            ABS_TR_MIN = 0.60
+            ABS_TR_MAX = 3.50
+
+            # 속도별 허용 변화량 ΔTR (저속 넉넉, 고속 보수)
+            #   ≤20km/h: 0.40, 20~60: 0.25, ≥60: 0.15
+            if vkph <= 20.0:
+                dTR_max = 0.40
+            elif vkph <= 60.0:
+                dTR_max = 0.25
+            else:
+                dTR_max = 0.15
+
+            # 리드 신뢰 낮으면 더 보수적으로(있으면 cam_lead, 없으면 그대로)
+            try:
+                lead_ok = bool(getattr(self, "cam_lead", None) and self.cam_lead.present())
+            except Exception:
+                lead_ok = True
+            if not lead_ok:
+                dTR_max *= 0.8
+
+            # 1) 유효성 검사(범위/NaN/Inf)
+            invalid = (not math.isfinite(TR_out)) or (TR_out < ABS_TR_MIN) or (TR_out > ABS_TR_MAX)
+            if invalid:
+                # 연속 오류 카운트
+                self._tr_bad_cnt = getattr(self, "_tr_bad_cnt", 0) + 1
+
+                # 한 번은 관용: 즉시 TR_target 복귀만, "연속 2회"부터 Fail-Open
+                if self._tr_bad_cnt >= 2:
+                    self._arm_eb_failopen(800.0, reason=f"engine_brake_mod_TR_invalid:{TR_out!r}")
+
+                TR_out = TR_target
+            else:
+                # 2) 레이트 제한(급변 억제): 속도가 빠를수록 더 작은 ΔTR만 허용
+                delta = TR_out - TR_target
+                if abs(delta) > dTR_max:
+                    TR_out = TR_target + (dTR_max if delta > 0.0 else -dTR_max)
+
+                # 최종 안전 클램프
+                TR_out = max(ABS_TR_MIN, min(ABS_TR_MAX, TR_out))
+
+                # 정상화되면 오류 카운트 리셋
+                self._tr_bad_cnt = 0
+
+        except Exception:
+            pass
 
         # 앞차가 살짝이라도 움직이면 EB 즉시 해제
         #if lead_exists and (lead.v_lead or 0) > 0.05:
@@ -796,6 +848,7 @@ class DynamicFollow:
         TR_final = max(self.min_TR, TR_out) * eff_dfscale
 
         # --- [NEW] 멍때림 워치독 샘플링 (주행 영향 無) ---
+        # 매 주기(50Hz 루프마다) 현재 상태를 살짝 기록, 계수해서 "엑셀 멍때림(=가속 의지 있는데 가속이 안풀리는)" 패턴을 탐지/로그하는 목적
         try:
             self._stall_watchdog_sample(
                 now=now,
@@ -875,13 +928,15 @@ class DynamicFollow:
                     pass
 
                 # KST 로그
+                # EB/accel=0 에 묶여 있는데 플래너가 가속 의지를 내는 상태가 속도대별 허용시간(_STALL_WD_AGE_S_CITY / _HWY)을
+                # 넘으면 -> 즉시 EB 해제 + 쿨다운 적치 + openroad 펉스를 자동실행 (멍때림 지속 차단)
                 try:
                     os.makedirs(EB_LOG_DIR, exist_ok=True)
                     try:
                         _KST = KST  # 상단에서 이미 정의되어 있으면 그대로 사용
                     except NameError:
                         _KST = timezone(timedelta(hours=9))
-                    path = os.path.join(EB_LOG_DIR, f"eb_events_{datetime.now(_KST).strftime('%Y-%m-%d')}.log")
+                    path = os.path.join(EB_LOG_DIR, f"eb_recover_stall_watchdog_{datetime.now(_KST).strftime('%Y-%m-%d')}.log")
                     rec = {
                         "ts": datetime.now(KST).isoformat(),
                         "event": "EB_RECOVER_STALL_WATCHDOG",
