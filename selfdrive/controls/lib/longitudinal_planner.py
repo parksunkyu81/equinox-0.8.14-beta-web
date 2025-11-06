@@ -169,7 +169,6 @@ class Planner:
     self.glide_aggr = 0.50             # 0.00 ~ 1.00
     self.jerk_limit = 3.00             # 1.00 ~ 5.00
 
-# [ANCHOR] BEGIN_SNG_BOOST
     # ----- [ADD] SNG(Stop&Go) 출발 부스트 상태/상수 -----
     # 롱컨 힌트 송신을 위해 내부 상태도 보유
     self._prev_standstill  = True
@@ -323,7 +322,6 @@ class Planner:
 
     return [a_min, a_max]
 
-# [ANCHOR] BEGIN_UPDATE_LOOP
   def update(self, sm):
     v_ego = sm['carState'].vEgo
     standstill = bool(sm['carState'].standstill)
@@ -408,13 +406,11 @@ class Planner:
     boost_active = (now < self._sng_boost_until) or edge_active
     # 롱컨에게 힌트 송신: 부스트 활성(0/1), 바닥가속 힌트(m/s^2)
     try:
-# [ANCHOR] PUBLISH_SNGBOOST
       put_nonblocking("SngBoostActive", "1" if boost_active else "0")
       # 힌트는 SNG 윈도일 땐 SNG_AX_MIN, 엣지 부스트일 땐 0.35로 보수 설정
       hint_ax = self.SNG_AX_MIN if (now < self._sng_boost_until) else (0.35 if edge_active else 0.0)
       # 최종 힌트는 현재 상한을 넘지 않도록 클립
       hint_ax = min(max(0.0, hint_ax), float(accel_limits_turns[1]))
-# [ANCHOR] PUBLISH_KICK_AX
       put_nonblocking("PlannerKickAxHint", f"{hint_ax:.3f}")
     except Exception:
       pass

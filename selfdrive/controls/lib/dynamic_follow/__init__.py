@@ -200,7 +200,6 @@ class DynamicFollow:
     # ---------------------------
     # [NEW] 안전 호출 래퍼(예외 보호 + 즉시 복구)
     # ---------------------------
-# [ANCHOR] BEGIN_SAFE_CALL_WRAPPER
     def _safe_call_with_recovery(self, fn, *, default_TR, ctx_label: str):
         """
         EB/거리 의사결정 핵심 구간을 try/except로 감싸
@@ -873,7 +872,6 @@ class DynamicFollow:
     # ===========================
     # [NEW] 멍때림 워치독 본체
     # ===========================
-# [ANCHOR] BEGIN_STALL_WATCHDOG
     def _stall_watchdog_sample(self, now: float, v_kph: float, accel_des: float, accel_cmd: float,
                                brake: bool, lead_exists: bool):
         """
@@ -1069,7 +1067,6 @@ class DynamicFollow:
         return out
 
     # =================================== [EB 시작] ==================================== #
-# [ANCHOR] BEGIN_ENGINE_BRAKE_MOD
     def engine_brake_mod(self, TR_base, TR_target, df_profile, y_table_override=None, eb_level=None):
         """
         EB(=force_accel_zero) Distance-Commit 튜닝
