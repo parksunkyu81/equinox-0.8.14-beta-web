@@ -91,6 +91,14 @@ class Controls:
         speed_conv_to_clu = CV.MS_TO_KPH if self.is_metric else CV.MS_TO_MPH
         return int(kph * CV.KPH_TO_MS * speed_conv_to_clu)
 
+    def _go_tracker_params(self):
+        return {
+            "present_ttl_s": 0.18,  # 0.35 → 0.18
+            "prob_min": 0.15,  # 0.20 → 0.15
+            "drel_rise_th": 0.03,  # 0.05 → 0.03
+            "vrel_th": 0.003,  # 0.004 → 0.003
+        }
+
     def __init__(self, sm=None, pm=None, can_sock=None, CI=None):
         config_realtime_process(4 if TICI else 3, Priority.CTRL_HIGH)
 
@@ -121,12 +129,18 @@ class Controls:
         self.df_manager = dfManager()
 
         # Camera-only fast-GO tracker (uses modelV2.leads only)
+        p = self._go_tracker_params()
+        present_ttl_s = p["present_ttl_s"]
+        prob_min = p["prob_min"]
+        drel_rise_th = p["drel_rise_th"]
+        vrel_th = p["vrel_th"]
+
         self.cam_lead = CameraLeadTracker(
-            prob_min=0.20,       # raise to 0.25~0.35 in bad visibility
-            vrel_th=0.004,       # m/s threshold for positive relative speed
-            drel_rise_th=0.05,   # m growth within short window
-            present_ttl_s=0.35,  # tolerate short flickers
-            vkph_go_max=15.0     # only at standstill/very low speed
+            prob_min=prob_min,
+            vrel_th=vrel_th,
+            drel_rise_th=drel_rise_th,
+            present_ttl_s=present_ttl_s,
+            vkph_go_max=15.0
         )
         # === EB/GO tune state (anti-flap & soft-kick) ===
         self._eb_on_prev = False

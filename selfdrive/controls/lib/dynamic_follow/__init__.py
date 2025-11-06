@@ -554,6 +554,49 @@ class DynamicFollow:
                  0.06325 * 1.035, 0.0, -0.09, -0.09375, -0.125, -0.3, -0.35]
         return interp(a_lead - a_ego, rel_x, mod_y)
 
+    def _secondary_stall_catch(self, TR_target, TR_out):
+        """
+        플래너 가속 의지는 양수인데 EB/FZ 래치가 남아 '멍때림'일 때 즉시 해제.
+        - EB/FZ 해제 + 짧은 쿨다운
+        - 해당 사이클만 TR_out = TR_target으로 강제 복귀
+        """
+        try:
+            brake_pressed = bool(getattr(self.car_data, "brake_pressed", False))
+            accel_des = float(getattr(self, "accel_cmd_desired",
+                                      getattr(self, "accel_cmd_plan",
+                                              getattr(self, "accel_cmd", 0.0))))
+            eb_latched = bool(getattr(self, "engine_brake_active", False)) \
+                         or bool(getattr(self, "_fz_latch_frames", 0) > 0) \
+                         or bool(getattr(self, "force_accel_zero", False))
+            POS_TH = float(getattr(self, "_STALL_WD_POS_TH", 0.020))  # 약한 양수 임계
+
+            if (not brake_pressed) and eb_latched and (accel_des > POS_TH):
+                # EB/FZ 즉시 해제 + 짧은 쿨다운
+                try:
+                    self.engine_brake_active = False
+                    self.force_accel_zero = False
+                    self._fz_latch_frames = 0
+                    loop_hz = max(20.0, min(100.0, float(getattr(self, "loop_hz", 50.0))))
+                    cooldown_s = float(getattr(self, "_STALL_WD_COOLDOWN_S", 0.40))
+                    self._fz_cooldown_frames = max(getattr(self, "_fz_cooldown_frames", 0),
+                                                   int(loop_hz * cooldown_s))
+                except Exception:
+                    pass
+
+                # (선택) 짧은 펄스 신호
+                try:
+                    from common.realtime import sec_since_boot
+                    now_s = float(sec_since_boot())
+                    self._stall_openroad_pulse_t0 = now_s
+                    self.stallDemandOpenroad = True
+                except Exception:
+                    pass
+
+                return TR_target  # 해당 사이클은 타깃 TR로
+        except Exception:
+            pass
+        return TR_out
+
     # ---------------------------
     # TR 테이블 계산 (분리된 함수)
     # ---------------------------
@@ -786,6 +829,8 @@ class DynamicFollow:
             default_TR=TR_target,
             ctx_label="engine_brake_mod"
         )
+
+        TR_out = self._secondary_stall_catch(TR_target, TR_out)
 
         # === [ADD] SECONDARY STALL CATCH (open-road) ============================
         # 1차 래퍼에서 예외는 처리했지만, 논리적으로 EB/FZ 래치가 남아 '멍때림'이

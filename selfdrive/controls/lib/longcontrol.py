@@ -138,12 +138,8 @@ class LongControl:
                              boost_window_s: float = 2.0,
                              hard_cap: float = None) -> (float, float):
     """
-    리드(앞차) 정지→출발 시 초기 가속 답답함을 줄이기 위한 2초 부스트.
-    이 버전은 prev_state를 인자로 받지 않고, self._lc_prev_state로 내부 추적함.
-
-    동작:
-      - stopping -> pid 전이를 감지하고(hasLead & not brakePressed) 2초 윈도우 시작
-      - 윈도우 동안 accel_max *= boost_gain (하드캡/ISO 상한을 넘지 않음)
+    리드(앞차) 정지→출발 시 초기 2초간 accel_max를 +10% 상향(보수적 하드캡 준수).
+    prev_state 인자 없이 self._lc_prev_state로 내부 추적.
     """
     # 안전 초기화
     try:
@@ -151,13 +147,12 @@ class LongControl:
     except Exception:
       has_lead = False
 
-    # 현재/이전 상태 가져오기 (내부 추적)
     cur_state = getattr(self, "long_control_state", None)
-    prev_state = getattr(self, "_lc_prev_state", cur_state)  # 첫 프레임이면 동일 상태로 시작
+    prev_state = getattr(self, "_lc_prev_state", cur_state)
     if not hasattr(self, "_lead_go_until"):
       self._lead_go_until = 0.0
 
-    # 시간 소스
+    # 시간
     try:
       from common.realtime import sec_since_boot
       now_s = float(sec_since_boot())
@@ -165,31 +160,30 @@ class LongControl:
       import time as _t
       now_s = float(_t.monotonic())
 
-    # LongCtrlState 심볼 보호(모듈 상단 import가 있으면 그대로 사용)
+    # 상태 전이 심볼
     try:
-      from selfdrive.controls.lib.longcontrol import LongCtrlState  # 순환 import 문제 없으면 유지
+      from selfdrive.controls.lib.longcontrol import LongCtrlState
     except Exception:
       LongCtrlState = type("LongCtrlState", (), {"stopping": 0, "pid": 1})
 
-    # 정지->출발 전이 시 2초 윈도우 설정
+    # 정지 -> PID 전이 시 2초 윈도우 시작 (리드 있고 브레이크 미압)
     if (prev_state == LongCtrlState.stopping) and (cur_state == LongCtrlState.pid):
       if has_lead and (not CS.brakePressed):
         self._lead_go_until = now_s + float(boost_window_s)
 
-    # 윈도우 동안 + 리드 존재 + 브레이크 미압이면 accel_max +10%
+    # 윈도우 동안 + 리드 + 브레이크 미압이면 accel_max 상향
     in_window = (now_s <= float(self._lead_go_until or 0.0))
     if in_window and has_lead and (not CS.brakePressed):
       try:
         boosted = float(accel_max) * float(boost_gain)
         if hard_cap is not None:
           boosted = min(float(hard_cap), boosted)
-        accel_max = max(float(accel_min), boosted)  # 순서 보장
+        accel_max = max(float(accel_min), boosted)
       except Exception:
         pass
 
-    # 다음 프레임을 위해 현재 상태를 저장
+    # 다음 프레임을 위해 현재 상태 저장
     self._lc_prev_state = cur_state
-
     return float(accel_min), float(accel_max)
 
   def update(self, active, CS, long_plan, accel_limits, t_since_plan):
@@ -237,7 +231,7 @@ class LongControl:
 
     accel_min, accel_max = self.apply_lead_go_boost_2s(
       CS, long_plan, accel_min, accel_max,
-      boost_gain=1.10,  # +10%
+      boost_gain=1.20,  # +20%
       boost_window_s=2.0,  # 2초 유지
       hard_cap=_hard_cap  # ISO 상한(없으면 None)
     )

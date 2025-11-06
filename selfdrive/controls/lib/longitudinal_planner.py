@@ -99,6 +99,7 @@ def calc_cruise_accel_limits(v_ego: float, has_lead: bool):
   """
   profile = get_accel_profile()
   v_ego_kph = v_ego * CV.MS_TO_KPH
+  has_lead = bool(has_lead)
 
   # ---- accel_min ----
   a_cruise_min = engine_brake_min(v_ego_kph, has_lead)
@@ -109,15 +110,27 @@ def calc_cruise_accel_limits(v_ego: float, has_lead: bool):
           style_val = float(Params().get("DriverAccelStyle", encoding="utf8"))
       except Exception:
           style_val = 1.0
+      # 안전 클램프
+      if not (0.7 <= style_val <= 1.2):
+          style_val = max(0.7, min(1.2, style_val if isinstance(style_val, (int,float)) else 1.0))
+
       tbl = MODE_TABLES["TRAFFIC"]
       a_follow  = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_FOLLOW"])
       a_nolead  = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_NOLEAD"])
       a_cruise_max = (a_follow if has_lead else a_nolead) * style_val
   else:
-      tbl = MODE_TABLES[profile]
+      tbl = MODE_TABLES.get(profile, MODE_TABLES["TRAFFIC"])
       a_follow  = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_FOLLOW"])
       a_nolead  = interp(v_ego_kph, tbl["A_CRUISE_MAX_BP"], tbl["A_CRUISE_MAX_V_NOLEAD"])
       a_cruise_max = (a_follow if has_lead else a_nolead)
+
+  # [ADD] 저속 리드 존재 시 a_cruise_max 바닥값 (정지→출발 붙임 보강)
+  # v_ego_kph ≤ 7.2 km/h  (≈ v_ego ≤ 2.0 m/s)
+  try:
+    if has_lead and (v_ego_kph <= 7.2):
+      a_cruise_max = max(a_cruise_max, 0.80)  # m/s^2
+  except Exception:
+    pass
 
   return [a_cruise_min, a_cruise_max]
 
@@ -315,6 +328,18 @@ class Planner:
         a_max *= scale
 
     return [a_min, a_max]
+
+  def _apply_low_speed_accel_floor(self, has_lead: bool, v_ego: float, a_cruise_max: float) -> float:
+    """
+    v_ego < 2.0 m/s & 리드 있을 때 a_cruise_max를 최소 0.80 m/s^2로 보정.
+    (초기 붙임을 확보하여 출발 지연 체감 감소)
+    """
+    try:
+      if has_lead and (float(v_ego) < 2.0):
+        return max(float(a_cruise_max), 0.80)
+    except Exception:
+      pass
+    return a_cruise_max
 
   def update(self, sm):
     v_ego = sm['carState'].vEgo
