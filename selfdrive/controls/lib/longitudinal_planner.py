@@ -520,29 +520,25 @@ class Planner:
     self._arm_lead_go_window(prev_standstill, now_pid, has_lead, bool(sm['carState'].brakePressed), dur_s=1.0)
     self._prev_standstill = bool(standstill)
 
-
-    # 유저 튜닝 갱신
-    #self._refresh_user_tuning()
-    # 튜닝 소스 선택: Params vs MPC-derivation
-    if USE_MPC_TUNING:
-      self._derive_tuning_from_mpc(v_ego, v_cruise, has_lead, lead)
-    else:
-      self._refresh_user_tuning()
-
-
+    self._refresh_user_tuning()
 
     # === SNG(Stop&Go) 출발 부스트 트리거 ===
+    # 레이더가 없어도 동작하도록, Fallback 헬퍼가 준 has_lead/d_rel/v_rel 사용
     # 정지 상태에서 리드가 '움직이기 시작'할 때만 타이머 스타트 (가드 포함)
-    if has_lead and standstill and lead is not None:
-      try:
-        v_rel = float(lead.vRel)   # m/s
-        a_lead = float(lead.a)     # m/s^2
-        d_rel = float(lead.dRel)   # m
-      except Exception:
-        v_rel = a_lead = d_rel = 0.0
+    if has_lead and bool(sm['carState'].standstill):
+      # 값 보정(없으면 안전 기본값)
+      v_rel = 0.0 if (v_rel is None) else float(v_rel)  # m/s (리드가 멀어지면 +)
+      d_rel = 999.0 if (d_rel is None) else float(d_rel)  # m
+      # 리드 가속은 센서에 없을 수 있으니 v_rel 변화율로 근사(옵션)
+      prev_vrel = getattr(self, "_sng_prev_vrel", None)
+      if prev_vrel is None:
+        a_lead = 0.0
+      else:
+        a_lead = (v_rel - prev_vrel) / DT_MDL  # m/s^2
+      self._sng_prev_vrel = v_rel
 
-      if (v_rel > self.SNG_LEAD_VREL_MIN or a_lead > self.SNG_LEAD_A_MIN) and d_rel > self.SNG_LEAD_DREL_MIN:
-        self._sng_boost_until = time.monotonic() + self.SNG_WINDOW_S
+    if (v_rel > self.SNG_LEAD_VREL_MIN or a_lead > self.SNG_LEAD_A_MIN) and d_rel > self.SNG_LEAD_DREL_MIN:
+      self._sng_boost_until = time.monotonic() + self.SNG_WINDOW_S
 
     # 가/감속 한계
     accel_limits = calc_cruise_accel_limits(v_ego, has_lead)
