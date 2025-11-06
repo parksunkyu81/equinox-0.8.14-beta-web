@@ -123,6 +123,11 @@ class LongControl:
     self.v_pid = v_pid
     self._accel_cmd_prev = 0.0
 
+    # [ADD] 출발 윈도 리셋
+    self._just_launched_until = 0.0
+    self._prev_standstill = True
+
+
   def _refresh_runtime_params(self):
     """1초 주기 파라미터 갱신"""
     try:
@@ -214,6 +219,18 @@ class LongControl:
     state_changed = (prev_state != self.long_control_state)
     if state_changed and self.long_control_state == LongCtrlState.stopping:
       self._stopping_reset_done = False
+    # --- [ADD] SNG/출발 킥 윈도 ARM/디스암 ---
+    # 정지→출발 에지 감지(standstill False로 바뀌는 찰나)
+    try:
+      now_s = float(sec_since_boot())
+    except Exception:
+      import time as _t
+      now_s = float(_t.monotonic())
+    if getattr(self, "_prev_standstill", True) and (not CS.cruiseState.standstill):
+      # 0.8~1.2s 정도의 출발 가속 보강 윈도우
+      self._just_launched_until = now_s + 1.0
+    self._prev_standstill = bool(CS.cruiseState.standstill)
+
 
     # 오프/수동 개입 시 리셋
     if self.long_control_state == LongCtrlState.off or CS.gasPressed or CS.brakePressed:
