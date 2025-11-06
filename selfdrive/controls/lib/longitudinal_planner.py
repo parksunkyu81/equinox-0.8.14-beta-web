@@ -522,23 +522,28 @@ class Planner:
 
     self._refresh_user_tuning()
 
-    # === SNG(Stop&Go) 출발 부스트 트리거 ===
-    # 레이더가 없어도 동작하도록, Fallback 헬퍼가 준 has_lead/d_rel/v_rel 사용
-    # 정지 상태에서 리드가 '움직이기 시작'할 때만 타이머 스타트 (가드 포함)
-    a_lead = 0.0
-    if has_lead and bool(sm['carState'].standstill):
-      # 값 보정(없으면 안전 기본값)
-      v_rel = 0.0 if (v_rel is None) else float(v_rel)  # m/s (리드가 멀어지면 +)
-      d_rel = 999.0 if (d_rel is None) else float(d_rel)  # m
-      # 리드 가속은 센서에 없을 수 있으니 v_rel 변화율로 근사(옵션)
-      prev_vrel = getattr(self, "_sng_prev_vrel", None)
-      if prev_vrel is None:
-        a_lead = 0.0
-      else:
-        a_lead = (v_rel - prev_vrel) / DT_MDL  # m/s^2
-      self._sng_prev_vrel = v_rel
+    # === SNG(Stop&Go) 출발 부스트 트리거 (에러 안전 버전) ===
+    # 준비: 외부에서 제공된 has_lead, v_rel, d_rel가 None이어도 안전한 로컬 값으로 정리
+    v_rel_cur = 0.0 if (v_rel is None) else float(v_rel)  # m/s  (리드가 멀어지면 +)
+    d_rel_cur = 999.0 if (d_rel is None) else float(d_rel)  # m
+    a_lead = 0.0  # m/s^2  (기본값 보장)
 
-    if (v_rel > self.SNG_LEAD_VREL_MIN or a_lead > self.SNG_LEAD_A_MIN) and d_rel > self.SNG_LEAD_DREL_MIN:
+    if has_lead and bool(sm['carState'].standstill):
+      # 리드 가속이 직접 측정되지 않는 브랜치가 있으므로 v_rel 변화율로 근사
+      prev_vrel = getattr(self, "_sng_prev_vrel", None)
+      if prev_vrel is not None:
+        # DT_MDL이 import 되어 있어야 합니다: from common.realtime import DT_MDL
+        try:
+          a_lead = (v_rel_cur - float(prev_vrel)) / DT_MDL
+        except Exception:
+          a_lead = 0.0
+      self._sng_prev_vrel = v_rel_cur  # 다음 프레임 대비 업데이트
+
+    # 창 시작 조건: 리드가 멀어지기 시작하거나(속도↑) 리드 가속 근사가 임계 초과, 그리고 너무 가깝지 않을 때
+    if ((v_rel_cur > self.SNG_LEAD_VREL_MIN) or (a_lead > self.SNG_LEAD_A_MIN)) and (
+            d_rel_cur > self.SNG_LEAD_DREL_MIN):
+      # time.monotonic() 사용 시 파일 상단에 import time 필요
+      import time
       self._sng_boost_until = time.monotonic() + self.SNG_WINDOW_S
 
     # 가/감속 한계
