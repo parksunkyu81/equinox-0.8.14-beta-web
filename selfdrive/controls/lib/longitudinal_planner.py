@@ -525,6 +525,7 @@ class Planner:
     # === SNG(Stop&Go) 출발 부스트 트리거 ===
     # 레이더가 없어도 동작하도록, Fallback 헬퍼가 준 has_lead/d_rel/v_rel 사용
     # 정지 상태에서 리드가 '움직이기 시작'할 때만 타이머 스타트 (가드 포함)
+    a_lead = 0.0
     if has_lead and bool(sm['carState'].standstill):
       # 값 보정(없으면 안전 기본값)
       v_rel = 0.0 if (v_rel is None) else float(v_rel)  # m/s (리드가 멀어지면 +)
