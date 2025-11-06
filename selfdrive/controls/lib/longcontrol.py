@@ -222,19 +222,18 @@ class LongControl:
       a_target = 0.0
 
     # FF 안전 한계(참고): 음수 FF라도 최종 출력은 +가속만 허용
+    try:
+      from selfdrive.controls.lib.longcontrol import ACCEL_MAX_ISO
+      _hard_cap = ACCEL_MAX_ISO
+    except Exception:
+      _hard_cap = None
+
     a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
 
     # 2) PID 한계 설정
     accel_min, accel_max = accel_limits
     has_lead = getattr(long_plan, "hasLead", False)
     v_kph = CS.vEgo * 3.6
-
-    # ISO 하드캡 있으면 넘겨주고, 없으면 None 유지
-    try:
-      from selfdrive.controls.lib.longcontrol import ACCEL_MAX_ISO
-      _hard_cap = ACCEL_MAX_ISO
-    except Exception:
-      _hard_cap = None
 
     accel_min, accel_max = self.apply_lead_go_boost_2s(
       CS, long_plan, accel_min, accel_max,
