@@ -15,7 +15,6 @@ from selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDX
 from selfdrive.controls.lib.drive_helpers import V_CRUISE_MAX, CONTROL_N
 from selfdrive.swaglog import cloudlog
 from common.params import Params
-from common.params import put_nonblocking  # [ADD] 롱컨 힌트 전달용
 
 LON_MPC_STEP = 0.2
 AWARENESS_DECEL = -0.2
@@ -170,11 +169,6 @@ class Planner:
     self.jerk_limit = 3.00             # 1.00 ~ 5.00
 
     # ----- [ADD] SNG(Stop&Go) 출발 부스트 상태/상수 -----
-    # 롱컨 힌트 송신을 위해 내부 상태도 보유
-    self._prev_standstill  = True
-    self._edge_boost_s     = 0.80
-    self._edge_boost_until = 0.0
-
     self._sng_boost_until = 0.0
     self.SNG_WINDOW_S        = 1.0   # 부스트 유지 시간(초) ← 지연 50% 체감 목표
     self.SNG_AX_MIN          = 0.45  # 출발 가속 하한 (m/s^2)
@@ -369,10 +363,6 @@ class Planner:
 
       if (v_rel > self.SNG_LEAD_VREL_MIN or a_lead > self.SNG_LEAD_A_MIN) and d_rel > self.SNG_LEAD_DREL_MIN:
         self._sng_boost_until = time.monotonic() + self.SNG_WINDOW_S
-    # 정지→해제 엣지에서도 0.8s 보조 부스트(리드 없어도 동작)
-    if self._prev_standstill and not standstill:
-      self._edge_boost_until = time.monotonic() + self._edge_boost_s
-    self._prev_standstill = standstill
 
     # 가/감속 한계
     accel_limits = calc_cruise_accel_limits(v_ego, has_lead)
@@ -401,19 +391,6 @@ class Planner:
       elif hasattr(self.mpc, "jerk_limit"):
         try: self.mpc.jerk_limit = max(getattr(self.mpc, "jerk_limit", self.jerk_limit), self.SNG_JERK_MIN)
         except Exception: pass
-    # [ADD] 엣지 부스트: 정지 해제 직후 a_max 바닥 힌트 계산
-    edge_active = now < self._edge_boost_until
-    boost_active = (now < self._sng_boost_until) or edge_active
-    # 롱컨에게 힌트 송신: 부스트 활성(0/1), 바닥가속 힌트(m/s^2)
-    try:
-      put_nonblocking("SngBoostActive", "1" if boost_active else "0")
-      # 힌트는 SNG 윈도일 땐 SNG_AX_MIN, 엣지 부스트일 땐 0.35로 보수 설정
-      hint_ax = self.SNG_AX_MIN if (now < self._sng_boost_until) else (0.35 if edge_active else 0.0)
-      # 최종 힌트는 현재 상한을 넘지 않도록 클립
-      hint_ax = min(max(0.0, hint_ax), float(accel_limits_turns[1]))
-      put_nonblocking("PlannerKickAxHint", f"{hint_ax:.3f}")
-    except Exception:
-      pass
 
 
     # 추가 제약

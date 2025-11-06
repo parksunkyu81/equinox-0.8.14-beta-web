@@ -3,7 +3,6 @@ from common.numpy_fast import clip, interp
 from common.realtime import DT_CTRL, sec_since_boot
 from selfdrive.controls.lib.drive_helpers import CONTROL_N, apply_deadzone
 from selfdrive.controls.lib.pid import PIDController
-from common.params import Params  # 이미 존재하지만 명시 유지
 from selfdrive.modeld.constants import T_IDXS
 from selfdrive.controls.lib.dynamic_follow import DynamicFollow  # 호환성 유지용(미사용)
 from common.params import Params
@@ -49,26 +48,6 @@ def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
 
   return long_control_state
 
-  def _refresh_planner_hints(self):
-    """
-    플래너가 Params로 내려주는 힌트(SngBoostActive, PlannerKickAxHint) 즉시 반영.
-    100ms 주기로만 읽어서 부하 최소화.
-    """
-    try:
-      now = float(sec_since_boot())
-    except Exception:
-      import time as _t
-      now = float(getattr(self, "_last_hint_read_t", 0.0) or _t.monotonic())
-    if now - float(getattr(self, "_last_hint_read_t", 0.0) or 0.0) < 0.10:
-      return
-    try:
-      raw_active = self._params.get("SngBoostActive", encoding="utf8") or "0"
-      raw_hint   = self._params.get("PlannerKickAxHint", encoding="utf8") or "0"
-      self._sng_boost_active = (raw_active.strip() == "1")
-      self._planner_kick_ax  = float(raw_hint)
-    except Exception:
-      pass
-    self._last_hint_read_t = now
 
 class LongControl:
   """
@@ -103,10 +82,6 @@ class LongControl:
     self._last_params_read_t = 0.0
     self._last_state = LongCtrlState.off
     self._stopping_reset_done = False
-    # [ADD] 플래너 힌트 캐시
-    self._sng_boost_active = False
-    self._planner_kick_ax = 0.0
-    self._last_hint_read_t = 0.0
 
   def _get_param_f(self, key, default):
     try:
@@ -162,7 +137,6 @@ class LongControl:
 
     # 1) FF(interp) + 지연 보정(보수적 선택)
     speeds = long_plan.speeds
-    self._refresh_planner_hints()  # [ADD] 힌트 갱신(100ms)
     if len(speeds) == CONTROL_N:
       v_target = interp(t_since_plan, T_IDXS[:CONTROL_N], speeds)
       a_target = interp(t_since_plan, T_IDXS[:CONTROL_N], long_plan.accels)
@@ -248,18 +222,6 @@ class LongControl:
         self.reset(CS.vEgo)
         self._stopping_reset_done = True
 
-    # --- [ADD] 플래너 힌트 적용(저크/글라이드 이전) ---
-    # SNG/엣지 부스트 활성 시: 바닥가속 플로어 보장 + 저크 램프 살짝 완화
-    if (self.long_control_state == LongCtrlState.pid) and (not CS.brakePressed):
-      if self._sng_boost_active:
-        # 플로어: 힌트와 pos_limit(=accel_max) 내에서 최소 가속 보장
-        floor_ax = clip(self._planner_kick_ax, 0.0, self.pid.pos_limit)
-        output_accel = max(output_accel, floor_ax)
-        # 아래 4-1 저크 한계 계산 시 완화 가중치 사용하도록 플래그 전달
-        _boost_relax = True
-      else:
-        _boost_relax = False
-
     # 4) Agility / Glide / Jerk 체인
     # 4-1) jerk 한계(틱당 Δa 상한) + 디젤 스풀 구간 보강
     #   - 기본 Δa 상한
@@ -267,9 +229,6 @@ class LongControl:
     #   - 스풀 구간(12~35kph)일 때 Δa 완만 상향
     spool_boost = interp(v_kph, [0.0, 12.0, 20.0, 35.0, 60.0], [1.00, 1.08, 1.12, 1.10, 1.00])
     max_da = base_max_da * spool_boost
-    # [ADD] 부스트 시 초기 램프를 조금 더 과감하게: 저크 한계 10% 완화
-    if _boost_relax:
-      max_da *= 1.10
 
     raw_accel = output_accel
 
