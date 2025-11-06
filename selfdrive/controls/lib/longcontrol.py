@@ -228,8 +228,8 @@ class LongControl:
       import time as _t
       now_s = float(_t.monotonic())
     if getattr(self, "_prev_standstill", True) and (not CS.cruiseState.standstill):
-      # 0.8~1.2s 정도의 출발 가속 보강 윈도우
-      self._just_launched_until = now_s + 1.0
+      # [0.8~1.2s] 정도의 출발 가속 보강 윈도우
+      self._just_launched_until = now_s + 1.2
     self._prev_standstill = bool(CS.cruiseState.standstill)
 
 
