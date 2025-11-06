@@ -787,6 +787,79 @@ class DynamicFollow:
             ctx_label="engine_brake_mod"
         )
 
+        # === [ADD] SECONDARY STALL CATCH (open-road) ============================
+        # 1차 래퍼에서 예외는 처리했지만, 논리적으로 EB/FZ 래치가 남아 '멍때림'이
+        # 발생하는 케이스를 즉시 한 사이클 내에서 복구한다.
+        # 조건:
+        #  - 운전자 브레이크 아님
+        #  - 플래너 가속 의지(accel_des|cmd)가 양수
+        #  - EB/FZ 래치 중(engine_brake_active or _fz_latch_frames>0 or force_accel_zero)
+        # 조치:
+        #  - EB/FZ 즉시 해제 + 짧은 쿨다운
+        #  - TR_out을 TR_target으로 강제(그 사이클만)
+        try:
+            brake_pressed = bool(getattr(self.car_data, "brake_pressed", False))
+            accel_des = float(getattr(self, "accel_cmd_desired",
+                           getattr(self, "accel_cmd_plan",
+                           getattr(self, "accel_cmd", 0.0))))
+            eb_latched = bool(getattr(self, "engine_brake_active", False)) \
+                         or bool(getattr(self, "_fz_latch_frames", 0) > 0) \
+                         or bool(getattr(self, "force_accel_zero", False))
+
+            # 약한 양수 의지(도심 기준) — 기존 워치독 임계와 정합
+            POS_TH = float(getattr(self, "_STALL_WD_POS_TH", 0.020))
+
+            if (not brake_pressed) and eb_latched and (accel_des > POS_TH):
+                # EB/FZ 해제
+                try:
+                    self.engine_brake_active = False
+                    self.force_accel_zero = False
+                    self._fz_latch_frames = 0
+                    # 다음 진입까지의 쿨다운(프레임 기준)
+                    loop_hz = max(20.0, min(100.0, float(getattr(self, "loop_hz", 50.0))))
+                    cooldown_s = float(getattr(self, "_STALL_WD_COOLDOWN_S", 0.55))
+                    self._fz_cooldown_frames = max(getattr(self, "_fz_cooldown_frames", 0),
+                                                   int(loop_hz * cooldown_s))
+                except Exception:
+                    pass
+
+                # 짧은 신호 펄스: stallDemandOpenroad
+                try:
+                    now_s = float(sec_since_boot())
+                    self._stall_openroad_pulse_t0 = now_s
+                    self.stallDemandOpenroad = True
+                except Exception:
+                    pass
+
+                # 로컬 KST 로그 (best-effort)
+                try:
+                    import os, json, datetime
+                    from datetime import timezone, timedelta
+                    EB_LOG_DIR = "/data/openpilot/eb_logs"
+                    os.makedirs(EB_LOG_DIR, exist_ok=True)
+                    try:
+                       _KST = KST  # 이미 정의되어 있으면 사용
+                    except NameError:
+                        _KST = timezone(timedelta(hours=9))
+                    path = os.path.join(EB_LOG_DIR, f"eb_recover_secondary_catch_{datetime.datetime.now(_KST).strftime('%Y-%m-%d')}.log")
+                    rec = {
+                        "ts": datetime.datetime.now(_KST).strftime("%Y-%m-%d %H:%M:%S"),
+                        "event": "EB_RECOVER_SECONDARY_CATCH",
+                        "accel_des": round(accel_des, 3),
+                        "v_kph": round(float(getattr(self.car_data, "v_ego", 0.0)) * 3.6, 1)
+                    }
+                    with open(path, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(rec, ensure_ascii=False) + "\\n")
+                except Exception:
+                    pass
+
+                # 이 사이클은 TR_target으로 강제 복귀
+                TR_out = TR_target
+        except Exception:
+            # 어떤 이유로든 보조 가드 실패 → 기존 TR_out 유지
+            pass
+        # === [/ADD] SECONDARY STALL CATCH =======================================
+
         # 앞차가 살짝이라도 움직이면 EB 즉시 해제
         #if lead_exists and (lead.v_lead or 0) > 0.05:
         #    self.engine_brake_active = False
