@@ -25,6 +25,7 @@ from selfdrive.controls.lib.latcontrol_lqr import LatControlLQR
 from selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from selfdrive.controls.lib.events import Events, ET
+from collections import Counter
 from selfdrive.controls.lib.alertmanager import AlertManager, set_offroad_alert
 from selfdrive.controls.lib.vehicle_model import VehicleModel
 from selfdrive.locationd.calibrationd import Calibration
@@ -98,6 +99,42 @@ class Controls:
             "drel_rise_th": 0.03,  # 0.05 → 0.03
             "vrel_th": 0.003,  # 0.004 → 0.003
         }
+
+    # ==== [SAFE GUARDS · Controls] ==============================================
+    def _refresh_planner_hints(self, *args, **kwargs):
+        """
+        일부 브랜치에서 호출하지만 정의가 없을 수 있는 훅을 안전 무시.
+        """
+        return None
+
+    def _safe_now_s(self):
+        try:
+            from common.realtime import sec_since_boot
+            return float(sec_since_boot())
+        except Exception:
+            import time as _t
+            return float(_t.monotonic())
+
+    def _ensure_runtime_defaults(self):
+        """
+        주기적으로 불러도 무해한 '기본값 보장' 가드.
+        예외로 루프가 보수 경로로 빠지지 않게 최소 속성들을 항상 확보.
+        """
+        # 콤마페달/표시 관련
+        if not hasattr(self, "_ui_pedal_pct"): self._ui_pedal_pct = 0.0
+        if not hasattr(self, "_ui_pedal_up_rate"): self._ui_pedal_up_rate = 150.0
+        if not hasattr(self, "_ui_pedal_down_rate"): self._ui_pedal_down_rate = 300.0
+
+        # stall 펄스 자동 종료 타이머(있으면 유지, 없으면 비활성)
+        now_s = self._safe_now_s()
+        if getattr(self, "stallDemandOpenroad", False):
+            t0 = getattr(self, "_stall_openroad_pulse_t0", None)
+            if (t0 is None) or (now_s - float(t0) >= 0.35):  # 0.35s 후 자동 해제
+                self.stallDemandOpenroad = False
+
+    # (권장) 메인 루프(주기 실행 지점)에서 한 줄로 호출:
+    #   self._ensure_runtime_defaults()
+    # ============================================================================
 
     def __init__(self, sm=None, pm=None, can_sock=None, CI=None):
         config_realtime_process(4 if TICI else 3, Priority.CTRL_HIGH)
@@ -347,7 +384,8 @@ class Controls:
 
         # -------- Stall 원인 카운터/요약 로거 --------
         # 누적 카운터(프로세스 생존 동안 누적; 요약 JSON은 주기적으로 저장)
-        self._cause_counts = 100
+        # Counter() 또는 dict()가 되어야 정상 집계/덤프가 가능
+        self._cause_counts = Counter()
         self._cause_last_flush_s = 0.0
         self._cause_day_dir = None
         self._cause_dirty = False
@@ -2115,6 +2153,8 @@ class Controls:
     def step(self):
         start_time = sec_since_boot()
         self.prof.checkpoint("Ratekeeper", ignore=True)
+
+        self._ensure_runtime_defaults()
 
         # Sample data from sockets and get a carState
         CS = self.data_sample()

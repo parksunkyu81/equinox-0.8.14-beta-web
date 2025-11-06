@@ -190,6 +190,156 @@ class Planner:
     self.SNG_LEAD_A_MIN      = 0.20  # 리드 가속 시작 판단 (m/s^2)
     self.SNG_LEAD_DREL_MIN   = 2.5   # 너무 근접하면 부스트 금지 (m)
 
+  # ==== [LEAD Fallback Helpers · Planner] =====================================
+  def _safe_now_s(self):
+    try:
+      from common.realtime import sec_since_boot
+      return float(sec_since_boot())
+    except Exception:
+      import time as _t
+      return float(_t.monotonic())
+
+  def _pick_model_lead(self, md):
+    """
+    modelV2에 여러 lead가 있을 수 있어 가장 신뢰도 높은 1개를 선택.
+    필드명이 브랜치마다 다를 수 있어 getattr로 안전 접근.
+    반환: (ok, d_rel, v_rel)
+    """
+    # 후보 세트: leadsV3 또는 leads
+    leads = getattr(md, "leadsV3", None)
+    if leads is None:
+      leads = getattr(md, "leads", [])
+
+    best = None
+    best_prob = 0.0
+    for l in leads:
+      prob = float(getattr(l, "prob", getattr(l, "probability", 0.0)))
+      if prob > best_prob:
+        best = l
+        best_prob = prob
+
+    if best is None or best_prob < 0.50:  # 신뢰 최소치(필요시 조정)
+      return (False, None, None)
+
+    # 거리/상대속도 후보 필드들(브랜치별 호환)
+    d_rel = None
+    v_rel = None
+
+    # 거리
+    for cand in ("x", "dist", "xRel", "x_lead"):
+      val = getattr(best, cand, None)
+      if val is not None:
+        # 시그널이 배열인 경우 첫 원소 사용
+        d_rel = float(val[0]) if hasattr(val, "__len__") and len(val) > 0 else float(val)
+        break
+
+    # 상대속도
+    for cand in ("vRel", "v", "relVel", "v_lead_rel"):
+      val = getattr(best, cand, None)
+      if val is not None:
+        v_rel = float(val[0]) if hasattr(val, "__len__") and len(val) > 0 else float(val)
+        break
+
+    # 거리 sanity
+    if (d_rel is None) or (d_rel < 0.3) or (d_rel > 200.0):
+      return (False, None, None)
+
+    return (True, d_rel, v_rel)
+
+  def _get_lead_from_sensors(self, sm, ttl_s: float = 0.40):
+    """
+    우선순위:
+    1) radarState.leadOne (정식 레이더)
+    2) modelV2.leads / leadsV3 (비전 기반)
+    3) 직전 검출 홀드(프리징 방지 TTL)
+    반환: (has_lead, d_rel, v_rel, source)
+    """
+    now = self._safe_now_s()
+    has_lead = False
+    d_rel = None
+    v_rel = None
+    source = "none"
+
+    # 1) 레이더
+    try:
+      lead = sm['radarState'].leadOne
+      if bool(getattr(lead, "status", False)):
+        has_lead = True
+        d_rel = float(getattr(lead, "dRel", getattr(lead, "relDist", None)))
+        v_rel = float(getattr(lead, "vRel", getattr(lead, "relVel", 0.0)))
+        source = "radar"
+    except Exception:
+      pass
+
+    # 2) 비전(modelV2)
+    if not has_lead:
+      try:
+        md = sm['modelV2']
+        ok, d_mv2, v_mv2 = self._pick_model_lead(md)
+        if ok:
+          has_lead = True
+          d_rel = d_mv2
+          v_rel = v_mv2 if v_mv2 is not None else 0.0
+          source = "vision"
+      except Exception:
+        pass
+
+    # 3) 홀드(깜박임 억제)
+    hold_until = float(getattr(self, "_lead_present_until", 0.0))
+    if not has_lead and (hold_until > now):
+      has_lead = True
+      d_rel = getattr(self, "_lead_last_d", None)
+      v_rel = getattr(self, "_lead_last_v", None)
+      source = "hold"
+
+    # 상태 갱신
+    if has_lead:
+      self._lead_present_until = now + float(ttl_s)
+      if d_rel is not None:
+        self._lead_last_d = float(d_rel)
+      if v_rel is not None:
+        self._lead_last_v = float(v_rel)
+
+    return (has_lead, d_rel, v_rel, source)
+
+  # ==== [LAUNCH SAFETY HELPERS · Planner] =====================================
+  def _safe_now_s(self):
+    try:
+      from common.realtime import sec_since_boot
+      return float(sec_since_boot())
+    except Exception:
+      import time as _t
+      return float(_t.monotonic())
+
+  def _lead_go_window_active(self, has_lead: bool, brake_pressed: bool, window_s: float = 1.0) -> bool:
+    """
+    정지→출발 초창(기본 1.0s) 동안은 '최소 양(+)가속'과 '완만한 저크'를 보장하여 멍때림을 차단.
+    """
+    now_s = self._safe_now_s()
+    t_until = getattr(self, "_lead_go_until_planner", 0.0)
+    active = (now_s <= float(t_until)) and has_lead and (not brake_pressed)
+    return bool(active)
+
+  def _arm_lead_go_window(self, was_stopped: bool, now_pid: bool, has_lead: bool, brake_pressed: bool,
+                          dur_s: float = 1.0):
+    """
+    '정지상태→PID 복귀' 전이가 감지되면 출발창 타임박스를 암.
+    """
+    if was_stopped and now_pid and has_lead and (not brake_pressed):
+      self._lead_go_until_planner = self._safe_now_s() + float(dur_s)
+
+  def _apply_launch_guards(self, a_des: float, has_lead: bool, brake_pressed: bool) -> float:
+    """
+    출발창 동안 최소 가속 바닥/저크창 완화를 적용(과도한 0고정 방지).
+    """
+    if self._lead_go_window_active(has_lead, brake_pressed, window_s=1.0):
+      # 최소 양(+)가속 바닥
+      if a_des < 0.18:
+        a_des = 0.18
+      # (선택) 추가 완화가 필요하다면 여기서 상한을 살짝 올리거나 jerk 완화치와 엮을 수 있음
+    return a_des
+
+
   # ===== [ADD] 파라미터 로딩 유틸 =====
   def _read_param_float(self, name: str, default: float) -> float:
     try:
@@ -358,13 +508,18 @@ class Planner:
 
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
 
-    # 앞차 정보
-    lead = None
+    # 앞차 정보(레이더→비전→홀드 순 Fallback)
+    has_lead, d_rel, v_rel, lead_source = self._get_lead_from_sensors(sm, ttl_s=0.40)
+
+    # 정지→PID 전이 감지 시 출발창 암(arm)
+    prev_standstill = getattr(self, "_prev_standstill", True)
     try:
-      lead = sm['radarState'].leadOne
-      has_lead = bool(lead.status)
+      now_pid = (sm['controlsState'].longControlState == LongCtrlState.pid)
     except Exception:
-      has_lead = False
+      now_pid = True  # 보수적 기본
+    self._arm_lead_go_window(prev_standstill, now_pid, has_lead, bool(sm['carState'].brakePressed), dur_s=1.0)
+    self._prev_standstill = bool(standstill)
+
 
     # 유저 튜닝 갱신
     #self._refresh_user_tuning()
@@ -470,6 +625,10 @@ class Planner:
     a_prev = self.a_desired
     self.a_desired = float(interp(DT_MDL, T_IDXS[:CONTROL_N], self.a_desired_trajectory))
     self.v_desired_filter.x += DT_MDL * (self.a_desired + a_prev) / 2.0
+
+    # 출발창 가드(최소 양(+)가속 보장)
+    self.a_desired = self._apply_launch_guards(self.a_desired, has_lead=has_lead, brake_pressed=bool(sm['carState'].brakePressed))
+
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')

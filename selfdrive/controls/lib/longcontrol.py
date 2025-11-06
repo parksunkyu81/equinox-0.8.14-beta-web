@@ -84,6 +84,15 @@ class LongControl:
     self._stopping_reset_done = False
     self._lead_go_until = 0.0  # lead stop->go boost window (s)
 
+    # 부스트 완화 계수(참조만 하고 로컬에서 미할당 되면 UnboundLocalError 방지)
+    self._boost_relax = 0.0
+    # ISO 상한을 항상 인스턴스 속성으로도 보유(지역/전역 혼동 방지)
+    try:
+      from selfdrive.controls.lib.longcontrol import ACCEL_MAX_ISO as _ISO_MAX_CONST
+      self.accel_max_iso = float(_ISO_MAX_CONST)
+    except Exception:
+      self.accel_max_iso = 2.0  # 합리적 기본값
+
   def _get_param_f(self, key, default):
     try:
       v = self._params.get(key, encoding="utf8")
@@ -215,14 +224,7 @@ class LongControl:
       v_target_future = 0.0
       a_target = 0.0
 
-    # FF 안전 한계(참고): 음수 FF라도 최종 출력은 +가속만 허용
-    try:
-      from selfdrive.controls.lib.longcontrol import ACCEL_MAX_ISO
-      _hard_cap = ACCEL_MAX_ISO
-    except Exception:
-      _hard_cap = None
-
-    a_target = clip(a_target, ACCEL_MIN_ISO, ACCEL_MAX_ISO)
+    a_target = clip(a_target, ACCEL_MIN_ISO, self.accel_max_iso)
 
     # 2) PID 한계 설정
     accel_min, accel_max = accel_limits
@@ -233,7 +235,7 @@ class LongControl:
       CS, long_plan, accel_min, accel_max,
       boost_gain=1.20,  # +20%
       boost_window_s=2.0,  # 2초 유지
-      hard_cap=_hard_cap  # ISO 상한(없으면 None)
+      hard_cap=self.accel_max_iso  # ISO 상한(없으면 None)
     )
 
     # 음(-)가속은 사용하지 않음 → 유효 하한은 반드시 0.0 이상

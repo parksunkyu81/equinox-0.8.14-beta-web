@@ -381,6 +381,20 @@ class DynamicFollow:
     # 메인 업데이트
     # ---------------------------
     def update(self, CS):
+
+        # stallDemandOpenroad 자동 타임아웃 처리 (진입 즉시)
+        try:
+            if getattr(self, "stallDemandOpenroad", False):
+                t0 = float(getattr(self, "_stall_openroad_pulse_t0", -1.0))
+                from common.realtime import sec_since_boot
+                now = float(sec_since_boot())
+                pulse_s = float(getattr(self, "_STALL_WD_PULSE_S", 0.30))
+                if (t0 < 0.0) or ((now - t0) >= pulse_s):
+                    self.stallDemandOpenroad = False
+        except Exception:
+            # 방어적으로 무시
+            pass
+
         # live params, car 상태, 프로파일 갱신
         self._get_live_params()
         self._update_car(CS)
