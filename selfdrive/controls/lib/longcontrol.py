@@ -49,8 +49,11 @@ def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
 
   return long_control_state
 
+# [ANCHOR] BEGIN_REFRESH_PLANNER_HINTS
   def _refresh_planner_hints(self):
     """
+# [ANCHOR] HINT_USE_SNGBOOST
+# [ANCHOR] HINT_USE_KICK_AX
     플래너가 Params로 내려주는 힌트(SngBoostActive, PlannerKickAxHint) 즉시 반영.
     100ms 주기로만 읽어서 부하 최소화.
     """
