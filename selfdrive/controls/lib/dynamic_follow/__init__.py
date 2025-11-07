@@ -18,7 +18,6 @@ from selfdrive.controls.lib.dynamic_follow.auto_df import predict
 from selfdrive.controls.lib.dynamic_follow.df_manager import dfManager
 from selfdrive.controls.lib.dynamic_follow.support import LeadData, CarData, dfData, dfProfiles
 from common.data_collector import DataCollector
-from common.numpy_fast import interp
 
 # module-level singleton PubMaster for dynamicFollowData to avoid MultiplePublishersError
 from selfdrive.webui.openpilot_control_web import KST
@@ -120,7 +119,17 @@ class DynamicFollow:
         self._eb_hold_until = 0.0
 
         # roadLimitSpeed 구독(SubMaster) – 고속도로 여부 판단에 사용
-        self.sm = messaging.SubMaster((['roadLimitSpeed']))
+        #self.sm = messaging.SubMaster((['roadLimitSpeed']))
+
+        # 여러 신호를 컨텍스트로 사용하므로 필요한 채널을 함께 구독
+        self.sm = messaging.SubMaster([
+            'roadLimitSpeed',          # isHighway, 속도제한
+            'liveLocationKalman',      # pitch(grade) 등
+            'liveParameters',          # roadGrade 등
+            'modelV2', 'lateralPlan',  # 곡률
+            'trafficState', 'trafficEvents',
+            'trafficModel', 'tmapTraffic'
+        ])
 
         # --- DF 이벤트 스케일러 상태 (기본값 튜닝) --- (20250922)
         self._df_event_scale = 1.0
@@ -135,6 +144,10 @@ class DynamicFollow:
 
         # 콤마 페달 상태 비정상 동작 최후 보정 (2025-10-31)
         self.stallDemandOpenroad = False
+        # 출발 부스트 기본값(없으면 AttributeError 위험)
+        self.go_launch_gain = 1.0
+        self._go_launch_gain_until = 0.0
+
         # ------------------------------------------------------------- #
 
         # PubMaster (singleton pattern)
@@ -249,6 +262,39 @@ class DynamicFollow:
             except:
                 pass
             return float(default_TR)
+
+    # ---------------------------
+    # EB 전역 ON/OFF 파라미터 체크
+    # ---------------------------
+    def _eb_disabled(self) -> bool:
+        """
+        Params("EngineBrakeLevel")가 문자열 '0'이면 EB 완전 비활성.
+        (예외 시 self.eb_level==0 여부로 보조 판단)
+        """
+        try:
+            s = Params().get("EngineBrakeLevel", encoding="utf8")
+            if isinstance(s, str) and s.strip() == "0":
+                return True
+        except Exception:
+            pass
+        return int(getattr(self, "eb_level", 0)) == 0
+
+    def _clear_eb_state(self):
+        """EB 관련 래치/쿨다운/펄스 플래그를 안전하게 초기화."""
+        self.engine_brake_active = False
+        self.force_accel_zero = False
+        for _n in ("_fz_latch_frames", "_fz_cooldown_frames", "_fz_arm_frames",
+                   "_lead_lost_frames", "_go_open_frames"):
+            try:
+                setattr(self, _n, 0)
+            except Exception:
+                pass
+        try:
+            self._stall_openroad_pulse_t0 = -1.0
+            self._stall_openroad_pulsed_epoch = False
+            self.stallDemandOpenroad = False
+        except Exception:
+            pass
 
     # ---------------------------
     # Collector 설정
@@ -382,6 +428,12 @@ class DynamicFollow:
     # ---------------------------
     def update(self, CS):
 
+        # SubMaster 최신화 (컨텍스트 신호 사용 전)
+        try:
+            self.sm.update(0)
+        except Exception:
+            pass
+
         # stallDemandOpenroad 자동 타임아웃 처리 (진입 즉시)
         try:
             if getattr(self, "stallDemandOpenroad", False):
@@ -487,11 +539,11 @@ class DynamicFollow:
             dat.dynamicFollowData.brakeBias = bb
             dat.dynamicFollowData.accelBias = ab
             dat.dynamicFollowData.stallDemandOpenroad = bool(self.stallDemandOpenroad)   # 최후 콤마 페달 원복(2025-10-31)
-            # 출발 가속 부스트(외부에서 accel *= goLaunchGain 로 곱해 사용)
-            #try:
-            #    dat.dynamicFollowData.goLaunchGain = float(getattr(self, "go_launch_gain", 1.0))
-            #except Exception:
-            #    dat.dynamicFollowData.goLaunchGain = 1.0
+            # 출발 가속 부스트(외부에서 accel *= goLaunchGain)
+            try:
+                dat.dynamicFollowData.goLaunchGain = float(getattr(self, "go_launch_gain", 1.0))
+            except Exception:
+                dat.dynamicFollowData.goLaunchGain = 1.0
 
             try:
                 self.pm.send('dynamicFollowData', dat)
@@ -574,6 +626,9 @@ class DynamicFollow:
         - EB/FZ 해제 + 짧은 쿨다운
         - 해당 사이클만 TR_out = TR_target으로 강제 복귀
         """
+        # EB 완전 비활성 시엔 건너뜀 (잔여 래치 정리는 상위 분기에서 수행)
+        if self._eb_disabled():
+            return TR_out
         try:
             brake_pressed = bool(getattr(self.car_data, "brake_pressed", False))
             accel_des = float(getattr(self, "accel_cmd_desired",
@@ -837,92 +892,22 @@ class DynamicFollow:
                 self.go_launch_gain = 1.0
             return max(self.min_TR, TR_smoothed) * eff_dfscale
 
-        # --- 앞차 있음: EB 처리 후 TR 산출 (예외 안전 래퍼로 감쌈) ---
-        TR_out = self._safe_call_with_recovery(
-            lambda: self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist, eb_level=None),
-            default_TR=TR_target,
-            ctx_label="engine_brake_mod"
-        )
+        # --- 앞차 있음: EB 파라미터(EngineBrakeLevel) 확인 후 처리 ---
+        if self._eb_disabled():
+            # EB 완전 비활성: 래치/쿨다운/펄스 모두 클리어하고 EB 우회
+            self._clear_eb_state()
+            TR_out = TR_target
+        else:
+            # EB 활성: 엔진브레이크 모듈 활성(예외 보호)
+            TR_out = self._safe_call_with_recovery(
+                lambda: self.engine_brake_mod(TR_target, TR_target, None, y_table_override=y_dist, eb_level=None),
+                default_TR=TR_target,
+                ctx_label="engine_brake_mod"
+            )
+            # 보조 스톨 캐치도 EB가 켜져 있을 때만 사용
+            TR_out = self._secondary_stall_catch(TR_target, TR_out)
 
-        TR_out = self._secondary_stall_catch(TR_target, TR_out)
-
-        # === [ADD] SECONDARY STALL CATCH (open-road) ============================
-        # 1차 래퍼에서 예외는 처리했지만, 논리적으로 EB/FZ 래치가 남아 '멍때림'이
-        # 발생하는 케이스를 즉시 한 사이클 내에서 복구한다.
-        # 조건:
-        #  - 운전자 브레이크 아님
-        #  - 플래너 가속 의지(accel_des|cmd)가 양수
-        #  - EB/FZ 래치 중(engine_brake_active or _fz_latch_frames>0 or force_accel_zero)
-        # 조치:
-        #  - EB/FZ 즉시 해제 + 짧은 쿨다운
-        #  - TR_out을 TR_target으로 강제(그 사이클만)
-        try:
-            brake_pressed = bool(getattr(self.car_data, "brake_pressed", False))
-            accel_des = float(getattr(self, "accel_cmd_desired",
-                           getattr(self, "accel_cmd_plan",
-                           getattr(self, "accel_cmd", 0.0))))
-            eb_latched = bool(getattr(self, "engine_brake_active", False)) \
-                         or bool(getattr(self, "_fz_latch_frames", 0) > 0) \
-                         or bool(getattr(self, "force_accel_zero", False))
-
-            # 약한 양수 의지(도심 기준) — 기존 워치독 임계와 정합
-            POS_TH = float(getattr(self, "_STALL_WD_POS_TH", 0.020))
-
-            if (not brake_pressed) and eb_latched and (accel_des > POS_TH):
-                # EB/FZ 해제
-                try:
-                    self.engine_brake_active = False
-                    self.force_accel_zero = False
-                    self._fz_latch_frames = 0
-                    # 다음 진입까지의 쿨다운(프레임 기준)
-                    loop_hz = max(20.0, min(100.0, float(getattr(self, "loop_hz", 50.0))))
-                    cooldown_s = float(getattr(self, "_STALL_WD_COOLDOWN_S", 0.55))
-                    self._fz_cooldown_frames = max(getattr(self, "_fz_cooldown_frames", 0),
-                                                   int(loop_hz * cooldown_s))
-                except Exception:
-                    pass
-
-                # 짧은 신호 펄스: stallDemandOpenroad
-                try:
-                    now_s = float(sec_since_boot())
-                    self._stall_openroad_pulse_t0 = now_s
-                    self.stallDemandOpenroad = True
-                except Exception:
-                    pass
-
-                # 로컬 KST 로그 (best-effort)
-                try:
-                    import os, json, datetime
-                    from datetime import timezone, timedelta
-                    EB_LOG_DIR = "/data/openpilot/eb_logs"
-                    os.makedirs(EB_LOG_DIR, exist_ok=True)
-                    try:
-                       _KST = KST  # 이미 정의되어 있으면 사용
-                    except NameError:
-                        _KST = timezone(timedelta(hours=9))
-                    path = os.path.join(EB_LOG_DIR, f"eb_recover_secondary_catch_{datetime.datetime.now(_KST).strftime('%Y-%m-%d')}.log")
-                    rec = {
-                        "ts": datetime.datetime.now(_KST).strftime("%Y-%m-%d %H:%M:%S"),
-                        "event": "EB_RECOVER_SECONDARY_CATCH",
-                        "accel_des": round(accel_des, 3),
-                        "v_kph": round(float(getattr(self.car_data, "v_ego", 0.0)) * 3.6, 1)
-                    }
-                    with open(path, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(rec, ensure_ascii=False) + "\\n")
-                except Exception:
-                    pass
-
-                # 이 사이클은 TR_target으로 강제 복귀
-                TR_out = TR_target
-        except Exception:
-            # 어떤 이유로든 보조 가드 실패 → 기존 TR_out 유지
-            pass
-        # === [/ADD] SECONDARY STALL CATCH =======================================
-
-        # 앞차가 살짝이라도 움직이면 EB 즉시 해제
-        #if lead_exists and (lead.v_lead or 0) > 0.05:
-        #    self.engine_brake_active = False
-        #    self.force_accel_zero = False
+        # (중복된 SECONDARY STALL CATCH 블록 제거됨)
 
         # ★ 최종: min_TR 바닥 → (TR_out) → globalDfMod * event_df 결합
         TR_final = max(self.min_TR, TR_out) * eff_dfscale
@@ -1113,12 +1098,6 @@ class DynamicFollow:
 
     # ===[DROP-IN 교체] EB(coast) 트리거 고도화 버전 ===============================
 
-    def _safe_round(x, n=3):
-        try:
-            return round(float(x), n)
-        except:
-            return None
-
     def _ctx_with_gps_fallback(self, ctx: dict):
         """ctx에 lat/lon이 없으면 가능한 소스에서 보충 (없으면 None 유지)."""
         out = dict(ctx or {})
@@ -1152,7 +1131,6 @@ class DynamicFollow:
         - '먼거리 EB 과민 진입' 억제를 위해 df-연동 커밋 거리 축소(agile일수록 closer)
         - eb_city_dist_scale 미사용(=1.0 고정)
         - EB_START / EB_END JSON 라인 로깅
-        - L0: 완전 비활성(바로 TR_target 반환)
         """
         import os, time, json, math
         from datetime import datetime
@@ -1219,20 +1197,31 @@ class DynamicFollow:
 
         # ============================================================
 
-        # ========================= 레벨 스케일 ======================
-        # L0=off, L1=보수, L2=밸런스, L3=액티브
-        # S['arm'] : 콤마 페달 가속도 조절 -> 마이너스 (PSK)
-        # S['hold'] : EB를 더 오래 붙잡고 accel=0 상태 더 길게 유지하고 싶다 (PSK)
-        # S['cooldown'] : 숫자를 더 줄이면 (0.85 → 0.60), 제 후에도 금방 다시 EB 걸어버림 → 가속 회복할 틈이 더 줄어듦
+        # ========================= 레벨 스케일 (튜닝판) ======================
+        # L1=보수(도심/수동브레이크 친화), L2=밸런스, L3=액티브(안전 우선·과민 완화)
+        # 의미:
+        # - dist: EB 트리거 기준거리 스케일(↓ = 더 가까워야 EB)
+        # - ttc: TTC 임계 스케일(↓ = 더 촉박해야 EB)
+        # - rel_close: 닫힘 임계(↑ = 더 많이 닫혀야 EB)
+        # - a_lead_off: 앞차 감가속 오프셋(+ = 민감)
+        # - lead_dist: 롱커밋 허용거리(↓ = 롱커밋 보수화)
+        # - dwell: 엑셀-오프 코스팅 의지 dwell(↑ = 코스팅 인정 느리게 → ARM 보수)
+        # - hold: EB 유지시간(↓ = 멍때림 억제)
+        # - cooldown: 해제 후 재ARM 쿨다운(↑ = 재ARM 늦춤)
+        # - arm: ARM 프레임 스케일(↑ = ARM 되기까지 더 오래 필요 → ARM 보수)
         SCALE = {
-            0: dict(dist=1.00, ttc=1.00, rel_close=1.00, a_lead_off=0.00,
-                    lead_dist=1.00, dwell=1.00, hold=1.00, cooldown=1.00, arm=1.00),
-            1: dict(dist=0.92, ttc=0.95, rel_close=1.00, a_lead_off=0.00,
-                    lead_dist=0.92, dwell=1.00, hold=1.30, cooldown=1.00, arm=0.85),
-            2: dict(dist=1.12, ttc=1.10, rel_close=0.90, a_lead_off=+0.03,
-                    lead_dist=1.10, dwell=0.90, hold=1.60, cooldown=0.90, arm=0.75),
-            3: dict(dist=1.25, ttc=1.20, rel_close=0.80, a_lead_off=+0.06,
-                    lead_dist=1.25, dwell=0.80, hold=1.80, cooldown=0.85, arm=0.65),
+
+            # L1: 도심/수동브레이크 친화 — ‘쉽게 안 붙고, 붙어도 짧게, 재ARM 늦게’
+            1: dict(dist=0.88, ttc=0.92, rel_close=1.05, a_lead_off=+0.00,
+                    lead_dist=0.90, dwell=1.20, hold=1.05, cooldown=1.20, arm=1.15),
+
+            # L2: 균형 — 기본보다 소폭 보수화해 과민·멍때림 동시 완화
+            2: dict(dist=1.05, ttc=1.02, rel_close=0.95, a_lead_off=+0.02,
+                    lead_dist=1.02, dwell=1.05, hold=1.30, cooldown=1.10, arm=1.05),
+
+            # L3: 액티브 — 안전 우선이되 ‘먼거리 과민’과 ‘재ARM 급발진’은 억제
+            3: dict(dist=1.15, ttc=1.10, rel_close=0.90, a_lead_off=+0.04,
+                    lead_dist=1.12, dwell=0.95, hold=1.45, cooldown=1.00, arm=0.95),
         }
 
         if eb_level is None:
@@ -1241,17 +1230,29 @@ class DynamicFollow:
             eb_level = int(eb_level)
         except:
             eb_level = 1
-        eb_level = max(0, min(3, eb_level))
+        eb_level = max(1, min(3, eb_level))
         S = SCALE[eb_level]
 
-        # ==================== 레벨별 프리셋 + 오버라이드 ==============
-        # 요청하신 기본값을 중심으로 안전범위 클램프
+        # ==================== 레벨별 프리셋 (fz/lead/dwell) 튜닝판 ====================
+        # 의미:
+        # - fz: FZ_DIST_SCALE (↑ = 더 먼 곳에서 EB 고려 / ↓ = 더 가까워야 EB)
+        # - lead: EB_LEAD_CONF 스케일(↑ = 롱커밋 허용거리 증가 / ↓ = 보수화)
+        # - dwell(ms): 엑셀-오프 코스팅 의지 인정 시간 (↑ = ARM 되기까지 더 오래 필요)
         LEVEL_PRESET = {
-            0: {"fz": 1.18, "lead": 1.02, "dwell": 190},  # 의미상 유지(EB 비활성)
-            1: {"fz": 1.16, "lead": 1.00, "dwell": 200},  # 보수(가까워야 EB)
-            2: {"fz": 1.18, "lead": 1.02, "dwell": 190},  # 밸런스
-            3: {"fz": 1.20, "lead": 1.05, "dwell": 170},  # 액티브
+
+            # L1: 도심/수동브레이크 친화 — 쉽게 안 붙고, 붙어도 짧게, 재ARM 늦게
+            #  - SCALE에서 dist=0.88, dwell/arm/cooldown 보수화에 맞춰 fz(최저치)·lead(최저치)·dwell(+)
+            1: {"fz": 1.15, "lead": 1.00, "dwell": 210},
+
+            # L2: 밸런스 — 기본보다 약간 보수화해 과민/멍때림 동시 완화
+            #  - fz 소폭↓, lead 소폭↓, dwell 보수적으로 200ms
+            2: {"fz": 1.17, "lead": 1.01, "dwell": 200},
+
+            # L3: 액티브 — 안전 우선이되 ‘먼거리 과민’은 완화
+            #  - fz↑로 진입기준 약간 앞당기되, lead는 1.04로 과도 롱커밋 억제, dwell은 짧게
+            3: {"fz": 1.20, "lead": 1.04, "dwell": 180},
         }
+
         base = LEVEL_PRESET.get(eb_level, LEVEL_PRESET[2])
 
         def _pick(name, default, lo, hi):
@@ -1333,25 +1334,6 @@ class DynamicFollow:
         if not hasattr(self, "_stall_openroad_pulsed_epoch"):
             # EB 래치 "에피소드(붙은 순간~해제까지)"에 1회만 펄스하기 위한 플래그
             self._stall_openroad_pulsed_epoch = False
-
-        # L0: 완전 비활성
-        if eb_level == 0:
-            for _n in (
-            "_fz_latch_frames", "_fz_cooldown_frames", "_fz_arm_frames", "_lead_lost_frames", "_go_open_frames"):
-                try:
-                    setattr(self, _n, 0)
-                except:
-                    pass
-            self.force_accel_zero = False
-            self.engine_brake_active = False
-            # EB 비활성화 시 펄스/플래그도 정리
-            try:
-                self._stall_openroad_pulse_t0 = -1.0
-                self._stall_openroad_pulsed_epoch = False
-                self.stallDemandOpenroad = False
-            except:
-                pass
-            return TR_target
 
         # 운전자 coast 의지(dwell) — df 연동
         accel_cmd_th_base = 0.02 if v_kph < 30.0 else 0.04
@@ -1983,6 +1965,8 @@ class DynamicFollow:
         self.car_data.cruise_enabled = CS.cruiseState.enabled
         # ★ 추가: 엑셀 오프 감지에 필요
         self.car_data.gas_pressed = bool(getattr(CS, "gasPressed", False))
+        # ★ 추가: 엑셀/브레이크 입력(EB ARM/해제 로직에서 직접 사용)
+        self.car_data.brake_pressed = bool(getattr(CS, "brakePressed", False))
 
     # ---------------------------
     # 모델 입력 반환
