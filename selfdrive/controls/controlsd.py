@@ -389,8 +389,6 @@ class Controls:
         self._cause_last_flush_s = 0.0
         self._cause_day_dir = None
         self._cause_dirty = False
-        # frame당 중복 적용 방지 플래그
-        self._boost_applied_this_cycle = False
 
 
     # ============ 원인 카운터/요약 로거 유틸 ============ #
@@ -474,34 +472,6 @@ class Controls:
         if t > 1.0: t = 1.0
         return y0 + t * (y1 - y0)
 
-    # --- USER BOOST 유틸 ---
-    def _get_user_boost_pct(self) -> float:
-        """
-        Params("AccelBoost")에서 −20~+20(%)를 읽어옵니다.
-        저장값이 없거나 비정상이면 0으로 처리.
-        """
-        try:
-            s = Params().get("AccelBoost", encoding="utf8")
-            if s is None:
-                return 0.0
-            v = float(s)
-        except Exception:
-            v = 0.0
-        # 하드 클램프
-        return max(-20.0, min(20.0, v))
-
-    def _accel_scale_from_pct(self, pct: float) -> float:
-        """
-        부스트 퍼센트를 가속 스케일로 변환.
-        −20%→0.80, 0%→1.00, +20%→1.20 (0.80~1.20로 클램프)
-        """
-        try:
-            scale = 1.0 + (float(pct) / 100.0)
-        except Exception:
-            scale = 1.0
-        if not math.isfinite(scale):
-            scale = 1.0
-        return max(0.80, min(1.20, scale))
 
     def _speed_scaled_pedal_gain(self, level: int, v_kph: float) -> float:
         """
@@ -1494,7 +1464,6 @@ class Controls:
                         a_pos_max=getattr(self.LoC.pid, "pos_limit", 1.6),
                         jerk_floor=getattr(self.LoC, "jerk_min", 1.0), jerk_max=1.5, soft_gain_pre=1.0,
                         EB_RESUME_FLOOR=0.18, launch_floor=0.28,
-                        boost_pct=self._get_user_boost_pct(),
                         eb_level=int(Params().get("EngineBrakeLevel", encoding="utf8") or 2),
                     )
                     row = {"event": "STALL", "ts": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")}
@@ -1508,141 +1477,33 @@ class Controls:
                 actuators.accel = zero_hold_plus
             # ---------- STALL/PLANNER-ZERO RECOVERY END ----------
 
-            # === USER ACCEL BOOST (−20% ~ +20%) : 플래너 외부, 출력 직전 적용 ===
-            try:
-                if not self._boost_applied_this_cycle:
-                    user_boost_pct = self._get_user_boost_pct()               # [-20, +20]
-                    boost_scale    = self._accel_scale_from_pct(user_boost_pct) # 0.80 ~ 1.20
+            # UI/로그용 퍼센트(표시 전용 슬루): 상승 150%/s, 하강 300%/s
+            target_pct = float(actuators.accel) * 100.0
+            if not math.isfinite(target_pct):
+                target_pct = 0.0
+            # 0~100으로 표시 (물리 명령은 'actuators.accel'이므로 UI만 슬루)
+            target_pct = max(0.0, min(100.0, target_pct))
 
-                    eb_on = False
-                    try:
-                        eb_on = bool(self.sm['dynamicFollowData'].engineBrake)
-                    except Exception:
-                        eb_on = False
-
-                    # EB anti-flap + soft-release kick
-                    now_s = sec_since_boot()
-                    # transition detect
-                    if getattr(self, "_eb_on_prev_effective", False) and (not eb_on):
-                        self._eb_last_end_t = now_s
-                    self._eb_on_prev_effective = bool(eb_on)
-
-                    # re-entry hysteresis
-                    eb_on_effective = bool(eb_on)
-                    if eb_on_effective and (self._eb_last_end_t > 0.0) and ((now_s - self._eb_last_end_t) < self._EB_MIN_REENTER_S):
-                        eb_on_effective = False
-
-                    # mild-close relax at very low |v_rel|
-                    v_rel = 0.0
-                    try:
-                        v_rel = float(getattr(self.sm['radarState'], 'leadVrel', 0.0) or 0.0)
-                    except Exception:
-                        v_rel = 0.0
-                    if (CS.vEgo * CV.MS_TO_KPH) <= 25.0 and abs(v_rel) <= 0.40 and eb_on_effective:
-                        eb_on_effective = False
-
-                    # soft-release kick: prevent 0-accel stall right after EB ends
-                    if (self._eb_last_end_t > 0.0) and ((now_s - self._eb_last_end_t) <= self._SOFT_RELEASE_KICK_WINDOW_S):
-                        if (not CS.brakePressed) and (not eb_on_effective):
-                            if not math.isfinite(actuators.accel):
-                                actuators.accel = 0.0
-                            if actuators.accel < self._SOFT_RELEASE_KICK_ACCEL:
-                                actuators.accel = self._SOFT_RELEASE_KICK_ACCEL
-
-                    if not CS.brakePressed and not eb_on_effective:
-                        actuators.accel *= boost_scale
-
-                    # 내부 안전 캡(플래너 한계는 LoC에서 이미 적용됨)
-                    if not math.isfinite(actuators.accel):
-                        actuators.accel = 0.0
-                    actuators.accel = clip(actuators.accel, -3.0, 2.0)
-
-                    self._boost_applied_this_cycle = True
-            except Exception:
-                pass
-
-            # UI/로그용 퍼센트는 부스트 반영된 accel 기준
-            #self.comma_pedal = max(0.0, min(100.0, (actuators.accel * 100.0)))
-
-            # UI/로그용 퍼센트(표시 전용): 부스트 반영된 accel → 퍼센트 변환 후,
-            # 화면 슬루를 적용해 상승 속도를 50% 빠르게 보이게 한다.
-            target_pct = max(0.0, min(100.0, (actuators.accel * 100.0)))
             try:
                 dt = DT_CTRL if math.isfinite(DT_CTRL) else 0.02
             except Exception:
                 dt = 0.02
+
             delta = target_pct - self._ui_pedal_pct
             if delta > 0.0:
-                # 상승: 150 %/s (기존 100 가정 대비 +50%)
-                step = min(delta, self._ui_pedal_up_rate * dt)
+                step = min(delta, self._ui_pedal_up_rate * dt)     # 상승: 150 %/s
             else:
-                # 하강: 더 빠르게 떨어지도록
-                step = max(delta, -self._ui_pedal_down_rate * dt)
+                step = max(delta, -self._ui_pedal_down_rate * dt)  # 하강: 300 %/s
             self._ui_pedal_pct += step
             self.comma_pedal = self._ui_pedal_pct
 
-            # [SAFETY] 브레이크 페달 중엔 절대 가속 금지(1차 게이트)
+            # [SAFETY-POST] 브레이크 중에는 UI도 0으로 빠르게 수렴시켜 체감 개선
             if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:
                 actuators.accel = 0.0
-            # ======================================================================================= #
-
-            # --- 속도별 가속 보정 적용 [PSK] --- #
-            """v_kph = CS.vEgo * 3.6  # m/s → km/h 변환
-
-            if 1 <= v_kph <= 30:
-                actuators.accel *= 1.1  # 20% 감소
-            #elif 40 <= v_kph < 70:
-            #    actuators.accel *= 0.90  # 10% 감소
-            elif 70 <= v_kph <= 100:
-                actuators.accel *= 1.1  # 15% 감소
-
-            # 액츄에이터 제한 적용
-            actuators.accel = clip(actuators.accel, -3.0, 2.0)"""
-
-            # 엔진브레이크 적용 accel = 0.0 (20250908)
-            """if bool(self.sm['dynamicFollowData'].engineBrake):
-                if int(Params().get("EngineBrakeLevel", encoding="utf8")) == 0:
-                    actuators.accel *= 1.0  # 0% 감소
-                    self.comma_pedal *= 1.0  # 0% 감소
-                elif int(Params().get("EngineBrakeLevel", encoding="utf8")) == 1:
-                    actuators.accel *= 0.80  # 20% 감소
-                    self.comma_pedal *= 0.80  # 20% 감소
-                elif int(Params().get("EngineBrakeLevel", encoding="utf8")) == 2:
-                    actuators.accel *= 0.85  # 15% 감소
-                    self.comma_pedal *= 0.85  # 15% 감소
-                elif int(Params().get("EngineBrakeLevel", encoding="utf8")) == 3:
-                    actuators.accel *= 0.90  # 10% 감소
-                    self.comma_pedal *= 0.90  # 10% 감소"""
-
-            # 비 호출부
-            #self.apply_engine_brake_level(
-            #    actuators,
-            #    is_highway=bool(self.sm['roadLimitSpeed'].isHighway),
-            #    v_kph=float(CS.vEgo * 3.6),
-            #    dt=0.02
-            #)
-
-
-            # [SAFETY-POST] 브레이크 신호가 있는 한, 어떤 경로로도 가속이 살아남지 못하게 2차 게이트
-            if getattr(CS, "brakePressed", False) and actuators.accel > 0.0:
-                actuators.accel = 0.0
+                self._ui_pedal_pct = 0.0
                 self.comma_pedal = 0.0
 
-            # 엔진브레이크 적용 accel = 0.0 (20250908)
-            """if bool(self.sm['dynamicFollowData'].engineBrake):
-                if int(Params().get("EngineBrakeLevel", encoding="utf8")) == 0:
-                    actuators.accel *= 1.0  # 0% 감소
-                    self.comma_pedal *= 1.0  # 0% 감소
-                else:   # 1,2,3 Level
-                    actuators.accel *= 0.70  # 30% 감소
-                    self.comma_pedal *= 0.70  # 30% 감소 """
-
             # ======================================================================================= #
-
-            # Steering PID loop and lateral MPC
-            # lat_active = self.active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
-            #             CS.vEgo > self.CP.minSteerSpeed and not CS.standstill \
-            #             and abs(CS.steeringAngleDeg) < self.CP.maxSteeringAngleDeg
 
             self.desired_curvature, self.desired_curvature_rate = get_lag_adjusted_curvature(
                 self.CP, CS.vEgo,
@@ -1784,8 +1645,6 @@ class Controls:
                 cloudlog.error(f"actuators.{p} not finite {actuators.to_dict()}")
                 setattr(actuators, p, 0.0)
 
-        # 프레임 종료: 부스트 중복 방지 플래그 리셋
-        self._boost_applied_this_cycle = False
         return actuators, lac_log
 
     def update_button_timers(self, buttonEvents):
