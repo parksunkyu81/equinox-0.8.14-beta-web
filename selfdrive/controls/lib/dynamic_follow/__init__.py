@@ -212,6 +212,16 @@ class DynamicFollow:
         self._wd_hist = []  # (t, v_ego, accel_des, pedal)
         self._WD_RETENTION_S = 1.2  # 최근 1.2초만 본다
 
+        # --- WD 튜닝 파라미터(보다 민감하게) ---
+        self._WD_ENABLED = True
+        self._WD_MIN_V_KPH = 5.0  # 주행으로 보기 시작하는 속도(기존 10→완화)
+        self._WD_WINDOW_S = 0.90  # 관찰 창(기존 1.2→0.9s)
+        self._WD_DV_MIN_MPS = 0.25  # 창 동안 최소 속도 증가 요구(기존 0.35→완화)
+        self._WD_AVG_A_MIN_MPS2 = 0.10  # 창 평균 가속 최소치(기존 0.12→완화)
+        self._WD_DEMAND_PCT = 0.50  # 창 샘플 중 '가속의지/페달 높음' 비율(기존 0.6→완화)
+        self._WD_COOLDOWN_S = 0.50  # 재트리거 쿨다운(조금 단축)
+        self._WD_STRICT_LEAD_BLOCK = False  # 앞차 있어도 트리거 허용(근접 정지만 막음)
+
     # ---------------------------
     # [NEW] 안전 호출 래퍼(예외 보호 + 즉시 복구)
     # ---------------------------
@@ -276,110 +286,133 @@ class DynamicFollow:
 
     def _wd_monitor_openroad(self):
         """
-        주행 중 페달/가속 의지는 충분한데 속도 상승이 지연될 때 openroad 펄스(True) 트리거.
-        - 정지/출발창(SNG)·앞차 정체·브레이크/EB 활성 시엔 트리거 금지.
-        - 쿨다운 시간(_STALL_WD_COOLDOWN_S) 동안 재트리거 방지.
-        - 펄스 길이는 기존 _STALL_WD_PULSE_S (기본 0.30s) 사용.
+        '주행 중인데 페달/가속 의지는 높은데 속도가 잘 안붙음'을 잡아
+        stallDemandOpenroad 펄스를 짧게(True) 넣는다.
+        - 정지/출발창(SNG)·브레이크 중은 제외
+        - EB/FZ 활성은 '문제 원인'일 수 있으므로 차단하지 않음
+        - 앞차 있더라도 '매우 근접+거의 정지'일 때만 차단(옵션)
+        - 트리거/미트리거 모두 디버그 로그 남김
         """
         try:
+            if not bool(getattr(self, "_WD_ENABLED", True)):
+                return
+
             from common.realtime import sec_since_boot
             now = float(sec_since_boot())
 
             # --- 신호 수집 ---
             v_ego = float(getattr(self.car_data, "v_ego", 0.0))  # m/s
-            a_ego = float(getattr(self.car_data, "a_ego", 0.0))  # m/s^2 (있으면 참고)
+            v_kph = v_ego * 3.6
             brake = bool(getattr(self.car_data, "brake_pressed", False))
-            eb_on = bool(getattr(self, "engine_brake_active", False)) or bool(getattr(self, "force_accel_zero", False))
-            lead_on = bool(getattr(self.lead_data, "status", False))
+            # EB/FZ는 차단하지 않음
+            # eb_on = bool(getattr(self, "engine_brake_active", False)) or bool(getattr(self, "force_accel_zero", False))
 
-            # accel_des(플래너/로우레벨 가속 의지) 추출
+            lead_on = bool(getattr(self.lead_data, "status", False))
+            x_lead = float(getattr(self.lead_data, "x_lead", 9e9) or 9e9)
+            v_lead = float(getattr(self.lead_data, "v_lead", v_ego) or v_ego)
+
+            # 가속 의지(플래너/로우레벨)
             accel_des = float(getattr(self, "accel_cmd_desired",
                                       getattr(self, "accel_cmd_plan",
                                               getattr(self, "accel_cmd", 0.0))))
-            # 페달 명령(정규화 0.0~1.25 가정; 없으면 0.0)
+            # 페달/명령(정규화 0.0~1.25 가정; 없으면 0.0)
             pedal = float(getattr(self, "comma_pedal_target",
                                   getattr(self, "comma_pedal", 0.0)))
+            ui_pct = float(getattr(self, "comma_pedal_pct",
+                                   getattr(self, "comma_pedal_target_pct", 0.0)))  # UI 퍼센트 있다면 참고(0~150)
 
-            # --- SNG/정지/앞차 차단 게이트 ---
-            # 정지 또는 출발창(앞차 있고 저속)에서는 절대 트리거하지 않음
-            if (v_ego < 1.0) or (lead_on and v_ego < (15 / 3.6)):
-                return
-            # 브레이크 또는 EB/FZ 활성 중이면 금지
-            if brake or eb_on:
-                return
+            # --- 즉시 제외 게이트 ---
+            why_not = []
+            if v_kph < float(getattr(self, "_WD_MIN_V_KPH", 5.0)):
+                why_not.append("v_low")
+            if brake:
+                why_not.append("brake")
+            # 출발창: 앞차 있고 아주 저속이면 제외
+            if lead_on and v_kph < 3.0:
+                why_not.append("sng_like")
 
             # --- 히스토리 누적 & 유지 ---
-            self._wd_hist.append((now, v_ego, accel_des, pedal))
-            cutoff = now - float(getattr(self, "_WD_RETENTION_S", 1.2))
-            self._wd_hist = [(t, v, a, p) for (t, v, a, p) in self._wd_hist if t >= cutoff]
+            # 창 길이: _WD_WINDOW_S
+            win = float(getattr(self, "_WD_WINDOW_S", 0.90))
+            if not hasattr(self, "_wd_hist"):
+                self._wd_hist = []
+            self._wd_hist.append((now, v_ego, accel_des, pedal, ui_pct, x_lead, v_lead))
+            cutoff = now - win
+            self._wd_hist = [(t, v, a, p, u, xl, vl) for (t, v, a, p, u, xl, vl) in self._wd_hist if t >= cutoff]
             if len(self._wd_hist) < 3:
-                return  # 데이터가 아직 부족
+                return  # 데이터 부족시 조용히 종료
 
-            t0, v0, _, _ = self._wd_hist[0]
-            tN, vN, _, _ = self._wd_hist[-1]
+            # --- 윈도우 계산 ---
+            t0, v0, _, _, _, _, _ = self._wd_hist[0]
+            tN, vN, _, _, _, _, _ = self._wd_hist[-1]
             dt = max(1e-3, tN - t0)
             dv = vN - v0  # m/s
-            v_kph = vN * 3.6
-
-            # --- 트리거 조건 설정 ---
-            # 1) 주행 중(≥10 km/h)이고
-            moving_enough = (v_kph >= 10.0)
-
-            # 2) 페달/가속 의지 높음(최근 샘플의 ≥60%에서 조건 만족)
-            #    - pedal >= 1.0 (원하신 임계) 또는 accel_des >= 0.08 m/s^2
+            avg_a = dv / dt  # 평균 가속
+            demand_cnt = 0
+            for (_, _, a, p, u, _, _) in self._wd_hist:
+                # '가속 의지 높음'의 판단: (페달≥1.0) 또는 (accel_des≥0.06) 또는 (UI≥100%)
+                if (p >= 1.0) or (a >= 0.06) or (u >= 100.0):
+                    demand_cnt += 1
             sample_cnt = len(self._wd_hist)
-            demand_cnt = sum(1 for (_, _, a, p) in self._wd_hist if (p >= 1.0) or (a >= 0.08))
-            high_demand = (demand_cnt >= int(0.6 * sample_cnt))
+            demand_ratio = demand_cnt / max(1, sample_cnt)
 
-            # 3) 속도 상승이 미미함(최근 1.2s 동안 dv < 0.35 m/s ≈ +1.26 km/h)
-            poor_gain = (dv < 0.35)
-
-            # 4) 앞차가 사실상 막는 상황은 제외(있다면 보수적으로 차단)
-            #    - 아주 근접/거의 정지 등 더 많은 컨텍스트가 있으면 보강 가능
-            #    (리드 상세신호가 없으면 lead_on만으로 차단은 하지 않음)
+            # --- 앞차 차단(옵션, 매우 근접+거의 정지일 때만) ---
             lead_block = False
+            if bool(getattr(self, "_WD_STRICT_LEAD_BLOCK", False)):
+                if lead_on and ((x_lead < 4.0 and v_lead < 0.2) or (x_lead < 2.5)):
+                    lead_block = True
+                    why_not.append("lead_block")
+
+            # --- 임계 비교 ---
+            ok_speed = (v_kph >= float(getattr(self, "_WD_MIN_V_KPH", 5.0)))
+            ok_demand = (demand_ratio >= float(getattr(self, "_WD_DEMAND_PCT", 0.50)))
+            poor_gain = (dv < float(getattr(self, "_WD_DV_MIN_MPS", 0.25))) or (
+                        avg_a < float(getattr(self, "_WD_AVG_A_MIN_MPS2", 0.10)))
+
+            # --- 쿨다운 ---
+            cool_until = float(getattr(self, "_stall_wd_cool_until", -1.0))
+            in_cooldown = (cool_until > 0.0 and now < cool_until)
+            if in_cooldown:
+                why_not.append("cooldown")
+
+            # --- 최종 판단 ---
+            fire = (ok_speed and (len(why_not) == 0) and (not lead_block) and ok_demand and poor_gain and (
+                not in_cooldown))
+
+            # --- 로깅(트리거/미트리거 모두) ---
             try:
-                x_lead = float(getattr(self.lead_data, "x_lead", 9e9) or 9e9)
-                v_lead = float(getattr(self.lead_data, "v_lead", vN) or vN)
-                lead_block = lead_on and ((x_lead < 6.0 and v_lead < 0.3) or (x_lead < 3.0))
+                import os, json
+                from datetime import datetime, timezone, timedelta
+                KST = timezone(timedelta(hours=9))
+                d = "/data/openpilot/eb_logs"
+                os.makedirs(d, exist_ok=True)
+                rec = {
+                    "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                    "event": "WD_EVAL",
+                    "fire": bool(fire),
+                    "why_not": why_not,
+                    "v_kph": round(v_kph, 1),
+                    "dv_mps": round(dv, 3),
+                    "avg_a": round(avg_a, 3),
+                    "demand_ratio": round(demand_ratio, 2),
+                    "pedal_last": round(pedal, 3),
+                    "accel_des_last": round(accel_des, 3),
+                    "ui_pct_last": round(ui_pct, 1),
+                    "lead_on": bool(lead_on),
+                    "x_lead": round(x_lead, 2) if x_lead < 1e9 else None,
+                    "v_lead": round(v_lead, 2),
+                }
+                with open(os.path.join(d, "wd_debug.jsonl"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             except Exception:
                 pass
 
-            # --- 쿨다운 체크 ---
-            cool_until = float(getattr(self, "_stall_wd_cool_until", -1.0))
-            if (cool_until > 0.0) and (now < cool_until):
-                return
-
-            # --- 최종 트리거 ---
-            if moving_enough and high_demand and poor_gain and (not lead_block):
-                # 펄스 세팅 (기존 타임아웃 로직이 처리)
+            # --- 트리거 수행 ---
+            if fire:
                 self._stall_openroad_pulse_t0 = now
                 self.stallDemandOpenroad = True
-                # 재트리거 쿨다운
-                cooldown_s = float(getattr(self, "_STALL_WD_COOLDOWN_S", 0.55))
+                cooldown_s = float(getattr(self, "_WD_COOLDOWN_S", 0.50))
                 self._stall_wd_cool_until = now + cooldown_s
-
-                # (선택) 간단 로깅
-                try:
-                    import os, json
-                    from datetime import datetime, timezone, timedelta
-                    KST = timezone(timedelta(hours=9))
-                    d = "/data/openpilot/eb_logs"
-                    os.makedirs(d, exist_ok=True)
-                    rec = {
-                        "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                        "event": "WD_OPENROAD_PULSE",
-                        "v_kph": round(v_kph, 1),
-                        "dv_mps": round(dv, 3),
-                        "demand_ratio": round(demand_cnt / max(1, sample_cnt), 2),
-                        "pedal_last": round(pedal, 3),
-                        "accel_des_last": round(accel_des, 3),
-                        "lead_on": bool(lead_on),
-                    }
-                    with open(os.path.join(d, "wd_events.jsonl"), "a", encoding="utf-8") as f:
-                        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                except Exception:
-                    pass
 
         except Exception:
             # 어떤 예외도 워치독 자체에는 영향 없게 무시
