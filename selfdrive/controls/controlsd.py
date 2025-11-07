@@ -658,6 +658,17 @@ class Controls:
         # 리드 영향(너무 타이트한 TR 요구 or 리드가 있어 TR bias 발생)
         lead_pressure = bool(lead_sticky and ((tr_error is not None and tr_error > 0.05) or tr_ctrl_bias > 0.02))
 
+        # --- launch_floor 완화 게이트(의도/여유가 있으면 launch_floor로 라벨링하지 않음) ---
+        # 이 함수 스코프 안에는 intent/여유 신호가 직접 없으므로, 보수적으로 추정:
+        #  - jerk 여유, a_pos 여유, EB-Resume 해제 상태에서 after_gain이 바닥 근처라면 '출발 의도'로 취급
+        _relaxed_launch = (
+                (jerk_max - jerk_floor) >= 0.05 and
+                (a_pos_max >= 1.30) and
+                (scaled_accel <= max(EB_RESUME_FLOOR, zero_hold_plus) + 0.02)
+        )
+        if _relaxed_launch:
+            launch_floor_hit = False
+
         # 지배적 원인(dominant) 간단 선정(우선순위)
         dominant = None
         if brake_gate:
@@ -1412,6 +1423,52 @@ class Controls:
             city_launch_window = (CS.vEgo * CV.MS_TO_KPH) <= 15.0
             intent_go_flag = (lead_present and (v_rel > 0.0)) or city_launch_window
 
+            # --- GO 즉시 바닥가속 프리킥(launch_floor 우회): 0.9s ---
+            if not hasattr(self, "_go_active_t0"):
+                self._go_active_t0 = -1.0
+            if not hasattr(self, "_go_prev_intent"):
+                self._go_prev_intent = False
+
+            now_s = sec_since_boot()
+
+            # intent 상승 에지에서 타이머 시작 (브레이크/EB 켜진 경우 제외)
+            if intent_go_flag and (not CS.brakePressed):
+                if (not eb_on) and (not self._go_prev_intent):
+                    self._go_active_t0 = now_s
+            else:
+                # 의도가 사라지면 타이머 리셋
+                self._go_active_t0 = -1.0
+
+            self._go_prev_intent = bool(intent_go_flag)
+
+            # 윈도우 내엔 launch_floor/zero_hold보다 우선해서 최소 가속을 보장
+            GO_WIN_S = 0.90
+            GO_LAUNCH_MIN_ACCEL = 0.38  # m/s^2 (0.35~0.40 권장)
+            GO_JERK_FLOOR_EFF = 1.20  # m/s^3
+            GO_POS_LIMIT_BOOST = 1.15  # +15%
+
+            go_age = (now_s - self._go_active_t0) if (self._go_active_t0 > 0.0) else -1.0
+            if (go_age >= 0.0) and (go_age <= GO_WIN_S) and (not CS.brakePressed) and (not eb_on):
+                # ① 가속 바닥 보장
+                if (not math.isfinite(actuators.accel)) or (actuators.accel < GO_LAUNCH_MIN_ACCEL):
+                    actuators.accel = GO_LAUNCH_MIN_ACCEL
+
+                # ② 상한/jerk 힌트로 바닥가속이 캡에 막히지 않게
+                try:
+                    self.LoC.pid.pos_limit = max(self.LoC.pid.pos_limit,
+                                                 GO_POS_LIMIT_BOOST * getattr(self.LoC.pid, "pos_limit", 1.0))
+                except Exception:
+                    pass
+                try:
+                    self.LoC.jerk_min = max(getattr(self.LoC, "jerk_min", 0.0), GO_JERK_FLOOR_EFF)
+                except Exception:
+                    pass
+
+                # ③ EB 해제 직후 zero-hold를 의도적으로 우회 (가속>zero_hold_plus이면 효과 ↑)
+                zero_hold_plus = 0.18
+                if actuators.accel <= zero_hold_plus:
+                    actuators.accel = zero_hold_plus + 0.02
+
             # EB 해제 직후 zero-hold 우회 게이트(브레이크 X + EB OFF 직후 0.35s)
             zero_hold_plus = 0.18
             zero_hold_window = (getattr(self, "_eb_last_end_t", -1.0) > 0.0) and ((now_s - self._eb_last_end_t) <= 0.35)
@@ -1430,15 +1487,15 @@ class Controls:
 
             # 0.8s 이상 planner-zero에 머물면 최소가속 킥 + jerk/a_pos 임시 상향
             if stall_age >= 0.80:
-                STALL_KICK_ACCEL = 0.40  # m/s^2, 최소 바닥가속
-                STALL_JERK_FLOOR = 1.20  # m/s^3, 초기 프레임 jerk 보강
-                A_POS_TEMP_BOOST = 1.20  # +20% 상한 임시 상향
-                GO_LEAD_EXTRA_BOOST = 0.10  # 리드 출발시 +10% 추가 가속 여유
+                STALL_KICK_ACCEL = 0.40  # m/s^2
+                STALL_JERK_FLOOR = 1.20  # m/s^3 (초기 프레임 안전하게)
+                A_POS_TEMP_BOOST = 1.20  # +20%
+                GO_LEAD_EXTRA_BOOST = 0.10  # 리드 출발시 +10%
 
-                # open-road 성격일 때만 외부 방어 로직 ON: '플래너-제로 + 여유'를 만족할 때 True
+                # 외부 방어 로직 플래그는 '실제 복구 상황'에서만 ON
                 self.stallDemandOpenroad = bool(planner_zero and accel_headroom and jerk_margin_ok)
 
-                # 킥 윈도우(0.9s) 동안 바닥가속 강제
+                # 킥 윈도우(0.9s) 제어(중복 킥 방지)
                 if self._stall_kick_t0 < 0.0:
                     self._stall_kick_t0 = now_s
                 kick_age = now_s - self._stall_kick_t0
@@ -1447,46 +1504,25 @@ class Controls:
                         if (not math.isfinite(actuators.accel)) or (actuators.accel < STALL_KICK_ACCEL):
                             actuators.accel = STALL_KICK_ACCEL
 
-                    # 토크/플래너 상한 임시 보강 (양가속 상한이 너무 낮아 킥이 막히는 것 방지)
+                    # 상한/jerk 힌트
                     try:
                         self.LoC.pid.pos_limit = max(self.LoC.pid.pos_limit,
                                                      A_POS_TEMP_BOOST * getattr(self.LoC.pid, "pos_limit", 1.0))
                     except Exception:
                         pass
                     try:
-                        # jerk 하한 힌트 (존재할 경우에만)
                         self.LoC.jerk_min = max(getattr(self.LoC, "jerk_min", 0.0), STALL_JERK_FLOOR)
                     except Exception:
                         pass
 
-                    # --- 리드 출발 초기 부스트(+10%) ---
-                    if lead_departing:
+                    # 리드 출발 초기 부스트(+10%)
+                    if lead_present and (v_rel > 0.0):
                         try:
                             self.LoC.pid.pos_limit = max(self.LoC.pid.pos_limit,
-                                                         (1.0 + GO_LEAD_EXTRA_BOOST) * getattr(self.LoC.pid,
-                                                                                               "pos_limit", 1.0))
+                                                         (1.0 + GO_LEAD_EXTRA_BOOST) *
+                                                         getattr(self.LoC.pid, "pos_limit", 1.0))
                         except Exception:
                             pass
-
-                # kick 0.8~0.9s 동안만
-                if self._stall_kick_t0 < 0.0:
-                    self._stall_kick_t0 = now_s
-                kick_age = now_s - self._stall_kick_t0
-                if kick_age <= 0.90:
-                    if (not CS.brakePressed):
-                        if not math.isfinite(actuators.accel) or (actuators.accel < STALL_KICK_ACCEL):
-                            actuators.accel = STALL_KICK_ACCEL
-                    # 토크/플래너 상한에 막히지 않도록 내부 상한 힌트(임시)
-                    try:
-                        self.LoC.pid.pos_limit = max(self.LoC.pid.pos_limit,
-                                                     A_POS_TEMP_BOOST * getattr(self.LoC.pid, "pos_limit", 1.0))
-                    except Exception:
-                        pass
-                    # jerk floor 힌트: LaC/LoC가 참조하는 값이 있다면 올려줌(없으면 무시)
-                    try:
-                        self.LoC.jerk_min = max(getattr(self.LoC, "jerk_min", 0.0), STALL_JERK_FLOOR)
-                    except Exception:
-                        pass
                 else:
                     # 킥 윈도우 종료
                     self._stall_kick_t0 = -1.0
