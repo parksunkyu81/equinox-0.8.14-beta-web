@@ -1176,13 +1176,21 @@ class DynamicFollow:
             path = os.path.join(EB_LOG_DIR, f"eb_events_{today}.log")
             if getattr(self, "_eb_log_path", None) != path:
                 setattr(self, "_eb_log_path", path)
+            # _KST를 _eb_log가 사용할 수 있도록 클로저에 남겨둠
+            setattr(self, "_eb_log_kst_tz", _KST)
             return path
 
         def _eb_log(event: str, now_boot: float, ctx: dict, payload: dict):
             try:
                 path = _ensure_eb_logpath()
+                # KST 타임존 획득(없으면 fallback 생성)
+                try:
+                    _KST = getattr(self, "_eb_log_kst_tz")
+                except Exception:
+                    _KST = timezone(timedelta(hours=9))
                 rec = {
-                    "ts": datetime.fromtimestamp(time.time()).isoformat(),
+                    # ★ 로그 타임스탬프를 KST 기준으로 통일
+                    "ts": datetime.now(_KST).isoformat(),
                     "boot_ts": float(now_boot),
                     "event": str(event),
                     "is_highway": bool(ctx.get("is_highway", False)),
