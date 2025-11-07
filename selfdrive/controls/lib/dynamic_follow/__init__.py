@@ -208,6 +208,10 @@ class DynamicFollow:
         self._STALL_WD_COOLDOWN_S = 0.55  # 복구 후 재ARM 억제 시간
         self._STALL_WD_PULSE_S = 0.30  # stallDemandOpenroad 펄스 길이
 
+        # --- WD 히스토리 버퍼(최근 1.2s) ---
+        self._wd_hist = []  # (t, v_ego, accel_des, pedal)
+        self._WD_RETENTION_S = 1.2  # 최근 1.2초만 본다
+
     # ---------------------------
     # [NEW] 안전 호출 래퍼(예외 보호 + 즉시 복구)
     # ---------------------------
@@ -269,6 +273,117 @@ class DynamicFollow:
             except:
                 pass
             return float(default_TR)
+
+    def _wd_monitor_openroad(self):
+        """
+        주행 중 페달/가속 의지는 충분한데 속도 상승이 지연될 때 openroad 펄스(True) 트리거.
+        - 정지/출발창(SNG)·앞차 정체·브레이크/EB 활성 시엔 트리거 금지.
+        - 쿨다운 시간(_STALL_WD_COOLDOWN_S) 동안 재트리거 방지.
+        - 펄스 길이는 기존 _STALL_WD_PULSE_S (기본 0.30s) 사용.
+        """
+        try:
+            from common.realtime import sec_since_boot
+            now = float(sec_since_boot())
+
+            # --- 신호 수집 ---
+            v_ego = float(getattr(self.car_data, "v_ego", 0.0))  # m/s
+            a_ego = float(getattr(self.car_data, "a_ego", 0.0))  # m/s^2 (있으면 참고)
+            brake = bool(getattr(self.car_data, "brake_pressed", False))
+            eb_on = bool(getattr(self, "engine_brake_active", False)) or bool(getattr(self, "force_accel_zero", False))
+            lead_on = bool(getattr(self.lead_data, "status", False))
+
+            # accel_des(플래너/로우레벨 가속 의지) 추출
+            accel_des = float(getattr(self, "accel_cmd_desired",
+                                      getattr(self, "accel_cmd_plan",
+                                              getattr(self, "accel_cmd", 0.0))))
+            # 페달 명령(정규화 0.0~1.25 가정; 없으면 0.0)
+            pedal = float(getattr(self, "comma_pedal_target",
+                                  getattr(self, "comma_pedal", 0.0)))
+
+            # --- SNG/정지/앞차 차단 게이트 ---
+            # 정지 또는 출발창(앞차 있고 저속)에서는 절대 트리거하지 않음
+            if (v_ego < 1.0) or (lead_on and v_ego < (15 / 3.6)):
+                return
+            # 브레이크 또는 EB/FZ 활성 중이면 금지
+            if brake or eb_on:
+                return
+
+            # --- 히스토리 누적 & 유지 ---
+            self._wd_hist.append((now, v_ego, accel_des, pedal))
+            cutoff = now - float(getattr(self, "_WD_RETENTION_S", 1.2))
+            self._wd_hist = [(t, v, a, p) for (t, v, a, p) in self._wd_hist if t >= cutoff]
+            if len(self._wd_hist) < 3:
+                return  # 데이터가 아직 부족
+
+            t0, v0, _, _ = self._wd_hist[0]
+            tN, vN, _, _ = self._wd_hist[-1]
+            dt = max(1e-3, tN - t0)
+            dv = vN - v0  # m/s
+            v_kph = vN * 3.6
+
+            # --- 트리거 조건 설정 ---
+            # 1) 주행 중(≥10 km/h)이고
+            moving_enough = (v_kph >= 10.0)
+
+            # 2) 페달/가속 의지 높음(최근 샘플의 ≥60%에서 조건 만족)
+            #    - pedal >= 1.0 (원하신 임계) 또는 accel_des >= 0.08 m/s^2
+            sample_cnt = len(self._wd_hist)
+            demand_cnt = sum(1 for (_, _, a, p) in self._wd_hist if (p >= 1.0) or (a >= 0.08))
+            high_demand = (demand_cnt >= int(0.6 * sample_cnt))
+
+            # 3) 속도 상승이 미미함(최근 1.2s 동안 dv < 0.35 m/s ≈ +1.26 km/h)
+            poor_gain = (dv < 0.35)
+
+            # 4) 앞차가 사실상 막는 상황은 제외(있다면 보수적으로 차단)
+            #    - 아주 근접/거의 정지 등 더 많은 컨텍스트가 있으면 보강 가능
+            #    (리드 상세신호가 없으면 lead_on만으로 차단은 하지 않음)
+            lead_block = False
+            try:
+                x_lead = float(getattr(self.lead_data, "x_lead", 9e9) or 9e9)
+                v_lead = float(getattr(self.lead_data, "v_lead", vN) or vN)
+                lead_block = lead_on and ((x_lead < 6.0 and v_lead < 0.3) or (x_lead < 3.0))
+            except Exception:
+                pass
+
+            # --- 쿨다운 체크 ---
+            cool_until = float(getattr(self, "_stall_wd_cool_until", -1.0))
+            if (cool_until > 0.0) and (now < cool_until):
+                return
+
+            # --- 최종 트리거 ---
+            if moving_enough and high_demand and poor_gain and (not lead_block):
+                # 펄스 세팅 (기존 타임아웃 로직이 처리)
+                self._stall_openroad_pulse_t0 = now
+                self.stallDemandOpenroad = True
+                # 재트리거 쿨다운
+                cooldown_s = float(getattr(self, "_STALL_WD_COOLDOWN_S", 0.55))
+                self._stall_wd_cool_until = now + cooldown_s
+
+                # (선택) 간단 로깅
+                try:
+                    import os, json
+                    from datetime import datetime, timezone, timedelta
+                    KST = timezone(timedelta(hours=9))
+                    d = "/data/openpilot/eb_logs"
+                    os.makedirs(d, exist_ok=True)
+                    rec = {
+                        "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                        "event": "WD_OPENROAD_PULSE",
+                        "v_kph": round(v_kph, 1),
+                        "dv_mps": round(dv, 3),
+                        "demand_ratio": round(demand_cnt / max(1, sample_cnt), 2),
+                        "pedal_last": round(pedal, 3),
+                        "accel_des_last": round(accel_des, 3),
+                        "lead_on": bool(lead_on),
+                    }
+                    with open(os.path.join(d, "wd_events.jsonl"), "a", encoding="utf-8") as f:
+                        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                except Exception:
+                    pass
+
+        except Exception:
+            # 어떤 예외도 워치독 자체에는 영향 없게 무시
+            pass
 
     # ---------------------------
     # EB 전역 ON/OFF 파라미터 체크
@@ -458,6 +573,9 @@ class DynamicFollow:
         self._get_live_params()
         self._update_car(CS)
         self._get_profiles()
+
+        # --- 워치독: 페달/가속 의지 vs 실제 속도 상승 감시 ---
+        self._wd_monitor_openroad()
 
         # 운전자 성향 갱신
         self._update_driver_style(CS)
