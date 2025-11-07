@@ -136,9 +136,6 @@ input[type="range"] {
 #adv_filters_section { display: block !important; }
 #distanceAdvanceRatio_slider { pointer-events: auto; }
 
-/* ▼▼▼ 가속 부스트 슬라이더 드래그 가능 ▼▼▼ */
-#accelBoost_slider { pointer-events: auto; }
-
 .slider-row {
   display:flex; align-items:center; gap:10px; margin-top:6px;
 }
@@ -221,33 +218,6 @@ input, select, textarea, button {
     </select>
   </div>
   <div class="small">* 높을수록 엔진브레이크 개입이 더 빠르고 적극적</div>
-</div>
-
-
-<div class="section-box">
-  <div class="header-inline">
-    <h2 style="margin:0;">가속 부스트 (-20% ~ +20%)</h2>
-    <span id="accelBoost_value" class="inline-select value-right" style="font-weight:700;">0%</span>
-  </div>
-
-  <div class="slider-row">
-    <button id="accelBoost_minus" type="button" class="step-btn" aria-label="가속 부스트 -1%">−</button>
-    <input
-      type="range"
-      id="accelBoost_slider"
-      min="-20"
-      max="20"
-      step="1"
-      aria-label="가속 부스트 (-20% ~ +20%)"
-    >
-    <button id="accelBoost_plus" type="button" class="step-btn" aria-label="가속 부스트 +1%">+</button>
-  </div>
-
-  <!-- <div class="small">* 가속 응답 (음수=차분, 양수=민첩)</div> -->
-  <div style="font-size:14px; display:flex; justify-content:space-between;">
-      <span style="color:red;">-20%: 매우 차분</span>
-      <span style="color:green;">+20%: 매우 민첩</span>
-  </div>
 </div>
 
 <div class="section-box">
@@ -410,10 +380,6 @@ const LOCAL_TIMEOUT_MS = 1200;
 const REMOTE_TIMEOUT_MS = 3000;
 const DECISION_POLL_MS_VISIBLE = DECISION_POLL_MS;
 const ROAD_POLL_MS_VISIBLE     = ROAD_POLL_MS;
-
-// 가속부스트 범위(확장)
-const ACCELBOOST_MIN = -20;
-const ACCELBOOST_MAX =  20;
 
 // ===== 옵션/프로파일 정의 =====
 const DIST_OPTIONS = ["LONG","MEDIUM","SHORT","AUTO"];
@@ -743,33 +709,6 @@ function toMeters(v){
   return num; // 혹시 모를 다른 케이스
 }
 
-// ▼▼▼ (통합) 가속 부스트 UI/값 헬퍼
-function setAccelBoostUI(v){
-  const el = document.getElementById('accelBoost_slider');
-  const lab = document.getElementById('accelBoost_value');
-  const val = clampInt(v, ACCELBOOST_MIN, ACCELBOOST_MAX);
-  if (el){ el.value = String(val); colorizeSlider(el); }
-  if (lab){ lab.textContent = (val > 0 ? `+${val}%` : `${val}%`); }
-}
-
-// ▼▼▼ (통합) 부스트 읽기: 슬라이더 기준 / 로컬스토리지 폴백
-function getAccelBoostPercent(){
-  const el = document.getElementById("accelBoost_slider");
-  if (el) {
-    const n = parseInt(el.value, 10);
-    if (Number.isFinite(n)) return clampInt(n, ACCELBOOST_MIN, ACCELBOOST_MAX);
-  }
-  let ls = NaN;
-  try { ls = parseInt(localStorage.getItem('accelBoost') ?? '', 10); } catch(_){}
-  return Number.isFinite(ls) ? clampInt(ls, ACCELBOOST_MIN, ACCELBOOST_MAX) : 0;
-}
-
-function pickAccelBoost(d){
-  const raw = d?.accelBoost ?? d?.AccelBoost ?? d?.accel_boost ?? 0;
-  const n = Number(raw);
-  return Number.isFinite(n) ? clampInt(Math.round(n), ACCELBOOST_MIN, ACCELBOOST_MAX) : 0;
-}
-
 function colorizeSlider(el){
   if (!el) return;
   const min = parseFloat(el.min), max = parseFloat(el.max);
@@ -816,30 +755,6 @@ function getCongCode(){
   return Number.isFinite(n) ? clamp(n, 0, 4) : null;
 }
 
-function effectiveBoost(accelProfile){
-  const raw = clampInt(getAccelBoostPercent(), -15, 15);
-  const prof = normalize(accelProfile);
-  const speedKph = (latestGpsData && typeof latestGpsData.speed === 'number') ? latestGpsData.speed : null;
-  const cong = getCongCode();
-
-  const byProfile = (prof === 'SPORT') ? 15 : (prof === 'NORMAL') ? 10 : 10;
-
-  let bySpeed = 10;
-  if (speedKph != null){
-    bySpeed = (speedKph < 20) ? 5 : (speedKph < 60 ? 10 : 15);
-  }
-
-  let byCong = 10;
-  if (cong != null){
-    byCong = (cong >= 3) ? 5 : (cong === 2 ? 10 : (cong === 1 ? 15 : 10));
-  }
-
-  const capPos = Math.min(byProfile, bySpeed, byCong);
-  const capNeg = -capPos; // 대칭 게이팅
-
-  return raw >= 0 ? Math.min(raw, capPos) : Math.max(raw, capNeg);
-}
-
 function refreshDriverSlidersColor(){
   colorizeSlider(document.getElementById('brake_slider'));
   colorizeSlider(document.getElementById('accel_slider'));
@@ -880,40 +795,9 @@ async function maybeAutoHealthCheck(){
   }catch(_){}
 }
 
-// === (통합) 부스트 오버레이: –15%~+15% 대칭 반영 ===
-function withBoostOverlay(t, accelProfile, useEffective = false) {
-  if (!t) return t;
-
-  const rawBoost = useEffective ? effectiveBoost(accelProfile) : getAccelBoostPercent();
-
-  // -15%~+15% → -3~+3 스텝 (5% 단위)
-  const steps = Math.round(clampInt(rawBoost, -15, 15) / 5);
-
-  const out = { ...t };
-  const aBase = parseFloat(out.AgilityBump) || 0;
-  const gBase = parseFloat(out.GlideAggressiveness) || 0;
-  const jBase = parseFloat(out.JerkLimit) || 0;
-
-  // 스텝당 증감(대칭): +면 민첩↑, -면 차분↑
-  const a = clamp(aBase + 0.01 * steps, 0.00, 0.10);
-  const g = clamp(gBase - 0.10 * steps, 0.00, 1.00);
-  const j = clamp(jBase + 0.30 * steps, 1.00, 5.00);
-
-  // 프로필별 하한/상한 캡
-  const nonSport = normalize(accelProfile) !== 'SPORT';
-  const glideMin = nonSport ? 0.10 : 0.00;
-  const jerkMax  = nonSport ? 4.30 : 5.00;
-
-  out.AgilityBump         = a.toFixed(2);
-  out.GlideAggressiveness = Math.max(glideMin, g).toFixed(2);
-  out.JerkLimit           = Math.min(jerkMax, j).toFixed(2);
-  return out;
-}
-
 function applyAccelTuningForProfile(accelProfile, { persist = true } = {}){
   let t = computeTuningForProfile(accelProfile);
   if (!t) return;
-  t = withBoostOverlay(t, accelProfile);
   setSelectValue("agility_select_adv", t.AgilityBump);
   setSelectValue("glide_select_adv",   t.GlideAggressiveness);
   setSelectValue("jerk_select_adv",    t.JerkLimit);
@@ -933,22 +817,18 @@ function getCurrentState(){
 let saveTimer = null;
 async function saveCurrentState(profileName){
   const state = getCurrentState();
-  const accelBoost = getAccelBoostPercent();
-
   try {
     localStorage.setItem('currentProfile', profileName);
-    localStorage.setItem('accelBoost', String(accelBoost));
   } catch(_) {}
 
   if (!shouldPersist()) return;
 
-  const jsonBody = { currentProfile: profileName, ...state, accelBoost };
+  const jsonBody = { currentProfile: profileName, ...state };
   const paramsBody = {
     AccelControl: state.accelProfile,
     DynamicTRGap: state.distanceProfile,
     minTR:        state.minTR,
-    globalDfMod:  state.globalDfMod,
-    AccelBoost:   accelBoost
+    globalDfMod:  state.globalDfMod
   };
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async ()=>{
@@ -1461,7 +1341,6 @@ function toFixed1Str(v){
 function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null){
   const detailsDiv = document.getElementById("profile_details");
 
-  const accelBoostVal = getAccelBoostPercent();
   const agilityVal = document.getElementById("agility_select_adv")?.value ?? "-";
   const glideVal   = document.getElementById("glide_select_adv")?.value ?? "-";
   const jerkVal    = document.getElementById("jerk_select_adv")?.value ?? "-";
@@ -1484,8 +1363,7 @@ function updateProfileDetails(profileName, state, gpsData=null, gpsErrorMsg=null
     <strong style="color:orange;">프로파일:</strong> <span id="profile_name">${PROFILE_NAMES[profileName] || "커스텀"}</span><br>
     <strong style="color:orange;">Distance Profile:</strong> <span id="profile_distance" style="color:#fff;">${state.distanceProfile}</span> &nbsp;
     <strong style="color:orange;">Advance:</strong> <span id="profile_dar" style="color:#fff;">0%</span><br>
-    <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel" style="color:#fff;">${state.accelProfile}</span>
-    <strong style="color:orange;">Accel Boost:</strong> <span id="profile_accelboost" style="color:#fff;">${signedPercent(accelBoostVal)}</span><br>
+    <strong style="color:orange;">Accel Profile:</strong> <span id="profile_accel" style="color:#fff;">${state.accelProfile}</span><br>
     <strong style="color:orange;">Min TR:</strong> <span id="profile_minTR" style="color:#fff;">${state.minTR}</span> &nbsp;
     <strong style="color:orange;">TR Safety Scale:</strong> <span id="profile_dfmod" style="color:#fff;">${state.globalDfMod}</span><br>
     <strong style="color:orange;">Filters:</strong>
@@ -1731,58 +1609,6 @@ function updateApplyButtonEnabled(){
   btn.setAttribute("aria-disabled", String(!ok));
   btn.title = ok ? "" : "티맵 프로파일에서만, 근거 데이터가 있을 때 사용 가능합니다.";
 }
-
-// ▼▼▼ (통합) 슬라이더 바인딩
-let accelBoostBound = false;
-function bindAccelBoost(){
-  if (accelBoostBound) return;
-  const el = document.getElementById("accelBoost_slider");
-  if (!el) return;
-  accelBoostBound = true;
-
-  // 드래그 중 실시간 미리보기(UI/튜닝 프리뷰)
-  el.addEventListener("input", () => {
-    const v = clampInt(el.value, -15, 15);
-    setAccelBoostUI(v);
-    applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: false });
-    updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
-  });
-
-  // 손 뗐을 때 저장 & 파라미터 반영
-  el.addEventListener("change", async ()=>{
-    const val = clampInt(el.value, -15, 15);
-    const state = getCurrentState();
-    const profileKey = getSelectedProfileKey();
-
-    const body = {
-      AccelControl:  state.accelProfile,
-      DynamicTRGap:  state.distanceProfile,
-      minTR:         state.minTR,
-      globalDfMod:   state.globalDfMod,
-      AccelBoost:    val
-    };
-
-    if (shouldPersist()){
-      await postParamsMerge(body);
-      try {
-        await fetch("/update_json", {
-          method: "POST",
-          headers: { "Content-Type":"application/json" },
-          body: JSON.stringify({ accelBoost: val, currentProfile: profileKey })
-        });
-      } catch(_) {}
-    }
-
-    try {
-      localStorage.setItem('accelBoost', String(val));
-      localStorage.setItem('currentProfile', profileKey);
-    } catch(_) {}
-
-    applyAccelTuningForProfile(getCurrentState().accelProfile, { persist: shouldPersist() });
-    updateProfileDetails(getSelectedProfileKey(), getCurrentState(), latestGpsData);
-  });
-}
-
 
 function stepSlider(el, delta, min, max, onChange){
   if (!el) return;
@@ -2265,7 +2091,6 @@ async function adv_saveParams(){
   const jerk    = document.getElementById("jerk_select_adv")?.value;
 
   const state = getCurrentState();
-  const boost = getAccelBoostPercent();
 
   const body = {
     AgilityBump:         agility,
@@ -2274,8 +2099,7 @@ async function adv_saveParams(){
     AccelControl:  state.accelProfile,
     DynamicTRGap:  state.distanceProfile,
     minTR:         state.minTR,
-    globalDfMod:   state.globalDfMod,
-    AccelBoost:    boost
+    globalDfMod:   state.globalDfMod
   };
   try { await postParamsMerge(body); } catch(_){}
   refreshFilterBadges();
@@ -2467,15 +2291,13 @@ window.addEventListener('beforeunload', ()=>{
   stopBackgroundWorker();
 });
 
+
 const PARAM_ALLOWED = new Set([
   'AccelControl','DynamicTRGap','minTR','globalDfMod',
-  'AccelBoost','AgilityBump','GlideAggressiveness','JerkLimit',
+  'AgilityBump','GlideAggressiveness','JerkLimit',
   'DistanceAdvanceRatio'
 ]);
 const PARAM_ALIAS = {
-  accelboost: 'AccelBoost',
-  accelBoost: 'AccelBoost',
-  AccelBoost: 'AccelBoost',
   globaldfmod: 'globalDfMod',
   global_df_mod: 'globalDfMod',
   global_df: 'globalDfMod',
@@ -2491,7 +2313,6 @@ function sanitizeParamsPayload(obj){
     const normKey = PARAM_ALIAS[k] || k;
     if (!PARAM_ALLOWED.has(normKey)) return;
     let val = v;
-    if (normKey === 'AccelBoost') val = clampInt(parseInt(v,10)||0, ACCELBOOST_MIN, ACCELBOOST_MAX);
     if (normKey === 'minTR' || normKey === 'globalDfMod'
         || normKey === 'AgilityBump' || normKey === 'GlideAggressiveness'
         || normKey === 'JerkLimit') {
@@ -2615,11 +2436,7 @@ async function onLoad(){
       setDistanceAdvanceRatioUI(0);
     }
 
-    // 부스트 초기화(서버 → 로컬 폴백), 슬라이더/라벨 컬러 반영
     if (params){
-      const boost = pickAccelBoost(params);
-      setAccelBoostUI(boost);
-      try { localStorage.setItem('accelBoost', String(boost)); } catch(_){}
       if ('AgilityBump' in params)         snapToExistingOption('agility_select_adv', params.AgilityBump, 2);
       if ('GlideAggressiveness' in params) snapToExistingOption('glide_select_adv',   params.GlideAggressiveness, 2);
       if ('JerkLimit' in params)           snapToExistingOption('jerk_select_adv',    params.JerkLimit, 2);
@@ -2649,12 +2466,7 @@ async function onLoad(){
         updateProfileDetails("tmap", state, latestGpsData);
         restoreCachedDecision();
       }
-    } else {
-      const lb = parseInt(localStorage.getItem('accelBoost')||'0',10);
-      setAccelBoostUI(Number.isFinite(lb) ? lb : 0);
     }
-
-    bindAccelBoost();
     bindDistanceAdvanceRatio();
 
     switchPollingForVisibility();
