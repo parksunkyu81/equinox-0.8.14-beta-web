@@ -682,12 +682,16 @@ class Controls:
             dominant = "brake_active"
         elif zero_hold_gate:
             dominant = "zero_hold_gate"
+            self.stallDemandOpenroad = True
         elif jerk_cap:
             dominant = "jerk_cap"
+            self.stallDemandOpenroad = True
         elif a_pos_cap:
             dominant = "a_pos_cap"
+            self.stallDemandOpenroad = True
         elif tr_bias_limit:
             dominant = "tr_bias_limit"
+            self.stallDemandOpenroad = True
         elif eb_resume_floor_hit:
             dominant = "eb_resume_floor"
         elif launch_floor_hit:
@@ -697,8 +701,10 @@ class Controls:
             dominant = "under_speed_assist"
         elif eb_soft:
             dominant = "eb_soft"
+            self.stallDemandOpenroad = True
         elif lead_pressure:
             dominant = "lead_pressure"
+            self.stallDemandOpenroad = True
         else:
             dominant = "unknown"
 
