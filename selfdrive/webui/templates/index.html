@@ -238,7 +238,7 @@ input, select, textarea, button {
   </div>
 </div>
 
-<div class="section-box" id="dar_section">
+<div class="section-box" id="dar_section" style="display:none;">
   <div class="header-inline">
     <h2 style="margin:0;">거리 선행 조정 (-20% ~ +20%)</h2>
     <span id="dar_value" class="value-right" style="font-weight:700;">0%</span>
@@ -1822,10 +1822,9 @@ function cancelTrafficFetches(){
   try { decisionAbortFns.forEach(fn => { try{ fn && fn(); }catch(_){ } }); } catch(_){}
   decisionAbortFns = [];
 }
-// DAR은 항상 보이게(프로파일과 무관)
-function toggleDARUI(_show){
+function toggleDARUI(show){
   const sec = document.getElementById('dar_section');
-  if (sec) sec.style.display = '';
+  if (sec) sec.style.display = show ? '' : 'none';
 }
 function toggleTmapUI(show){
   const sec = getTmapSection();
