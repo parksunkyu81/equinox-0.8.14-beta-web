@@ -692,6 +692,7 @@ class Controls:
             dominant = "eb_resume_floor"
         elif launch_floor_hit:
             dominant = "launch_floor"
+            self.stallDemandOpenroad = True
         elif under_asst_gate:
             dominant = "under_speed_assist"
         elif eb_soft:
