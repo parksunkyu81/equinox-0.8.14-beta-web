@@ -126,9 +126,7 @@ class DynamicFollow:
             'roadLimitSpeed',          # isHighway, 속도제한
             'liveLocationKalman',      # pitch(grade) 등
             'liveParameters',          # roadGrade 등
-            'modelV2', 'lateralPlan',  # 곡률
-            'trafficState', 'trafficEvents',
-            'trafficModel', 'tmapTraffic'
+            'modelV2', 'lateralPlan'   # 곡률
         ])
 
         # --- DF 이벤트 스케일러 상태 (기본값 튜닝) --- (20250922)
@@ -1176,8 +1174,6 @@ class DynamicFollow:
             path = os.path.join(EB_LOG_DIR, f"eb_events_{today}.log")
             if getattr(self, "_eb_log_path", None) != path:
                 setattr(self, "_eb_log_path", path)
-            # _KST를 _eb_log가 사용할 수 있도록 클로저에 남겨둠
-            setattr(self, "_eb_log_kst_tz", _KST)
             return path
 
         def _eb_log(event: str, now_boot: float, ctx: dict, payload: dict):
@@ -1189,8 +1185,7 @@ class DynamicFollow:
                 except Exception:
                     _KST = timezone(timedelta(hours=9))
                 rec = {
-                    # ★ 로그 타임스탬프를 KST 기준으로 통일
-                    "ts": datetime.now(_KST).isoformat(),
+                    "ts": datetime.fromtimestamp(time.time()).isoformat(),
                     "boot_ts": float(now_boot),
                     "event": str(event),
                     "is_highway": bool(ctx.get("is_highway", False)),
