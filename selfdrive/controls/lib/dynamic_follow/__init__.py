@@ -537,11 +537,6 @@ class DynamicFollow:
             dat.dynamicFollowData.brakeBias = bb
             dat.dynamicFollowData.accelBias = ab
             dat.dynamicFollowData.stallDemandOpenroad = bool(self.stallDemandOpenroad)   # 최후 콤마 페달 원복(2025-10-31)
-            # 출발 가속 부스트(외부에서 accel *= goLaunchGain)
-            try:
-                dat.dynamicFollowData.goLaunchGain = float(getattr(self, "go_launch_gain", 1.0))
-            except Exception:
-                dat.dynamicFollowData.goLaunchGain = 1.0
 
             try:
                 self.pm.send('dynamicFollowData', dat)
