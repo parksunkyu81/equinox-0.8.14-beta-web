@@ -661,6 +661,13 @@ class Controls:
         # --- launch_floor 완화 게이트(의도/여유가 있으면 launch_floor로 라벨링하지 않음) ---
         # 이 함수 스코프 안에는 intent/여유 신호가 직접 없으므로, 보수적으로 추정:
         #  - jerk 여유, a_pos 여유, EB-Resume 해제 상태에서 after_gain이 바닥 근처라면 '출발 의도'로 취급
+
+        import math
+
+        finite_ok = all(
+            math.isfinite(v) for v in (jerk_max, jerk_floor, a_pos_max, scaled_accel, EB_RESUME_FLOOR, zero_hold_plus)
+        )
+
         _relaxed_launch = (
                 (jerk_max - jerk_floor) >= 0.05 and
                 (a_pos_max >= 1.30) and
@@ -675,10 +682,10 @@ class Controls:
             dominant = "brake_active"
         elif zero_hold_gate:
             dominant = "zero_hold_gate"
-        elif a_pos_cap:
-            dominant = "a_pos_cap"
         elif jerk_cap:
             dominant = "jerk_cap"
+        elif a_pos_cap:
+            dominant = "a_pos_cap"
         elif tr_bias_limit:
             dominant = "tr_bias_limit"
         elif eb_resume_floor_hit:
