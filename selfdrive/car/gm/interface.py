@@ -42,6 +42,12 @@ class CarInterface(CarInterfaceBase):
 
         self.controlsState = dat.controlsState
 
+        # --- UI 페달 플래시 상태( stallDemandOpenroad 펄스 시 0↔130% 토글 ) ---
+        self._stall_ui_flash_until = 0.0   # 플래시 종료 시각(sec_since_boot)
+        self._stall_ui_flash_period = 0.18 # 토글 주기(초). 0.15~0.20 권장
+        self._stall_ui_last_phase = -1     # 중복 put 방지
+
+
     @staticmethod
     def get_pid_accel_limits(CP, current_speed, cruise_speed):
        params = CarControllerParams(CP)
@@ -380,6 +386,11 @@ class CarInterface(CarInterfaceBase):
         now_t = messaging.core.sec_since_boot() if hasattr(messaging, "core") else 0.0
         cooldown_ok = (now_t - getattr(self, "_stall_kick_last_t", 0.0) >= 0.8)
 
+        # --- UI 페달 플래시: 상승엣지에서 1.2s 예약 ---
+        if stall_rising:
+            self._stall_ui_flash_until = max(self._stall_ui_flash_until, now_t + 1.2)
+            self._stall_ui_last_phase = -1  # 위상 초기화
+
         if stall_rising and cruise_ready and cooldown_ok:
           # 한 프레임 안에서 강제 토글(재-arming)
           self.CS.adaptive_Cruise = False
@@ -393,6 +404,45 @@ class CarInterface(CarInterfaceBase):
             pass
 
         self._stall_prev_flag = stall_flag
+
+        # --- UI 페달 플래시 출력(0%↔130%) ---
+        try:
+            if now_t < float(self._stall_ui_flash_until):
+                # 위상 계산: 주기별 0/1 토글
+                period = float(getattr(self, "_stall_ui_flash_period", 0.18))
+                phase = int((now_t / max(1e-3, period))) % 2
+                # 바뀔 때만 갱신(Params/controlsState 덜 때리기)
+                if phase != int(getattr(self, "_stall_ui_last_phase", -1)):
+                    self._stall_ui_last_phase = phase
+                    pct = 130 if phase == 1 else 0
+
+                    # ① controlsState에 바로 박기(필드가 capnp에 있으면 UI가 즉시 반영)
+                    try:
+                        # 새 controlsState 메시지 객체는 위쪽에서 dat = messaging.new_message('controlsState')로 생성됨
+                        dat.controlsState.commaPedalTargetPct = int(pct)
+                    except Exception:
+                        pass
+
+                    # ② Fallback: Params로도 흘려 UI(Web/Overlay)가 읽어 쓸 수 있게
+                    try:
+                        Params().put("UIFlashPedalPct", str(int(pct)))
+                    except Exception:
+                        pass
+            else:
+                # 종료 시 한 번 0으로 정리
+                if getattr(self, "_stall_ui_last_phase", -1) != -1:
+                    try:
+                        dat.controlsState.commaPedalTargetPct = 0
+                    except Exception:
+                        pass
+                    try:
+                        Params().put("UIFlashPedalPct", "0")
+                    except Exception:
+                        pass
+                    self._stall_ui_last_phase = -1
+        except Exception:
+            pass
+
         # ------------------------------------------------------------
 
         ret.events = events.to_msg()
