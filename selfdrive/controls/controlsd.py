@@ -1309,6 +1309,27 @@ class Controls:
 
             actuators.accel = acc
 
+            # --- helper margins for planner-zero detection & lead departure ---
+            # a_pos_max: 방금 위에서 받아온 PID 가속 상한
+            try:
+                a_pos_max = float(pid_accel_limits[1])
+            except Exception:
+                a_pos_max = 1.6
+
+            # jerk 여유: LoC에 노출된 값이 있으면 사용, 없으면 안전 기본값
+            jerk_floor = getattr(self.LoC, "jerk_min", 1.0)
+            jerk_max = getattr(self.LoC, "jerk_max", 1.5)
+            jerk_margin_ok = ((jerk_max - jerk_floor) >= 0.05)
+            accel_headroom = (a_pos_max >= 1.30)
+
+            # 현재 가속 명령이 사실상 0인지 (플래너-제로 근접)
+            near_zero_accel = (-0.02 <= float(actuators.accel) <= 0.02)
+            planner_zero = (near_zero_accel and accel_headroom and jerk_margin_ok)
+
+            # 저속 브레이크 중 울컥 방지: 12 km/h 이하에서 브레이크 들어오면 +가속 금지
+            if CS.brakePressed and (CS.vEgo * CV.MS_TO_KPH <= 12.0):
+                actuators.accel = min(0.0, float(actuators.accel))
+
             # ---------- STALL/PLANNER-ZERO RECOVERY (open-road) ----------
             # 조건: 브레이크 X, EB X, 플래너 가속 ~0, 도로 여건이 GO 쪽(리드 출발/언더/리드 v_rel>0)
             if not getattr(self, "_stall_guard_inited", False):
@@ -1386,6 +1407,8 @@ class Controls:
             except Exception:
                 pass
 
+            lead_departing = bool(lead_present and (v_rel > 0.0))
+
             city_launch_window = (CS.vEgo * CV.MS_TO_KPH) <= 15.0
             intent_go_flag = (lead_present and (v_rel > 0.0)) or city_launch_window
 
@@ -1407,11 +1430,43 @@ class Controls:
 
             # 0.8s 이상 planner-zero에 머물면 최소가속 킥 + jerk/a_pos 임시 상향
             if stall_age >= 0.80:
-                STALL_KICK_ACCEL = 0.40  # m/s^2
-                STALL_JERK_FLOOR = 1.20  # m/s^3 (초기 프레임 안전하게)
-                A_POS_TEMP_BOOST = 1.20  # +20%
-                # 외부 방어 로직용 플래그를 명확히 ON
-                self.stallDemandOpenroad = True
+                STALL_KICK_ACCEL = 0.40  # m/s^2, 최소 바닥가속
+                STALL_JERK_FLOOR = 1.20  # m/s^3, 초기 프레임 jerk 보강
+                A_POS_TEMP_BOOST = 1.20  # +20% 상한 임시 상향
+                GO_LEAD_EXTRA_BOOST = 0.10  # 리드 출발시 +10% 추가 가속 여유
+
+                # open-road 성격일 때만 외부 방어 로직 ON: '플래너-제로 + 여유'를 만족할 때 True
+                self.stallDemandOpenroad = bool(planner_zero and accel_headroom and jerk_margin_ok)
+
+                # 킥 윈도우(0.9s) 동안 바닥가속 강제
+                if self._stall_kick_t0 < 0.0:
+                    self._stall_kick_t0 = now_s
+                kick_age = now_s - self._stall_kick_t0
+                if kick_age <= 0.90:
+                    if not CS.brakePressed:
+                        if (not math.isfinite(actuators.accel)) or (actuators.accel < STALL_KICK_ACCEL):
+                            actuators.accel = STALL_KICK_ACCEL
+
+                    # 토크/플래너 상한 임시 보강 (양가속 상한이 너무 낮아 킥이 막히는 것 방지)
+                    try:
+                        self.LoC.pid.pos_limit = max(self.LoC.pid.pos_limit,
+                                                     A_POS_TEMP_BOOST * getattr(self.LoC.pid, "pos_limit", 1.0))
+                    except Exception:
+                        pass
+                    try:
+                        # jerk 하한 힌트 (존재할 경우에만)
+                        self.LoC.jerk_min = max(getattr(self.LoC, "jerk_min", 0.0), STALL_JERK_FLOOR)
+                    except Exception:
+                        pass
+
+                    # --- 리드 출발 초기 부스트(+10%) ---
+                    if lead_departing:
+                        try:
+                            self.LoC.pid.pos_limit = max(self.LoC.pid.pos_limit,
+                                                         (1.0 + GO_LEAD_EXTRA_BOOST) * getattr(self.LoC.pid,
+                                                                                               "pos_limit", 1.0))
+                        except Exception:
+                            pass
 
                 # kick 0.8~0.9s 동안만
                 if self._stall_kick_t0 < 0.0:
