@@ -342,13 +342,6 @@ def _compute_driver_feel():
     p = load_params()
 
     # ---- Params(문자열 섞여 있으니 안전 파싱) ----
-    accel_mode = str(p.get("AccelControl", "NORMAL")).upper()
-    try: accel_boost = int(str(p.get("accelBoost", 0)))
-    except Exception: accel_boost = 0
-    try:
-        accel_boost_pct = _get_user_boost_pct()
-    except:
-        accel_boost_pct = 0
     try: glide = float(p.get("GlideAggressiveness", 0.5))
     except Exception: glide = 0.5
     try: agility = float(p.get("AgilityBump", 0.02))
@@ -366,10 +359,12 @@ def _compute_driver_feel():
     bS = _clamp01(DRIVER_PROFILE.get("brake_sens", 0.5))
     brake_score = _clamp01(BRAKE_METRICS.get("score", 0.0))
 
+    accel_mode = str(p.get("AccelControl", "NORMAL")).upper()
+
     # ---- 지표 구성 (0~1) ----
     accel_from_mode  = {"ECO":0.25, "NORMAL":0.50, "SPORT":0.80, "TRAFFIC":0.40}.get(accel_mode, 0.50)
-    accel_from_boost = _scale_01(accel_boost_pct, -15, +15)
-    accel_index = (0.40 * aS + 0.40 * accel_from_mode + 0.20 * accel_from_boost)
+    # accelBoost 제거: 운전자 성향과 모드만 반영
+    accel_index = (0.50 * aS + 0.50 * accel_from_mode)
 
     brake_from_gdf   = _scale_01(gdf, 1.00, ABS_GDF_MAX)        # 강한 제동 성향
     brake_from_mintr = _scale_01(mintr, 1.00, ABS_MINTR_MAX)    # 넉넉한 차간 성향
@@ -409,7 +404,6 @@ def _compute_driver_feel():
         },
         "basis": {
             "accel_mode": accel_mode,
-            "accel_boost": accel_boost,
             "glide": glide,
             "agility": agility,
             "jerk": jerk,
@@ -655,7 +649,7 @@ PARAMS_WHITELIST = {
     "AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
     "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
     "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
-    "EngineBrakeLevel","DistanceAdvanceRatio", "AccelBoost",
+    "EngineBrakeLevel","DistanceAdvanceRatio",
 }
 
 def put_param_safe(key: str, value) -> bool:
@@ -681,7 +675,6 @@ DEFAULTS = {
     "DynamicTRGap":  "AUTO",
     "minTR":         "1.0",
     "globalDfMod":   "1.0",
-    "accelBoost":    0,       # 0 / 5 / 10 / 15 / 20
     "AgilityBump":         "0.00",  # 0.00 ~ 0.10
     "GlideAggressiveness": "0.50",  # 0.00 ~ 1.00
     "JerkLimit":           "2.50",  # m/s^3, >= 0
@@ -755,16 +748,6 @@ def _clamp01(x):
     return x
 
 def _lerp(a, b, t): return a + (b - a) * _clamp01(t)
-
-def _get_user_boost_pct():
-    """항상 퍼센트(–20~+20)로 반환. 이제 accelBoost를 부호 허용으로 직독."""
-    p = load_params()
-    try:
-        v = int(float(p.get("accelBoost", 0)))
-    except Exception:
-        v = 0
-    return max(-20, min(20, v))
-
 
 def set_last_gps(lat, lon, speed, heading=None):  # ★ heading 인자 추가
     """딕셔너리 '재할당' 대신 '키 갱신'만 수행(스레드 안전)."""
@@ -2436,10 +2419,7 @@ def decide_params_from_traffic(tr):
     ped = {
         "GlideAggressiveness": f"{glide:.2f}",
         "JerkLimit":           f"{jerk:.2f}",
-        "AgilityBump":         f"{agility:.2f}",
-        "boostSuggestedPct":   0,
-        "boostUserPct":        0,
-        "boostEffectivePct":   0
+        "AgilityBump":         f"{agility:.2f}"
     }
 
     # -------------------- dyntr --------------------
@@ -2494,8 +2474,7 @@ def decide_params_from_traffic(tr):
             "glideBase":  round(glide_base,2) if 'glide_base' in locals() else None,
             "jerkBase":   round(jerk_base,2)  if 'jerk_base' in locals() else None,
             "spoolAdj":   (12.0 <= v_kph <= 35.0),
-        },
-        "boost":             {"suggestedPct": 0, "userPct": 0, "effectivePct": 0}
+        }
     }
 
     good_cong  = basis["congestion"] in ("원활","서행","지체","정체")
@@ -2624,21 +2603,7 @@ def _compute_pedal_overrides():
         "df_bias": df_bias,
         "mintr_bias": mintr_bias,
 
-        # ★ 새 추천 필드(단계 없음)
-        "boostSuggestedPct": boost_suggest_pct,
     }
-
-def _accel_scale_from_pct(pct: int) -> float:
-    """
-    –20..+20 -> 0.75..1.25 (±25%) 선형 매핑.
-    이 값을 컨트롤러에서 가속 명령에 곱해 사용.
-    """
-    try:
-        p = int(pct)
-    except Exception:
-        p = 0
-    p = max(-20, min(20, p))
-    return 1.0 + (p / 20.0) * 0.25
 
 # ------------------ Flask Endpoints ------------------
 def get_congestion_text(congestion):
@@ -2687,7 +2652,6 @@ def update_json():
         "distanceProfile":"DynamicTRGap",
         "minTR":"minTR",
         "globalDfMod":"globalDfMod",
-        "accelBoost":"accelBoost",
         "AgilityBump":"AgilityBump",
         "GlideAggressiveness":"GlideAggressiveness",
         "JerkLimit":"JerkLimit",
@@ -2702,10 +2666,6 @@ def update_json():
 
         "EngineBrakeLevel": "EngineBrakeLevel",
         "DistanceAdvanceRatio": "DistanceAdvanceRatio",
-
-        "accelBoostPct": "accelBoost",  # 과거 호환 → 부호 허용값으로 저장
-        "BoostUserPct": "accelBoost",  # 과거 호환 → 부호 허용값으로 저장
-
     }
     for key, value in new_data.items():
         try:
@@ -2721,15 +2681,6 @@ def update_json():
             elif mapped == "globalDfMod":
                 norm = _clamp_float(value, 1.00, ABS_GDF_MAX, digits=2)
                 data[mapped] = norm; put_param_safe(mapped, norm)
-
-            elif mapped == "accelBoost":
-                try:
-                  iv = int(round(float(value)))
-                except Exception:
-                  iv = 0
-                iv = -20 if iv < -20 else (20 if iv > 20 else iv)
-                data["accelBoost"] = iv
-                put_param_safe("AccelBoost", iv)
 
             elif mapped == "AgilityBump":
                 norm = _clamp_float(value, 0.00, 0.10, digits=2)
@@ -2826,20 +2777,6 @@ def set_engine_brake_level():
 
     return jsonify({"ok": True, "value": str(iv)})
 
-@app.get('/api/params/AccelBoostPct')
-def get_accel_boost_pct():
-    # 호환용: 이제 accelBoost(–20~+20)를 그대로 반환
-    try:
-        v = params.get("accelBoost", encoding="utf8")
-        if v is None:
-            v = load_params().get("accelBoost", 0)
-        vv = int(round(float(v)))
-        vv = -20 if vv < -20 else (20 if vv > 20 else vv)
-        return jsonify({"value": str(vv)})
-    except Exception:
-        return jsonify({"value": "0"})
-
-
 @app.route("/gps_stream")
 def gps_stream():
     # 튜닝 파라미터
@@ -2925,7 +2862,7 @@ def healthz():
 def update_params():
     data = load_params()
     new_data = request.json or {}
-    keys = ["AccelControl","DynamicTRGap","minTR","globalDfMod","accelBoost",
+    keys = ["AccelControl","DynamicTRGap","minTR","globalDfMod",
             "AgilityBump","GlideAggressiveness","JerkLimit","currentProfile",
             # ★ 신규 키
             "DynTR_TTCGateS","DynTR_THWGain","DynTR_TTCGain","DynTR_MaxDeltaHW","DynTR_MaxDeltaUrban",
@@ -2944,15 +2881,6 @@ def update_params():
             elif key == "globalDfMod":
                 norm = _clamp_float(val, 1.00, ABS_GDF_MAX, digits=2)
                 data[key] = norm; put_param_safe(key, norm)
-
-            elif key == "accelBoost":
-                try:
-                    iv = int(round(float(val)))
-                except Exception:
-                    iv = 0
-                iv = -20 if iv < -20 else (20 if iv > 20 else iv)
-                data["accelBoost"] = iv
-                put_param_safe("AccelBoost", iv)
 
             elif key == "AgilityBump":
                 norm = _clamp_float(val, 0.00, 0.10, digits=2)
