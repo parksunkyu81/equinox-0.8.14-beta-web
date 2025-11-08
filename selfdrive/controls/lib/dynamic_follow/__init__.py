@@ -212,15 +212,20 @@ class DynamicFollow:
         self._wd_hist = []  # (t, v_ego, accel_des, pedal)
         self._WD_RETENTION_S = 1.2  # 최근 1.2초만 본다
 
-        # --- WD 튜닝 파라미터(보다 민감하게) ---
+        # --- WD 튜닝 파라미터(민감도 상향) ---
         self._WD_ENABLED = True
-        self._WD_MIN_V_KPH = 5.0  # 주행으로 보기 시작하는 속도(기존 10→완화)
-        self._WD_WINDOW_S = 0.90  # 관찰 창(기존 1.2→0.9s)
-        self._WD_DV_MIN_MPS = 0.25  # 창 동안 최소 속도 증가 요구(기존 0.35→완화)
-        self._WD_AVG_A_MIN_MPS2 = 0.10  # 창 평균 가속 최소치(기존 0.12→완화)
-        self._WD_DEMAND_PCT = 0.50  # 창 샘플 중 '가속의지/페달 높음' 비율(기존 0.6→완화)
-        self._WD_COOLDOWN_S = 0.50  # 재트리거 쿨다운(조금 단축)
-        self._WD_STRICT_LEAD_BLOCK = False  # 앞차 있어도 트리거 허용(근접 정지만 막음)
+        self._WD_MIN_V_KPH = 2.0  # 5→2: 저속에서도 감지 허용
+        self._WD_WINDOW_S = 0.70  # 0.90→0.70: 더 짧게 빨리 판단
+        self._WD_DV_MIN_MPS = 0.20  # 0.25→0.20: 속도 증가 요구 완화
+        self._WD_AVG_A_MIN_MPS2 = 0.08  # 0.10→0.08: 평균가속 요구 완화
+        self._WD_DEMAND_PCT = 0.40  # 0.50→0.40: 의지 샘플 비율 완화
+        self._WD_COOLDOWN_S = 0.45  # 0.50→0.45: 재트리거 약간 빠르게
+        self._WD_STRICT_LEAD_BLOCK = False  # 기본 비엄격(근접 정지만 차단)
+        # 응급 트리거(강한 의지 신호 + 아주 미미한 전진) 임계
+        self._WD_EMERG_WINDOW_S = 0.60
+        self._WD_EMERG_PEDAL_MIN = 1.00  # 콤마페달 >= 1.0
+        self._WD_EMERG_ACCEL_MIN = 0.12  # accel_des >= 0.12 m/s^2
+        self._WD_EMERG_DV_MAX = 0.15  # 창 동안 dv <= 0.15 m/s면 비정상으로 간주
 
     # ---------------------------
     # [NEW] 안전 호출 래퍼(예외 보호 + 즉시 복구)
@@ -286,11 +291,12 @@ class DynamicFollow:
 
     def _wd_monitor_openroad(self):
         """
-        '주행 중인데 페달/가속 의지는 높은데 속도가 잘 안붙음'을 잡아
-        stallDemandOpenroad 펄스를 짧게(True) 넣는다.
-        - 정지/출발창(SNG)·브레이크 중은 제외
-        - EB/FZ 활성은 '문제 원인'일 수 있으므로 차단하지 않음
-        - 앞차 있더라도 '매우 근접+거의 정지'일 때만 차단(옵션)
+        '주행 중인데 페달/가속 의지는 높은데 속도가 안붙음'을 감지해
+        stallDemandOpenroad 펄스를 짧게(TRUE) 넣는다.
+        - 브레이크 중은 제외
+        - EB/FZ 활성은 차단하지 않음(그게 문제일 수 있으므로)
+        - 앞차는 '매우 근접+거의 정지'만 차단(옵션)
+        - 저속에서도 의지가 충분하면 감지 (v_low로 과도 배제하지 않음)
         - 트리거/미트리거 모두 디버그 로그 남김
         """
         try:
@@ -304,70 +310,87 @@ class DynamicFollow:
             v_ego = float(getattr(self.car_data, "v_ego", 0.0))  # m/s
             v_kph = v_ego * 3.6
             brake = bool(getattr(self.car_data, "brake_pressed", False))
-            # EB/FZ는 차단하지 않음
-            # eb_on = bool(getattr(self, "engine_brake_active", False)) or bool(getattr(self, "force_accel_zero", False))
 
+            # EB/FZ는 차단하지 않음
             lead_on = bool(getattr(self.lead_data, "status", False))
             x_lead = float(getattr(self.lead_data, "x_lead", 9e9) or 9e9)
             v_lead = float(getattr(self.lead_data, "v_lead", v_ego) or v_ego)
 
-            # 가속 의지(플래너/로우레벨)
             accel_des = float(getattr(self, "accel_cmd_desired",
                                       getattr(self, "accel_cmd_plan",
                                               getattr(self, "accel_cmd", 0.0))))
-            # 페달/명령(정규화 0.0~1.25 가정; 없으면 0.0)
             pedal = float(getattr(self, "comma_pedal_target",
                                   getattr(self, "comma_pedal", 0.0)))
             ui_pct = float(getattr(self, "comma_pedal_pct",
-                                   getattr(self, "comma_pedal_target_pct", 0.0)))  # UI 퍼센트 있다면 참고(0~150)
+                                   getattr(self, "comma_pedal_target_pct", 0.0)))
 
-            # --- 즉시 제외 게이트 ---
+            # --- 즉시 제외 게이트(최소화) ---
             why_not = []
-            if v_kph < float(getattr(self, "_WD_MIN_V_KPH", 5.0)):
-                why_not.append("v_low")
             if brake:
                 why_not.append("brake")
-            # 출발창: 앞차 있고 아주 저속이면 제외
-            if lead_on and v_kph < 3.0:
+            # 출발창: 앞차 있고 아주 저속이면 제외 (더 느슨하게)
+            if lead_on and v_kph < 1.5:
                 why_not.append("sng_like")
+            # 속도 하한은 완화: v_kph < 2.0이면 'why_not'로 기록만, 응급 트리거는 허용 가능성 열어둠
+            v_min = float(getattr(self, "_WD_MIN_V_KPH", 2.0))
+            very_low_speed = (v_kph < v_min)
+            if very_low_speed:
+                # 과거처럼 즉시 배제하지 않고, 아래 응급/일반 트리거 판단에 참여시키기 위해
+                # 'v_low'를 기록만 하고 하드 배제는 하지 않음
+                why_not.append("v_low_note")
 
             # --- 히스토리 누적 & 유지 ---
-            # 창 길이: _WD_WINDOW_S
-            win = float(getattr(self, "_WD_WINDOW_S", 0.90))
+            win = float(getattr(self, "_WD_WINDOW_S", 0.70))
             if not hasattr(self, "_wd_hist"):
                 self._wd_hist = []
             self._wd_hist.append((now, v_ego, accel_des, pedal, ui_pct, x_lead, v_lead))
             cutoff = now - win
             self._wd_hist = [(t, v, a, p, u, xl, vl) for (t, v, a, p, u, xl, vl) in self._wd_hist if t >= cutoff]
             if len(self._wd_hist) < 3:
-                return  # 데이터 부족시 조용히 종료
+                return
 
             # --- 윈도우 계산 ---
             t0, v0, _, _, _, _, _ = self._wd_hist[0]
             tN, vN, _, _, _, _, _ = self._wd_hist[-1]
             dt = max(1e-3, tN - t0)
-            dv = vN - v0  # m/s
-            avg_a = dv / dt  # 평균 가속
+            dv = vN - v0
+            avg_a = dv / dt
+
+            # 의지 판단: (페달≥1.0) or (accel_des≥0.06) or (UI≥100%)
             demand_cnt = 0
             for (_, _, a, p, u, _, _) in self._wd_hist:
-                # '가속 의지 높음'의 판단: (페달≥1.0) 또는 (accel_des≥0.06) 또는 (UI≥100%)
                 if (p >= 1.0) or (a >= 0.06) or (u >= 100.0):
                     demand_cnt += 1
             sample_cnt = len(self._wd_hist)
             demand_ratio = demand_cnt / max(1, sample_cnt)
 
-            # --- 앞차 차단(옵션, 매우 근접+거의 정지일 때만) ---
+            # 앞차 차단(옵션): 매우 근접+거의 정지일 때만
             lead_block = False
             if bool(getattr(self, "_WD_STRICT_LEAD_BLOCK", False)):
                 if lead_on and ((x_lead < 4.0 and v_lead < 0.2) or (x_lead < 2.5)):
                     lead_block = True
                     why_not.append("lead_block")
 
-            # --- 임계 비교 ---
-            ok_speed = (v_kph >= float(getattr(self, "_WD_MIN_V_KPH", 5.0)))
-            ok_demand = (demand_ratio >= float(getattr(self, "_WD_DEMAND_PCT", 0.50)))
-            poor_gain = (dv < float(getattr(self, "_WD_DV_MIN_MPS", 0.25))) or (
-                        avg_a < float(getattr(self, "_WD_AVG_A_MIN_MPS2", 0.10)))
+            # --- 일반 트리거 임계 ---
+            ok_demand = (demand_ratio >= float(getattr(self, "_WD_DEMAND_PCT", 0.40)))
+            poor_gain = (dv < float(getattr(self, "_WD_DV_MIN_MPS", 0.20))) or (
+                        avg_a < float(getattr(self, "_WD_AVG_A_MIN_MPS2", 0.08)))
+
+            # --- 응급 트리거(저속 포함): 강한 의지 + 거의 움직이지 않음 ---
+            e_win = float(getattr(self, "_WD_EMERG_WINDOW_S", 0.60))
+            e_pedal = float(getattr(self, "_WD_EMERG_PEDAL_MIN", 1.00))
+            e_accel = float(getattr(self, "_WD_EMERG_ACCEL_MIN", 0.12))
+            e_dvmax = float(getattr(self, "_WD_EMERG_DV_MAX", 0.15))
+
+            # 응급 판정용 최근 창
+            e_hist = [(t, v, a, p) for (t, v, a, p, _, _, _) in self._wd_hist if t >= (now - e_win)]
+            emerg_fire = False
+            if len(e_hist) >= 2:
+                et0, ev0, _, _ = e_hist[0]
+                etN, evN, eaN, epN = e_hist[-1]
+                edv = evN - ev0
+                # 강한 의지(페달≥1.0 AND accel_des≥0.12) + 움직임 매우 미미
+                emerg_fire = (epN >= e_pedal and eaN >= e_accel and edv <= e_dvmax)
 
             # --- 쿨다운 ---
             cool_until = float(getattr(self, "_stall_wd_cool_until", -1.0))
@@ -376,8 +399,11 @@ class DynamicFollow:
                 why_not.append("cooldown")
 
             # --- 최종 판단 ---
-            fire = (ok_speed and (len(why_not) == 0) and (not lead_block) and ok_demand and poor_gain and (
-                not in_cooldown))
+            # 일반 트리거는 브레이크/근접리드/쿨다운/why_not 없이 ok_demand & poor_gain여야 함
+            # 저속도 허용(very_low_speed일 때도 일반 트리거 가능), 다만 brake가 있으면 항상 금지
+            fire_general = (not brake) and (not lead_block) and (not in_cooldown) and ok_demand and poor_gain
+            # 응급 트리거는 very_low_speed에서도 허용
+            fire = fire_general or ((not brake) and emerg_fire)
 
             # --- 로깅(트리거/미트리거 모두) ---
             try:
@@ -390,7 +416,7 @@ class DynamicFollow:
                     "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
                     "event": "WD_EVAL",
                     "fire": bool(fire),
-                    "why_not": why_not,
+                    "why_not": (why_not if why_not else []),
                     "v_kph": round(v_kph, 1),
                     "dv_mps": round(dv, 3),
                     "avg_a": round(avg_a, 3),
@@ -401,6 +427,8 @@ class DynamicFollow:
                     "lead_on": bool(lead_on),
                     "x_lead": round(x_lead, 2) if x_lead < 1e9 else None,
                     "v_lead": round(v_lead, 2),
+                    "very_low_speed": bool(very_low_speed),
+                    "emerg_fire": bool(emerg_fire),
                 }
                 with open(os.path.join(d, "wd_debug.jsonl"), "a", encoding="utf-8") as f:
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -411,11 +439,11 @@ class DynamicFollow:
             if fire:
                 self._stall_openroad_pulse_t0 = now
                 self.stallDemandOpenroad = True
-                cooldown_s = float(getattr(self, "_WD_COOLDOWN_S", 0.50))
+                cooldown_s = float(getattr(self, "_WD_COOLDOWN_S", 0.45))
                 self._stall_wd_cool_until = now + cooldown_s
 
         except Exception:
-            # 어떤 예외도 워치독 자체에는 영향 없게 무시
+            # 워치독 자체는 절대 죽지 않는다
             pass
 
     # ---------------------------
