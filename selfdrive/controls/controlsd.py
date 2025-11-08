@@ -129,7 +129,8 @@ class Controls:
         now_s = self._safe_now_s()
         if getattr(self, "stallDemandOpenroad", False):
             t0 = getattr(self, "_stall_openroad_pulse_t0", None)
-            if (t0 is None) or (now_s - float(t0) >= 0.35):  # 0.35s 후 자동 해제
+            hold_s = float(getattr(self, "_STALL_PULSE_HOLD_S", 0.80))  # 기본 0.80s 유지
+            if (t0 is None) or (now_s - float(t0) >= hold_s):
                 self.stallDemandOpenroad = False
 
     # (권장) 메인 루프(주기 실행 지점)에서 한 줄로 호출:
@@ -392,15 +393,16 @@ class Controls:
 
         # --- 가속중 멍때림 직결 트립와이어 상태 ---
         self._tw_hist = []  # (t, v_ego, accel_des, pedal)
-        self._TW_WIN_S = 0.80
-        self._TW_DV_MAX = 0.10
-        self._TW_DEMAND_MIN = 0.65
+        self._TW_MIN_V_START = 3.5  # m/s (≈12.6 km/h)
+        self._TW_MIN_SINCE_GO = 1.5  # s
+        self._TW_WIN_S = 1.20  # s
+        self._TW_DV_MAX = 0.12  # m/s
         self._TW_PEDAL_MIN = 1.00
-        self._TW_ACCEL_MIN = 0.18
-        self._TW_COOLDOWN_S = 1.20
-        self._TW_MIN_V_START = 3.0  # m/s
-        self._TW_MIN_SINCE_GO = 1.0  # s
-        self._TW_CONSEC_REQ = 2
+        self._TW_ACCEL_MIN = 0.22  # m/s^2
+        self._TW_DEMAND_MIN = 0.70  # 비율
+        self._TW_CONSEC_REQ = 2  # 연속 창 수
+        self._TW_COOLDOWN_S = 5.0  # s
+        self._STALL_PULSE_HOLD_S = 0.80
 
 
     # ============ 원인 카운터/요약 로거 유틸 ============ #
@@ -1777,87 +1779,86 @@ class Controls:
                                     accel_des: float, pedal_cmd: float,
                                     brake: bool, lead_present: bool):
         """
-        '가속 의지↑ + 속도상승↓' 감지 강화판 (과민 제거)
-        - 정지/크리핑/브레이크·EB 직후/출발 직후 등 정상 상황은 모두 무시
-        - 연속 창(2회)에서 일관된 '정말 안 나감'일 때만 발화
+        정말 '차가 못 나가는' 경우에만 1회 트리거(라치)되도록 보수화:
+          - 하드 게이트: 브레이크, 저속/SNG, GO/EB-해제 직후, 리드 근접 저속 구간 제외
+          - 1.2s 창에서 dv·v_span 모두 미미 + '의지'가 충분할 때만
+          - 같은 조건이 '연속 2창'일 때만 발화(≈2.4s)
+          - ON 후 최소 0.8s 유지, 재트리거 쿨다운 5s
         """
         try:
-            # ---------- 즉시 제외(하드 게이트) ----------
+            # ---------------- 하드 게이트(즉시 제외) ----------------
             if brake:
                 return
-            # 너무 저속(크리핑)은 제외: 3.0 m/s ~= 10.8 km/h 미만이면 무시
-            if v_ego < getattr(self, "_TW_MIN_V_START", 3.0):
+            # 너무 저속(≈정체/크리핑)에서는 무시: 3.5 m/s(≈12.6 km/h) 미만
+            if v_ego < float(getattr(self, "_TW_MIN_V_START", 3.5)):
                 return
-            # GO 직후/EB 해제 직후의 정상 관성 구간은 제외
-            if (now_s - float(getattr(self, "_go_active_t0", -9.9))) <= getattr(self, "_TW_MIN_SINCE_GO", 1.0):
+            # 카메라-GO 또는 EB 해제 직후의 정상 회복 구간 제외
+            if (now_s - float(getattr(self, "_go_active_t0", -9.9))) <= float(getattr(self, "_TW_MIN_SINCE_GO", 1.5)):
                 return
-            if (now_s - float(getattr(self, "_eb_last_end_t", -9.9))) <= 0.60:
+            if (now_s - float(getattr(self, "_eb_last_end_t", -9.9))) <= 1.0:
                 return
-
-            # 쿨다운 중이면 무시
+            # 리드 근접 저속 구간(가다서다)에서는 과민 방지: 리드가 있으면 저속에서 제외
+            if lead_present and v_ego < 6.0:  # 6 m/s ≈ 21.6 km/h
+                return
+            # 라치 후 쿨다운 동안 재시도 금지
             if now_s < float(getattr(self, "_tw_cool_until", 0.0)):
                 return
 
-            # ---------- 히스토리 누적 ----------
+            # ---------------- 히스토리 누적 ----------------
             self._tw_hist.append((now_s, float(v_ego), float(accel_des), float(pedal_cmd)))
-            win_s = float(getattr(self, "_TW_WIN_S", 0.80))  # 0.60 → 0.80s
+            win_s = float(getattr(self, "_TW_WIN_S", 1.20))  # 0.8 → 1.2초
             cutoff = now_s - win_s
             self._tw_hist = [(t, v, a, p) for (t, v, a, p) in self._tw_hist if t >= cutoff]
-            if len(self._tw_hist) < 5:
-                return  # 샘플 적으면 판단 보류
+            if len(self._tw_hist) < 6:
+                return
 
-            # ---------- 창 통계 ----------
+            # ---------------- 창 통계 ----------------
             t0, v0, _, _ = self._tw_hist[0]
             tN, vN, aN, pN = self._tw_hist[-1]
             dv = vN - v0
             v_min = min(v for (_, v, _, _) in self._tw_hist)
             v_max = max(v for (_, v, _, _) in self._tw_hist)
-            v_span = v_max - v_min  # 창 전체 속도 변동폭
+            v_span = v_max - v_min
 
             a_vals = [a for (_, _, a, _) in self._tw_hist]
             p_vals = [p for (_, _, _, p) in self._tw_hist]
             a_mean = sum(a_vals) / len(a_vals)
             p_mean = sum(p_vals) / len(p_vals)
 
-            # 가속 의지 샘플 비율 (a 또는 pedal이 임계 이상인 샘플 비중)
-            dem = 0
-            a_min = float(getattr(self, "_TW_ACCEL_MIN", 0.18))  # 0.10 → 0.18
-            p_min = float(getattr(self, "_TW_PEDAL_MIN", 1.00))
-            for (_, _, a, p) in self._tw_hist:
-                if (a >= a_min) or (p >= p_min):
-                    dem += 1
+            # '가속 의지' 샘플 비율
+            A_MIN = float(getattr(self, "_TW_ACCEL_MIN", 0.22))  # 0.18→0.22
+            P_MIN = float(getattr(self, "_TW_PEDAL_MIN", 1.00))
+            dem = sum(1 for (_, _, a, p) in self._tw_hist if (a >= A_MIN) or (p >= P_MIN))
             ratio = dem / max(1, len(self._tw_hist))
 
-            # ---------- 발화 판단(강화 필터) ----------
-            # 1) 정말로 안 나감: 창 속도 증가가 사실상 0 (dv, v_span 둘 다 작아야 함)
-            poor_gain = (dv <= float(getattr(self, "_TW_DV_MAX", 0.10))) and (v_span <= 0.20)
-
-            # 2) 충분한 '의지'가 연속으로 있었다: 평균/비율 모두 기준 충족
-            ok_demand = (ratio >= float(getattr(self, "_TW_DEMAND_MIN", 0.65))) and (
-                        a_mean >= a_min * 0.9 or p_mean >= p_min)
-
-            # 3) 마지막 순간도 '가속 쪽'을 바라보고 있어야 함 (음의 가속 명령이면 무시)
+            # ---------------- 발화 후보 조건(보수화) ----------------
+            # 정말로 안 나감: dv도 작고 창 전체 변동(v_span)도 작아야 함
+            poor_gain = (dv <= float(getattr(self, "_TW_DV_MAX", 0.12))) and (v_span <= 0.25)
+            # 의지가 충분(평균/비율) + 마지막 명령도 +가속 의지
+            ok_demand = (ratio >= float(getattr(self, "_TW_DEMAND_MIN", 0.70))) and (
+                        (a_mean >= A_MIN) or (p_mean >= P_MIN))
             last_intent_ok = (aN >= 0.0)
 
             fire_candidate = poor_gain and ok_demand and last_intent_ok
 
-            # ---------- 연속 창 요구(히스테리시스) ----------
+            # ---------------- 연속 창 요구(히스테리시스) ----------------
             if not hasattr(self, "_tw_bad_cnt"):
                 self._tw_bad_cnt = 0
-            if not hasattr(self, "_TW_CONSEC_REQ"):
-                self._TW_CONSEC_REQ = 2  # 연속 2창(≈1.6s) 요구
+            consec_need = int(getattr(self, "_TW_CONSEC_REQ", 2))
 
             if fire_candidate:
                 self._tw_bad_cnt += 1
             else:
                 self._tw_bad_cnt = 0
 
-            if self._tw_bad_cnt >= self._TW_CONSEC_REQ:
-                # 최종 발화
+            if self._tw_bad_cnt >= consec_need:
+                # 최종 라치: ON 최소 유지 + 긴 쿨다운
                 self.stallDemandOpenroad = True
                 self._stall_openroad_pulse_t0 = now_s
-                # 쿨다운 길게 (불필요한 재트리거 억제)
-                self._tw_cool_until = now_s + float(getattr(self, "_TW_COOLDOWN_S", 1.20))  # 0.50 → 1.20
+                # 최소 유지시간(ON hold)
+                self._STALL_PULSE_HOLD_S = float(getattr(self, "_STALL_PULSE_HOLD_S", 0.80))  # 0.8s 유지
+                # 재트리거 쿨다운
+                self._tw_cool_until = now_s + float(getattr(self, "_TW_COOLDOWN_S", 5.0))  # 5.0s 금지
                 self._tw_bad_cnt = 0
 
                 # 로그
@@ -1872,6 +1873,7 @@ class Controls:
                     "p_mean": round(p_mean, 3),
                     "a_last": round(aN, 3),
                     "p_last": round(pN, 3),
+                    "lead_on": bool(lead_present),
                 })
         except Exception:
             pass
