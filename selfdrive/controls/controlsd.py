@@ -390,6 +390,16 @@ class Controls:
         self._cause_day_dir = None
         self._cause_dirty = False
 
+        # --- 가속중 멍때림 직결 트립와이어 상태 ---
+        self._tw_hist = []  # (t, v_ego, accel_des, pedal)
+        self._TW_WIN_S = 0.60  # 관찰 창
+        self._TW_DV_MAX = 0.15  # 창 동안 dv ≤ 0.15 m/s면 '안나감'
+        self._TW_DEMAND_MIN = 0.40  # 의지 샘플 비율 ≥ 40%
+        self._TW_PEDAL_MIN = 1.00  # 콤마페달 임계
+        self._TW_ACCEL_MIN = 0.10  # accel_des 임계
+        self._TW_COOLDOWN_S = 0.50  # 재트리거 쿨다운
+        self._tw_cool_until = 0.0
+
 
     # ============ 원인 카운터/요약 로거 유틸 ============ #
     def _cause_logger_daydir(self):
@@ -1575,6 +1585,22 @@ class Controls:
                 actuators.accel = zero_hold_plus
             # ---------- STALL/PLANNER-ZERO RECOVERY END ----------
 
+            # --- Tripwire: moving stall watchdog ---
+            try:
+                self._tripwire_stall_when_moving(
+                    now_s=now_s,
+                    v_ego=float(CS.vEgo),
+                    accel_des=float(actuators.accel),
+                    # UI 퍼센트(이전 프레임 값) vs 현재 가속 명령(%), 둘 중 더 큰쪽으로 '의지'를 대변
+                    pedal_cmd=max(float(getattr(self, "_ui_pedal_pct", 0.0)),
+                                  float(actuators.accel) * 100.0),
+                    brake=bool(CS.brakePressed),
+                    lead_present=bool(lead_present),
+                )
+            except Exception:
+                pass
+
+
             # UI/로그용 퍼센트(표시 전용 슬루): 상승 150%/s, 하강 300%/s
             target_pct = float(actuators.accel) * 100.0
             if not math.isfinite(target_pct):
@@ -1744,6 +1770,69 @@ class Controls:
                 setattr(actuators, p, 0.0)
 
         return actuators, lac_log
+
+    def _tripwire_stall_when_moving(self, now_s: float, v_ego: float,
+                                    accel_des: float, pedal_cmd: float,
+                                    brake: bool, lead_present: bool):
+        """
+        '가속 의지↑(pedal/accel_des) + 속도상승↓' 패턴을 감지해
+        stallDemandOpenroad 펄스를 강제로 올린다. (워치독 미동작시 백업)
+        - 정지/브레이크 중에는 무시
+        - 앞차/저속에서도 '응급' 패턴이면 허용
+        """
+        try:
+            # 즉시 제외
+            if brake or (v_ego < 0.1):
+                return
+
+            # 히스토리 누적/유지
+            self._tw_hist.append((now_s, float(v_ego), float(accel_des), float(pedal_cmd)))
+            cutoff = now_s - float(getattr(self, "_TW_WIN_S", 0.60))
+            self._tw_hist = [(t, v, a, p) for (t, v, a, p) in self._tw_hist if t >= cutoff]
+            if len(self._tw_hist) < 3:
+                return
+
+            # 창 계산
+            t0, v0, _, _ = self._tw_hist[0]
+            tN, vN, aN, pN = self._tw_hist[-1]
+            dv = vN - v0
+
+            # 의지 비율(가속 의지 샘플 비중)
+            dem = 0
+            for (_, _, a, p) in self._tw_hist:
+                if (p >= float(getattr(self, "_TW_PEDAL_MIN", 1.00))) or (
+                        a >= float(getattr(self, "_TW_ACCEL_MIN", 0.10))):
+                    dem += 1
+            ratio = dem / max(1, len(self._tw_hist))
+
+            # 쿨다운
+            if now_s < float(getattr(self, "_tw_cool_until", 0.0)):
+                return
+
+            # 트리거 판단
+            poor_gain = (dv <= float(getattr(self, "_TW_DV_MAX", 0.15)))
+            ok_demand = (ratio >= float(getattr(self, "_TW_DEMAND_MIN", 0.40)))
+            fire = ok_demand and poor_gain
+
+            if fire:
+                self.stallDemandOpenroad = True
+                self._stall_openroad_pulse_t0 = now_s
+                self._tw_cool_until = now_s + float(getattr(self, "_TW_COOLDOWN_S", 0.50))
+                # 로깅 (기존 요약 로거 유틸 재사용)
+                self._cause_write_jsonl("wd_debug.jsonl", {
+                    "event": "TW_FIRE",
+                    "ts": __import__("datetime").datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                    "fire": True,
+                    "v_kph": round(vN * 3.6, 1),
+                    "dv_mps": round(dv, 3),
+                    "demand_ratio": round(ratio, 2),
+                    "pedal_last": round(pN, 3),
+                    "accel_des_last": round(aN, 3),
+                    "lead_on": bool(lead_present),
+                })
+        except Exception:
+            pass
+
 
     def update_button_timers(self, buttonEvents):
         # increment timer for buttons still pressed
