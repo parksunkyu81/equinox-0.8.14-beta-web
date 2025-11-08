@@ -47,6 +47,17 @@ class CarInterface(CarInterfaceBase):
         self._stall_ui_flash_period = 0.18 # 토글 주기(초). 0.15~0.20 권장
         self._stall_ui_last_phase = -1     # 중복 put 방지
 
+        # --- adaptive_Cruise OFF->ON 펄스(시각화 전용) 상태 ---
+        self._ac_prev_stall_flag = False
+        self._ac_pulse_until = 0.0      # 전체 펄스 창 종료 시각
+        self._ac_off_until = 0.0        # OFF 유지 종료 시각(초반 OFF 구간)
+        self._ac_cool_last_t = 0.0      # 재트리거 쿨다운 기준
+        self._AC_PULSE_WIN_S = 1.50     # 전체 펄스 길이(OFF 후 ON까지 보이는 총 창) 1.5s
+        self._AC_OFF_HOLD_S = 0.60      # OFF 유지 구간(처음 0.6s 동안 False로 유지)
+        self._AC_ON_HOLD_S = 0.40       # ON 구간 0.4초 유지  (신규)
+        self._AC_COOLDOWN_S = 0.80      # 재트리거 쿨다운(스팸 방지)
+
+
 
     @staticmethod
     def get_pid_accel_limits(CP, current_speed, cruise_speed):
@@ -364,84 +375,53 @@ class CarInterface(CarInterfaceBase):
                 self.CS.enable_lkas = True
 
         # ------------------------------------------------------------
-        # 최후 방어 로직 (멍때림 방지 재시동 킥) - 보수화 + 에지/쿨다운
+        # 최후 방어 로직 (멍때림 방지 재시동 킥) - adaptive_Cruise OFF->ON 펄스 시각화
+
+        # 1) controlsd가 발행한 실제 플래그를 읽는다
         try:
           stall_flag = bool(getattr(self.controlsState, "stallDemandOpenroad", False))
         except Exception:
           stall_flag = False
 
-        # 내부 상태 준비(상승엣지 검출 및 쿨다운)
-        if not hasattr(self, "_stall_prev_flag"):
-          self._stall_prev_flag = False
-        if not hasattr(self, "_stall_kick_last_t"):
-          self._stall_kick_last_t = 0.0
-
-        # ※ 이 파일 상단에선 enabled=available로 치환되므로, 실제 주행 상태를 더 보수적으로 판정
-        #   - available 대신: main_on & adaptive_Cruise 가 TRUE 인 경우만 허용
-        #   - 속도>0 또는 정지후 재출발 상황(standstill 해제)도 선택적으로 추가 가능
-        cruise_ready = bool(self.CS.main_on and self.CS.adaptive_Cruise)
-
-        # 상승엣지 + 쿨다운(0.8s)에서만 1회 토글
-        stall_rising = (stall_flag and not self._stall_prev_flag)
-        now_t = messaging.core.sec_since_boot() if hasattr(messaging, "core") else 0.0
-        cooldown_ok = (now_t - getattr(self, "_stall_kick_last_t", 0.0) >= 0.8)
-
-        # --- UI 페달 플래시: 상승엣지에서 1.2s 예약 ---
-        if stall_rising:
-            self._stall_ui_flash_until = max(self._stall_ui_flash_until, now_t + 1.2)
-            self._stall_ui_last_phase = -1  # 위상 초기화
-
-        if stall_rising and cruise_ready and cooldown_ok:
-          # 한 프레임 안에서 강제 토글(재-arming)
-          self.CS.adaptive_Cruise = False
-          self.CS.adaptive_Cruise = True
-          self.CS.enable_lkas = True   # 차선유지는 유지
-          self._stall_kick_last_t = now_t
-          # 토글 성공 시, 해당 펄스 즉시 강제 종료(연속 토글 방지)
-          try:
-            setattr(self.controlsState, "stallDemandOpenroad", False)
-          except Exception:
-            pass
-
-        self._stall_prev_flag = stall_flag
-
-        # --- UI 페달 플래시 출력(0%↔130%) ---
+        # 2) 시간원(항상 유효한 공용 타임)
         try:
-            if now_t < float(self._stall_ui_flash_until):
-                # 위상 계산: 주기별 0/1 토글
-                period = float(getattr(self, "_stall_ui_flash_period", 0.18))
-                phase = int((now_t / max(1e-3, period))) % 2
-                # 바뀔 때만 갱신(Params/controlsState 덜 때리기)
-                if phase != int(getattr(self, "_stall_ui_last_phase", -1)):
-                    self._stall_ui_last_phase = phase
-                    pct = 130 if phase == 1 else 0
-
-                    # ① controlsState에 바로 박기(필드가 capnp에 있으면 UI가 즉시 반영)
-                    try:
-                        # 새 controlsState 메시지 객체는 위쪽에서 dat = messaging.new_message('controlsState')로 생성됨
-                        dat.controlsState.commaPedalTargetPct = int(pct)
-                    except Exception:
-                        pass
-
-                    # ② Fallback: Params로도 흘려 UI(Web/Overlay)가 읽어 쓸 수 있게
-                    try:
-                        Params().put("UIFlashPedalPct", str(int(pct)))
-                    except Exception:
-                        pass
-            else:
-                # 종료 시 한 번 0으로 정리
-                if getattr(self, "_stall_ui_last_phase", -1) != -1:
-                    try:
-                        dat.controlsState.commaPedalTargetPct = 0
-                    except Exception:
-                        pass
-                    try:
-                        Params().put("UIFlashPedalPct", "0")
-                    except Exception:
-                        pass
-                    self._stall_ui_last_phase = -1
+          from common.realtime import sec_since_boot
+          now_t = float(sec_since_boot())
         except Exception:
-            pass
+          now_t = 0.0
+
+        # 3) 상승엣지 감지 + 쿨다운
+        rising = (stall_flag and not self._ac_prev_stall_flag)
+        cooldown_ok = ((now_t - self._ac_cool_last_t) >= self._AC_COOLDOWN_S)
+
+        if rising and cooldown_ok:
+            # OFF 0.6s + ON 0.4s = 총 1.0s
+            self._ac_off_until = now_t + float(self._AC_OFF_HOLD_S)
+            self._ac_pulse_until = now_t + float(self._AC_OFF_HOLD_S + getattr(self, "_AC_ON_HOLD_S", 0.40))
+            self._ac_cool_last_t = now_t
+
+        # 4) 실제 표시 강제(시각화 전용): 현재 펄스 창 안이면 self.CS.adaptive_Cruise를 덮어씀
+        try:
+          base_ac = bool(self.CS.adaptive_Cruise)  # 원래 상태(참고)
+        except Exception:
+          base_ac = True
+
+        if now_t < self._ac_pulse_until:
+          # 펄스 창 안
+          if now_t < self._ac_off_until:
+            # 초반 OFF 구간(예: 0.6s): False로 강제 → 운전자에게 "OFF"가 눈에 잘 보임
+            self.CS.adaptive_Cruise = False
+          else:
+            # 후반 ON 구간: True로 강제 → OFF에서 ON으로 전환이 눈에 보임
+            self.CS.adaptive_Cruise = True
+        else:
+          # 펄스 창 바깥: 원래 상태 유지(여기선 건드리지 않음)
+          # (필요 시 base_ac를 다시 대입해 복원할 수 있으나, self.CS는 매 프레임 갱신되므로 생략)
+          pass
+
+        # 5) 직전 상태 갱신
+        self._ac_prev_stall_flag = bool(stall_flag)
+
 
         # ------------------------------------------------------------
 
