@@ -1776,40 +1776,126 @@ class Controls:
                                     accel_des: float, pedal_cmd: float,
                                     brake: bool, lead_present: bool):
         """
-        EB ON일 때는 무조건 비활성.
-        '콤마 페달 ≥1.0'을 기준으로, 2.0초 창에서 '실질적 속도 증가 없음'일 때 1회 라치(ON).
-        - 하드 게이트: 브레이크, GO/EB-해제 직후, 쿨다운 중 제외
-        - 창 길이: 2.0 s 고정 (즉시 판정, 연속창/히스테리시스 없음)
-        - 고속/일반(≥5.0 m/s)과 저속(<5.0 m/s)에서 서로 다른 엄격도 적용
-          · 일반속도(≥5.0 m/s): dv ≤ 0.03 & v_span ≤ 0.10, pedal_ratio ≥ 0.60 또는 마지막 강한 의지(aN≥0.20 or pN≥1.10)
-          · 저속(<5.0 m/s):     dv ≤ 0.01 & v_span ≤ 0.05,  pedal_ratio ≥ 0.80 (리드 무관, 정말 못 나갈 때만)
-        - 라치 후 쿨다운: 6.0 s
+        P0 최적화 버전 (통합 로깅 + 히스테리시스 + 게이트 사유 기록 + NEAR-STALL 감시)
+
+        핵심 로직
+        - EB ON, 브레이크, GO/EB-해제 직후, 쿨다운 중: 동작 금지
+        - 2.0s 창에서 '실질적 속도 증가 없음' + '의지' 조건 → 라치(ON) + 쿨다운 6.0s
+        - 저속/일반 속도에서 엄격도 차등
+        - 히스테리시스: 창 판정이 순간 튐에도 연속성 유지(near-hold 가산/감산)
+        - 통합 로깅:
+            * STALL_NEAR: 페달≥1% & poor-gain(느린 증가) 상태가 누적되어 2.0s 도달 시 1회
+            * TW_FIRE   : 실제 라치(ON)
+            * STALL_GATE_BLOCK: 게이트에 막혀서 불발(사유/수치 포함)
+
+        파라미터(기본값은 getattr로 가져와 오버라이드 가능)
+        - WIN_S(2.0), COOL_S(6.0), LOW_BOUND(5.0 m/s), P_MIN(1.0)
+        - 저속: dv≤0.01, v_span≤0.05, pedal_ratio≥0.80
+        - 일반: dv≤0.03, v_span≤0.10, pedal_ratio≥0.60 or (aN≥0.20 or pN≥1.10)
+        - NEAR_A_TH는 별도 가속 신호 없이 poor-gain으로 대체(속도창 기준 판정)
+        - 히스테리시스 해제 지연 HYST_DROP=0.2s
+
+        주석:
+        - pedal_cmd 스케일은 기존 코드의 기준 그대로 사용(≥1.0 == 100%로 가정).
+        - wd_debug.jsonl에 모든 이벤트를 KST로 통일 기록.
         """
         try:
-            # ---------- 하드 게이트 ----------
+            # -------- 로컬 유틸 / KST 로거 --------
+            from datetime import datetime, timezone, timedelta
+            KST = timezone(timedelta(hours=9))
+
+            def _wd_log(event: str, **fields):
+                try:
+                    rec = {
+                        "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                        "event": event
+                    }
+                    rec.update(fields)
+                    with open("/data/wd_debug.jsonl", "a", encoding="utf-8") as f:
+                        import json as _json
+                        f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+                except Exception:
+                    pass
+
+            # -------- 기본 파라미터/상태 --------
+            # 창/쿨다운/히스테리시스
+            WIN_S = float(getattr(self, "_TW_WIN_S", 2.0))
+            COOL_S = float(getattr(self, "_TW_COOL_S", 6.0))
+            HYST_DROP = float(getattr(self, "_TW_HYST_DROP", 0.2))  # 해제 지연(초) — near-hold에서 감산속도 조절
+            LOW_BOUND = float(getattr(self, "_TW_LOW_BOUND", 5.0))  # m/s (~18 km/h)
+            P_MIN = float(getattr(self, "_TW_PEDAL_MIN", 1.0))  # 콤마 페달 ≥1.0 기준
+
+            # 속도별 엄격도
+            DV_MAX_LOW = float(getattr(self, "_TW_DV_MAX_LOW", 0.01))
+            SPAN_MAX_LOW = float(getattr(self, "_TW_SPAN_MAX_LOW", 0.05))
+            RATIO_MIN_LOW = float(getattr(self, "_TW_RATIO_MIN_LOW", 0.80))
+
+            DV_MAX_NORM = float(getattr(self, "_TW_DV_MAX_NORM", 0.03))
+            SPAN_MAX_NORM = float(getattr(self, "_TW_SPAN_MAX_NORM", 0.10))
+            RATIO_MIN_NORM = float(getattr(self, "_TW_RATIO_MIN_NORM", 0.60))
+            A_LAST_STRONG = float(getattr(self, "_TW_A_LAST_STRONG", 0.20))
+            P_LAST_STRONG = float(getattr(self, "_TW_P_LAST_STRONG", 1.10))
+
+            # 하드 게이트 파라미터
+            MIN_SINCE_GO = float(getattr(self, "_TW_MIN_SINCE_GO", 1.5))
+            EB_END_GUARD = float(getattr(self, "_TW_EB_END_GUARD", 1.0))
+
+            # 내부 상태 초기화
+            if not hasattr(self, "_tw_hist"):
+                self._tw_hist = []  # (t, v, a, p)
+            if not hasattr(self, "_tw_near_hold_s"):
+                self._tw_near_hold_s = 0.0
+            if not hasattr(self, "_tw_near_logged"):
+                self._tw_near_logged = False
+            if not hasattr(self, "_tw_cool_until"):
+                self._tw_cool_until = 0.0
+
+            # dt 추정(히스테리시스/누적용)
+            if self._tw_hist:
+                _dt = max(1e-3, min(1.0, now_s - self._tw_hist[-1][0]))
+            else:
+                _dt = float(getattr(self, "_dt", 0.02))
+
+            # -------- 하드 게이트 --------
+            # 브레이크 중
             if brake:
+                # 게이트 사유 로깅(저빈도로만 찍고 싶으면 조건 추가)
+                _wd_log("STALL_GATE_BLOCK", gate="brake", brake=True, eb_on=bool(getattr(self, "_eb_active", False)))
                 return
-            # EB ON이면 동작 금지(과민 방지)
+            # EB ON
             if bool(getattr(self, "_eb_active", False)):
+                _wd_log("STALL_GATE_BLOCK", gate="EB_ON", eb_on=True)
                 return
-            # GO 직후 또는 EB 해제 직후 정상 회복 구간은 제외
-            if (now_s - float(getattr(self, "_go_active_t0", -9.9))) <= float(getattr(self, "_TW_MIN_SINCE_GO", 1.5)):
+            # GO 직후 / EB 해제 직후
+            if (now_s - float(getattr(self, "_go_active_t0", -9.9))) <= MIN_SINCE_GO:
+                _wd_log("STALL_GATE_BLOCK", gate="since_GO_window",
+                        since_go=round(now_s - float(getattr(self, "_go_active_t0", -9.9)), 2))
                 return
-            if (now_s - float(getattr(self, "_eb_last_end_t", -9.9))) <= 1.0:
+            if (now_s - float(getattr(self, "_eb_last_end_t", -9.9))) <= EB_END_GUARD:
+                _wd_log("STALL_GATE_BLOCK", gate="since_EB_end_window",
+                        since_eb_end=round(now_s - float(getattr(self, "_eb_last_end_t", -9.9)), 2))
                 return
-            # 쿨다운 중이면 스킵
-            if now_s < float(getattr(self, "_tw_cool_until", 0.0)):
+            # 쿨다운
+            if now_s < float(self._tw_cool_until):
+                _wd_log("STALL_GATE_BLOCK", gate="cooldown", cool_left_s=round(self._tw_cool_until - now_s, 2))
                 return
 
-            # ---------- 히스토리 누적 (2.0s 고정 창) ----------
-            WIN_S = 2.0
+            # -------- 히스토리 누적(2.0s 창 유지) --------
             self._tw_hist.append((now_s, float(v_ego), float(accel_des), float(pedal_cmd)))
             cutoff = now_s - WIN_S
-            self._tw_hist = [(t, v, a, p) for (t, v, a, p) in self._tw_hist if t >= cutoff]
-            if len(self._tw_hist) < 10:  # 20Hz 기준 최소 표본 보호
+            # 창 내로 슬라이스
+            if self._tw_hist and self._tw_hist[0][0] < cutoff:
+                # 리스트 컴프리헨션보다 while pop(0)이 비용 큼 → 한 번에 재구성
+                self._tw_hist = [(t, v, a, p) for (t, v, a, p) in self._tw_hist if t >= cutoff]
+
+            if len(self._tw_hist) < 10:  # 20Hz 가정 시 최소표본 보호
+                # near-hold 감쇠(히스테리시스)
+                self._tw_near_hold_s = max(0.0, self._tw_near_hold_s - _dt / max(1e-3, HYST_DROP))
+                if self._tw_near_hold_s < 0.2:
+                    self._tw_near_logged = False
                 return
 
-            # ---------- 창 통계 ----------
+            # -------- 창 통계 --------
             t0, v0, _, _ = self._tw_hist[0]
             tN, vN, aN, pN = self._tw_hist[-1]
             dv = vN - v0
@@ -1822,52 +1908,92 @@ class Controls:
             a_mean = sum(a_vals) / len(a_vals)
             p_mean = sum(p_vals) / len(p_vals)
 
-            # 콤마 페달 ≥1.0 유지 비율
-            P_MIN = float(getattr(self, "_TW_PEDAL_MIN", 1.0))
+            # 콤마 페달 ≥ P_MIN 유지 비율
             pedal_samples = sum(1 for (_, _, _, p) in self._tw_hist if p >= P_MIN)
             pedal_ratio = pedal_samples / max(1, len(self._tw_hist))
 
-            # ---------- 속도대별(저속/일반) 조건 분기 ----------
-            LOW_BOUND = 5.0  # m/s (~18 km/h)
+            # -------- 속도 구간별 기준 --------
             if v_ego < LOW_BOUND:
-                # 저속: 더 강한 ‘못 나감’ 조건 + 더 높은 의지 요구
-                dv_max = 0.01  # m/s
-                span_max = 0.05  # m/s
-                ratio_min = 0.80  # 페달 유지 비율
-                # 저속에서는 마지막 강한 의지 조건을 요구하지 않고, "지속 의지"를 더 중시
+                dv_max = DV_MAX_LOW
+                span_max = SPAN_MAX_LOW
+                ratio_min = RATIO_MIN_LOW
+                # 저속은 "지속 의지" 중시(마지막 강한 의지 미요구)
                 demand_ok = (pedal_ratio >= ratio_min)
+                mode = "LOW"
             else:
-                # 일반/고속: 기존 보수 조건
-                dv_max = 0.03  # m/s
-                span_max = 0.10  # m/s
-                ratio_min = 0.60
-                last_strong_intent = (aN >= 0.20) or (pN >= 1.10)
+                dv_max = DV_MAX_NORM
+                span_max = SPAN_MAX_NORM
+                ratio_min = RATIO_MIN_NORM
+                last_strong_intent = (aN >= A_LAST_STRONG) or (pN >= P_LAST_STRONG)
                 demand_ok = (pedal_ratio >= ratio_min) or last_strong_intent
+                mode = "NORM"
 
+            # '실질적 증가 없음' 판단
             poor_gain = (dv <= dv_max) and (v_span <= span_max)
-            fire = poor_gain and demand_ok
 
-            # ---------- 라치(ON) + 쿨다운 ----------
+            # -------- 히스테리시스(연속성 보장) + NEAR-STALL 로깅 --------
+            inst_ok = poor_gain and (pedal_ratio >= min(RATIO_MIN_LOW, RATIO_MIN_NORM))
+            if inst_ok:
+                self._tw_near_hold_s += _dt
+            else:
+                self._tw_near_hold_s = max(0.0, self._tw_near_hold_s - _dt / max(1e-3, HYST_DROP))
+
+            # NEAR 도달(2.0s) 1회 로깅
+            if (self._tw_near_hold_s >= WIN_S) and (not self._tw_near_logged):
+                self._tw_near_logged = True
+                _wd_log("STALL_NEAR",
+                        mode=mode,
+                        v_kph=round(vN * 3.6, 1),
+                        dv_mps=round(dv, 3),
+                        v_span=round(v_span, 3),
+                        pedal_ratio=round(pedal_ratio, 2),
+                        a_mean=round(a_mean, 3),
+                        p_mean=round(p_mean, 3),
+                        a_last=round(aN, 3),
+                        p_last=round(pN, 3),
+                        hold_s=round(self._tw_near_hold_s, 2),
+                        lead_on=bool(lead_present))
+
+            if self._tw_near_hold_s < 0.2:
+                self._tw_near_logged = False
+
+            # -------- 최종 발화(라치) + 쿨다운 --------
+            fire = poor_gain and demand_ok
             if fire:
                 self.stallDemandOpenroad = True
                 self._stall_openroad_pulse_t0 = now_s
-                self._tw_cool_until = now_s + 6.0
+                self._tw_cool_until = now_s + COOL_S
 
-                # 디버그 로그
-                self._cause_write_jsonl("wd_debug.jsonl", {
-                    "event": "TW_FIRE",
-                    "ts": __import__("datetime").datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                    "mode": "LOW" if v_ego < LOW_BOUND else "NORM",
-                    "v_kph": round(vN * 3.6, 1),
-                    "dv_mps": round(dv, 3),
-                    "v_span": round(v_span, 3),
-                    "pedal_ratio": round(pedal_ratio, 2),
-                    "a_mean": round(a_mean, 3),
-                    "p_mean": round(p_mean, 3),
-                    "a_last": round(aN, 3),
-                    "p_last": round(pN, 3),
-                    "lead_on": bool(lead_present),
-                })
+                _wd_log("TW_FIRE",
+                        mode=mode,
+                        v_kph=round(vN * 3.6, 1),
+                        dv_mps=round(dv, 3),
+                        v_span=round(v_span, 3),
+                        pedal_ratio=round(pedal_ratio, 2),
+                        a_mean=round(a_mean, 3),
+                        p_mean=round(p_mean, 3),
+                        a_last=round(aN, 3),
+                        p_last=round(pN, 3),
+                        lead_on=bool(lead_present))
+                return
+
+            # 발화 불가 사유 로그(게이트는 위에서 기록했으므로, 여기선 조건 미충족 사유만)
+            if poor_gain and (not demand_ok):
+                _wd_log("STALL_GATE_BLOCK",
+                        gate="demand_not_ok",
+                        mode=mode,
+                        pedal_ratio=round(pedal_ratio, 2),
+                        ratio_min=RATIO_MIN_LOW if mode == "LOW" else RATIO_MIN_NORM,
+                        a_last=round(aN, 3), p_last=round(pN, 3))
+
+            elif (not poor_gain) and (pedal_ratio >= ratio_min):
+                _wd_log("STALL_GATE_BLOCK",
+                        gate="gain_ok_not_met",
+                        mode=mode,
+                        dv_mps=round(dv, 3),
+                        v_span=round(v_span, 3),
+                        dv_req=dv_max, vspan_req=span_max)
+
         except Exception:
             # 보호
             pass
