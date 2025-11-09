@@ -1776,138 +1776,100 @@ class Controls:
                                     accel_des: float, pedal_cmd: float,
                                     brake: bool, lead_present: bool):
         """
-        EB ON일 때는 동작하지 않음.
-        '콤마 페달 ≥1%'인데 '2.0s 동안' 속도가 사실상 늘지 않으면 즉시 1회 라치(ON).
-        - 하드 게이트: 브레이크, 저속(SNG), GO/EB-해제 직후, 쿨다운 중 제외
-        - 윈도우: 2.0 s 고정, 연속창 요구 없음(즉시)
-        - 앞차 없음일 때는 dv, v_span 임계를 더 타이트
-        - ON은 최소 0.8 s 유지(기존 가드), 재트리거 쿨다운 8 s
+        EB ON일 때는 무조건 비활성.
+        '콤마 페달 ≥1.0'을 기준으로, 2.0초 창에서 '실질적 속도 증가 없음'일 때 1회 라치(ON).
+        - 하드 게이트: 브레이크, GO/EB-해제 직후, 쿨다운 중 제외
+        - 창 길이: 2.0 s 고정 (즉시 판정, 연속창/히스테리시스 없음)
+        - 고속/일반(≥5.0 m/s)과 저속(<5.0 m/s)에서 서로 다른 엄격도 적용
+          · 일반속도(≥5.0 m/s): dv ≤ 0.03 & v_span ≤ 0.10, pedal_ratio ≥ 0.60 또는 마지막 강한 의지(aN≥0.20 or pN≥1.10)
+          · 저속(<5.0 m/s):     dv ≤ 0.01 & v_span ≤ 0.05,  pedal_ratio ≥ 0.80 (리드 무관, 정말 못 나갈 때만)
+        - 라치 후 쿨다운: 6.0 s
         """
         try:
-            # ---------------- 하드 게이트 ----------------
+            # ---------- 하드 게이트 ----------
             if brake:
                 return
-
-            # EB/forceAccelZero ON이면 감지 중단
-            try:
-                eb_on = bool(self.sm['dynamicFollowData'].engineBrake) or bool(
-                    self.sm['dynamicFollowData'].forceAccelZero)
-            except Exception:
-                eb_on = False
-            if eb_on:
+            # EB ON이면 동작 금지(과민 방지)
+            if bool(getattr(self, "_eb_active", False)):
                 return
-
-            # 너무 저속(크리핑) 제외: 5.0 m/s(≈18 km/h) 미만
-            if v_ego < 5.0:
-                return
-
-            # 카메라-GO 또는 EB 해제 직후 정상 회복 구간 제외
-            if (now_s - float(getattr(self, "_go_active_t0", -9.9))) <= 1.5:
+            # GO 직후 또는 EB 해제 직후 정상 회복 구간은 제외
+            if (now_s - float(getattr(self, "_go_active_t0", -9.9))) <= float(getattr(self, "_TW_MIN_SINCE_GO", 1.5)):
                 return
             if (now_s - float(getattr(self, "_eb_last_end_t", -9.9))) <= 1.0:
                 return
-
-            # 라치 후 쿨다운
+            # 쿨다운 중이면 스킵
             if now_s < float(getattr(self, "_tw_cool_until", 0.0)):
                 return
 
-            # ---------------- 페달 스케일 정규화 ----------------
-            # pedal_cmd 가 0~1.x(명령) 또는 0~100(UI%) 어느 쪽이든 1% 이상으로 해석
-            ped_pct = float(pedal_cmd)
-            if ped_pct <= 1.5:  # 0~1.x 스케일로 보이면 %
-                ped_pct *= 100.0
-            strong_pedal = (ped_pct >= 1.0)  # "≥1%"
-
-            # ---------------- 히스토리 누적(2.0s) ----------------
+            # ---------- 히스토리 누적 (2.0s 고정 창) ----------
             WIN_S = 2.0
-            self._tw_hist.append((now_s, float(v_ego), float(accel_des), float(ped_pct)))
+            self._tw_hist.append((now_s, float(v_ego), float(accel_des), float(pedal_cmd)))
             cutoff = now_s - WIN_S
             self._tw_hist = [(t, v, a, p) for (t, v, a, p) in self._tw_hist if t >= cutoff]
-            if len(self._tw_hist) < 8:  # 100Hz 기준 최소 샘플 확보
+            if len(self._tw_hist) < 10:  # 20Hz 기준 최소 표본 보호
                 return
 
-            # ---------------- 창 통계 ----------------
+            # ---------- 창 통계 ----------
             t0, v0, _, _ = self._tw_hist[0]
             tN, vN, aN, pN = self._tw_hist[-1]
             dv = vN - v0
             v_min = min(v for (_, v, _, _) in self._tw_hist)
             v_max = max(v for (_, v, _, _) in self._tw_hist)
             v_span = v_max - v_min
+
             a_vals = [a for (_, _, a, _) in self._tw_hist]
             p_vals = [p for (_, _, _, p) in self._tw_hist]
-            a_mean = (sum(a_vals) / max(1, len(a_vals)))
-            p_mean = (sum(p_vals) / max(1, len(p_vals)))
+            a_mean = sum(a_vals) / len(a_vals)
+            p_mean = sum(p_vals) / len(p_vals)
 
-            # ---------------- 임계 설정 ----------------
-            # 기본 의지(가속 명령) 임계
-            A_MIN = 0.10
-            # 앞차 유무별 dv/v_span 임계
-            if lead_present:
-                dv_max = 0.12
-                span_max = 0.25
-                ratio_min = 0.60
+            # 콤마 페달 ≥1.0 유지 비율
+            P_MIN = float(getattr(self, "_TW_PEDAL_MIN", 1.0))
+            pedal_samples = sum(1 for (_, _, _, p) in self._tw_hist if p >= P_MIN)
+            pedal_ratio = pedal_samples / max(1, len(self._tw_hist))
+
+            # ---------- 속도대별(저속/일반) 조건 분기 ----------
+            LOW_BOUND = 5.0  # m/s (~18 km/h)
+            if v_ego < LOW_BOUND:
+                # 저속: 더 강한 ‘못 나감’ 조건 + 더 높은 의지 요구
+                dv_max = 0.01  # m/s
+                span_max = 0.05  # m/s
+                ratio_min = 0.80  # 페달 유지 비율
+                # 저속에서는 마지막 강한 의지 조건을 요구하지 않고, "지속 의지"를 더 중시
+                demand_ok = (pedal_ratio >= ratio_min)
             else:
-                dv_max = 0.05  # 훨씬 타이트
-                span_max = 0.12
-                ratio_min = 0.70
+                # 일반/고속: 기존 보수 조건
+                dv_max = 0.03  # m/s
+                span_max = 0.10  # m/s
+                ratio_min = 0.60
+                last_strong_intent = (aN >= 0.20) or (pN >= 1.10)
+                demand_ok = (pedal_ratio >= ratio_min) or last_strong_intent
 
-            # 의지 비율(가속명령 또는 페달 강함)
-            dem = sum(1 for (_, _, a, p) in self._tw_hist if (a >= A_MIN) or (p >= 1.0))
-            ratio = dem / max(1, len(self._tw_hist))
-
-            # ---------------- 발화 판단 ----------------
-            why_not = []
-            if not strong_pedal:
-                why_not.append("ped<1%")
             poor_gain = (dv <= dv_max) and (v_span <= span_max)
-            if not poor_gain:
-                why_not.append("gain_ok")
-            ok_demand = (ratio >= ratio_min) and ((a_mean >= A_MIN) or (p_mean >= 1.0))
-            if not ok_demand:
-                why_not.append("demand_low")
+            fire = poor_gain and demand_ok
 
-            fire = strong_pedal and poor_gain and ok_demand
+            # ---------- 라치(ON) + 쿨다운 ----------
+            if fire:
+                self.stallDemandOpenroad = True
+                self._stall_openroad_pulse_t0 = now_s
+                self._tw_cool_until = now_s + 6.0
 
-            # 디버그 로그(평가 기록)
-            self._cause_write_jsonl("wd_debug.jsonl", {
-                "event": "WD_EVAL",
-                "ts": __import__("datetime").datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                "fire": bool(fire),
-                "why_not": ([] if fire else why_not),
-                "v_kph": round(vN * 3.6, 1),
-                "dv_mps": round(dv, 3),
-                "avg_a": round(a_mean, 3),
-                "demand_ratio": round(ratio, 2),
-                "pedal_last": round(pN, 3),
-                "accel_des_last": round(aN, 3),
-                "ui_pct_last": round(getattr(self, "_ui_pedal_pct", 0.0), 1),
-                "lead_on": bool(lead_present),
-            })
-
-            if not fire:
-                return
-
-            # ---------------- 라치(ON) + 쿨다운 ----------------
-            self.stallDemandOpenroad = True
-            self._stall_openroad_pulse_t0 = now_s
-            # 인터페이스가 라이징 엣지로 ACC OFF→ON 펄스 수행(controlsState 플래그 연동)
-            self._tw_cool_until = now_s + 8.0  # 재트리거 8s 금지
-
-            # 발화 로그
-            self._cause_write_jsonl("wd_debug.jsonl", {
-                "event": "TW_FIRE",
-                "ts": __import__("datetime").datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                "lead_on": bool(lead_present),
-                "v_kph": round(vN * 3.6, 1),
-                "dv_mps": round(dv, 3),
-                "v_span": round(v_span, 3),
-                "ratio": round(ratio, 2),
-                "a_mean": round(a_mean, 3),
-                "p_mean": round(p_mean, 3),
-                "a_last": round(aN, 3),
-                "p_last": round(pN, 3),
-            })
+                # 디버그 로그
+                self._cause_write_jsonl("wd_debug.jsonl", {
+                    "event": "TW_FIRE",
+                    "ts": __import__("datetime").datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                    "mode": "LOW" if v_ego < LOW_BOUND else "NORM",
+                    "v_kph": round(vN * 3.6, 1),
+                    "dv_mps": round(dv, 3),
+                    "v_span": round(v_span, 3),
+                    "pedal_ratio": round(pedal_ratio, 2),
+                    "a_mean": round(a_mean, 3),
+                    "p_mean": round(p_mean, 3),
+                    "a_last": round(aN, 3),
+                    "p_last": round(pN, 3),
+                    "lead_on": bool(lead_present),
+                })
         except Exception:
+            # 보호
             pass
 
     def update_button_timers(self, buttonEvents):
