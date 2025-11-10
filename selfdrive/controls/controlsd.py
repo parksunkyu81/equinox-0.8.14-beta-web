@@ -1693,19 +1693,28 @@ class Controls:
         - wd_debug.jsonl에 모든 이벤트를 KST로 통일 기록.
         """
         try:
-            # -------- 로컬 유틸 / KST 로거 --------
-            from datetime import datetime, timezone, timedelta
-            KST = timezone(timedelta(hours=9))
+            # -------- 로컬 유틸 / KST 날짜별 로거 (경로/형식 변경, 경량화) --------
+            from datetime import datetime
+            # module-level (파일 맨 위 근처)
+            from datetime import timezone, timedelta
+            import os as _os
+            import json as _json
+            _KST = timezone(timedelta(hours=9))
+            _WD_DIR = "/data/openpilot/eb_logs"
 
             def _wd_log(event: str, **fields):
                 try:
-                    rec = {
-                        "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                        "event": event
-                    }
+                    ts = datetime.now(_KST)
+                    rec = {"ts": ts.strftime("%Y-%m-%d %H:%M:%S"), "event": event}
                     rec.update(fields)
-                    with open("/data/wd_debug.jsonl", "a", encoding="utf-8") as f:
-                        import json as _json
+                    # 자정 경과 시 파일 경로 갱신
+                    cur_key = ts.strftime('%Y_%m_%d')
+                    if getattr(self, "_wd_cur_key", None) != cur_key:
+                        self._wd_cur_key = cur_key
+                        self._wd_log_path = f"/data/openpilot/eb_logs/wd_debug_{cur_key}.log"
+                        if not _os.path.isdir(_WD_DIR):
+                            _os.makedirs(_WD_DIR, exist_ok=True)
+                    with open(self._wd_log_path, "a", encoding="utf-8") as f:
                         f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
                 except Exception:
                     pass
