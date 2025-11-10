@@ -1856,6 +1856,7 @@ class Controls:
             # 콤마 페달 ≥ P_MIN 유지 비율
             pedal_samples = sum(1 for (_, _, _, p) in self._tw_hist if p >= P_MIN)
             print("pedal_samples ====================== > ", pedal_samples)
+            print("TW p values:", ", ".join(f"{p:.3f}" for *_, p in self._tw_hist), f"| P_MIN={P_MIN:.3f}")
             pedal_ratio = pedal_samples / max(1, len(self._tw_hist))
 
             # --- 추가: a≈0(무가속) 지속 시간 적분 ---
