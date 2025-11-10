@@ -1905,6 +1905,18 @@ class Controls:
             if self._tw_near_hold_s < 0.2:
                 self._tw_near_logged = False
 
+            _wd_log("TW_CHECK",
+                    dv_mps=round(dv, 3),
+                    v_span=round(v_span, 3),
+                    a_zero_s=round(a_zero_s, 2),
+                    ratio_min=round(ratio_min, 2),
+                    pedal_ratio=round(pedal_ratio, 2),
+                    poor_gain=bool(poor_gain),
+                    demand_ok=bool(demand_ok),
+                    a_zero_2s=bool(a_zero_2s),
+                    fire_LHS=bool(poor_gain and demand_ok),
+                    fire_RHS=bool(a_zero_2s and (pedal_ratio >= ratio_min)),
+                    )
             # -------- 최종 발화(라치) + 쿨다운 --------
             # 기존 poor_gain+demand_ok OR 무가속 2초 + 의지 충분
             fire = (poor_gain and demand_ok) or (a_zero_2s and (pedal_ratio >= ratio_min))
