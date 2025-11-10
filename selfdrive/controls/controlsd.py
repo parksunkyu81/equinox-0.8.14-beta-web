@@ -301,7 +301,6 @@ class Controls:
         self.desired_curvature = 0.0
         self.desired_curvature_rate = 0.0
         self.comma_pedal = 0.0
-        self.comma_pedal_target = 0.0
 
         # --- UI 콤마페달 퍼센트 슬루(상승 50% 가속) ---
         # 화면에 보이는 퍼센트만 빠르게(상승 150 %/s) 반응하도록 별도 상태를 둔다.
@@ -832,6 +831,48 @@ class Controls:
             kp = 0.02 if limited_curv else 0.01
             error = max_speed - self.max_speed_clu
             self.max_speed_clu = self.max_speed_clu + error * kp
+
+    def _lead_present_from_model(self) -> bool:
+        """
+        modelV2 기반 '앞차 존재' 여부만 판단 (파라미터 없음).
+        - leadsV3가 있으면 우선 사용, 없으면 구버전 leads 사용
+        - 가장 확률(prob)이 높은 리드만 고려
+        - x(거리)와 vRel(상대속도)에 간단한 sanity 필터 적용
+        튜닝값(옵션, 없으면 기본값 사용):
+          self._LEAD_PROB_TH      (default 0.50)
+          self._LEAD_X_MAX        (default 120.0 m)
+          self._LEAD_VREL_ABS_MAX (default 50.0 m/s)
+        """
+        prob_th = float(getattr(self, "_LEAD_PROB_TH", 0.50))
+        x_max = float(getattr(self, "_LEAD_X_MAX", 120.0))
+        vrel_abs_max = float(getattr(self, "_LEAD_VREL_ABS_MAX", 50.0))
+
+        try:
+            mv2 = self.sm['modelV2']  # SubMaster에 'modelV2' 구독되어 있어야 함
+            leads = getattr(mv2, 'leadsV3', None)
+            if not leads:
+                leads = getattr(mv2, 'leads', None)
+            if not leads:
+                return False
+
+            best_prob = 0.0
+            for ld in leads:
+                prob = float(getattr(ld, 'prob', 0.0))
+                x = float(getattr(ld, 'x', 9e9))
+                v_rel = float(getattr(ld, 'vRel', getattr(ld, 'v', 0.0)))
+
+                # 앞에 있고(0<x), 너무 멀지 않고, 상대속도도 비정상적이지 않은 후보만
+                if not (0.0 < x <= x_max):
+                    continue
+                if abs(v_rel) > vrel_abs_max:
+                    continue
+
+                if prob > best_prob:
+                    best_prob = prob
+
+            return bool(best_prob >= prob_th)
+        except Exception:
+            return False
 
     def update_events(self, CS):
         """Compute carEvents from carState"""
@@ -1517,8 +1558,7 @@ class Controls:
                 accel_des=float(actuators.accel),
                 pedal_cmd=float(self.comma_pedal) / 100.0,  # UI 퍼센트라면 0~1 스케일로 변환
                 brake=bool(CS.brakePressed),
-                lead_present=bool(
-                    getattr(self.sm['radarState'], 'leadOne', None) and self.sm['radarState'].leadOne.status),
+                lead_present=self._lead_present_from_model(),  # ModelV2 사용 (레이터 없음)
             )
 
             # ======================================================================================= #
@@ -1669,52 +1709,43 @@ class Controls:
                                     accel_des: float, pedal_cmd: float,
                                     brake: bool, lead_present: bool):
         """
-        P0 최적화 버전 (통합 로깅 + 히스테리시스 + 게이트 사유 기록 + NEAR-STALL 감시)
+        P0 최적화 버전 (통합 로깅 + 히스테리시스 + 게이트 사유 기록 + NEAR-STALL + '무가속 2초' 감지)
 
         핵심 로직
         - EB ON, 브레이크, GO/EB-해제 직후, 쿨다운 중: 동작 금지
         - 2.0s 창에서 '실질적 속도 증가 없음' + '의지' 조건 → 라치(ON) + 쿨다운 6.0s
+        - a≈0(무가속) 누적시간이 창 길이 이상이면(기본 2.0s) → 대체 트리거 허용
         - 저속/일반 속도에서 엄격도 차등
         - 히스테리시스: 창 판정이 순간 튐에도 연속성 유지(near-hold 가산/감산)
-        - 통합 로깅:
-            * STALL_NEAR: 페달≥1% & poor-gain(느린 증가) 상태가 누적되어 2.0s 도달 시 1회
-            * TW_FIRE   : 실제 라치(ON)
-            * STALL_GATE_BLOCK: 게이트에 막혀서 불발(사유/수치 포함)
 
         파라미터(기본값은 getattr로 가져와 오버라이드 가능)
         - WIN_S(2.0), COOL_S(6.0), LOW_BOUND(5.0 m/s), P_MIN(1.0)
         - 저속: dv≤0.01, v_span≤0.05, pedal_ratio≥0.80
         - 일반: dv≤0.03, v_span≤0.10, pedal_ratio≥0.60 or (aN≥0.20 or pN≥1.10)
-        - NEAR_A_TH는 별도 가속 신호 없이 poor-gain으로 대체(속도창 기준 판정)
         - 히스테리시스 해제 지연 HYST_DROP=0.2s
+        - 무가속 간주 임계 A_ZERO_EPS=0.02 m/s²
 
-        주석:
-        - pedal_cmd 스케일은 기존 코드의 기준 그대로 사용(≥1.0 == 100%로 가정).
-        - wd_debug.jsonl에 모든 이벤트를 KST로 통일 기록.
+        로깅 (KST, 날짜별 파일):
+        - 경로: /data/openpilot/eb_logs/wd_debug_YYYY_MM_DD.log (JSONL)
+        - 이벤트: STALL_NEAR, TW_FIRE, STALL_GATE_BLOCK
         """
         try:
-            # -------- 로컬 유틸 / KST 날짜별 로거 (경로/형식 변경, 경량화) --------
-            from datetime import datetime
-            # module-level (파일 맨 위 근처)
-            from datetime import timezone, timedelta
-            import os as _os
-            import json as _json
-            _KST = timezone(timedelta(hours=9))
-            _WD_DIR = "/data/openpilot/eb_logs"
+            # -------- 로컬 유틸 / KST 날짜별 로거 --------
+            from datetime import datetime, timezone, timedelta
+            import os, json as _json
+            KST = timezone(timedelta(hours=9))
 
             def _wd_log(event: str, **fields):
                 try:
-                    ts = datetime.now(_KST)
+                    ts = datetime.now(KST)
                     rec = {"ts": ts.strftime("%Y-%m-%d %H:%M:%S"), "event": event}
                     rec.update(fields)
-                    # 자정 경과 시 파일 경로 갱신
-                    cur_key = ts.strftime('%Y_%m_%d')
-                    if getattr(self, "_wd_cur_key", None) != cur_key:
-                        self._wd_cur_key = cur_key
-                        self._wd_log_path = f"/data/openpilot/eb_logs/wd_debug_{cur_key}.log"
-                        if not _os.path.isdir(_WD_DIR):
-                            _os.makedirs(_WD_DIR, exist_ok=True)
-                    with open(self._wd_log_path, "a", encoding="utf-8") as f:
+                    # 파일 경로/이름: /data/openpilot/eb_logs/wd_debug_YYYY_MM_DD.log
+                    log_dir = "/data/openpilot/eb_logs"
+                    if not os.path.isdir(log_dir):
+                        os.makedirs(log_dir, exist_ok=True)
+                    log_path = os.path.join(log_dir, f"wd_debug_{ts.strftime('%Y_%m_%d')}.log")
+                    with open(log_path, "a", encoding="utf-8") as f:
                         f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
                 except Exception:
                     pass
@@ -1723,9 +1754,9 @@ class Controls:
             # 창/쿨다운/히스테리시스
             WIN_S = float(getattr(self, "_TW_WIN_S", 2.0))
             COOL_S = float(getattr(self, "_TW_COOL_S", 6.0))
-            HYST_DROP = float(getattr(self, "_TW_HYST_DROP", 0.2))  # 해제 지연(초) — near-hold에서 감산속도 조절
+            HYST_DROP = float(getattr(self, "_TW_HYST_DROP", 0.2))  # 해제 지연(초)
             LOW_BOUND = float(getattr(self, "_TW_LOW_BOUND", 5.0))  # m/s (~18 km/h)
-            P_MIN = float(getattr(self, "_TW_PEDAL_MIN", 1.0))  # 콤마 페달 ≥1.0 기준
+            P_MIN = float(getattr(self, "_TW_PEDAL_MIN", 1.0))  # 콤마 페달 ≥1.0 기준(=100%)
 
             # 속도별 엄격도
             DV_MAX_LOW = float(getattr(self, "_TW_DV_MAX_LOW", 0.01))
@@ -1737,6 +1768,9 @@ class Controls:
             RATIO_MIN_NORM = float(getattr(self, "_TW_RATIO_MIN_NORM", 0.60))
             A_LAST_STRONG = float(getattr(self, "_TW_A_LAST_STRONG", 0.20))
             P_LAST_STRONG = float(getattr(self, "_TW_P_LAST_STRONG", 1.10))
+
+            # 무가속 간주 임계 (m/s^2)
+            A_ZERO_EPS = float(getattr(self, "_TW_A_ZERO_EPS", 0.02))
 
             # 하드 게이트 파라미터
             MIN_SINCE_GO = float(getattr(self, "_TW_MIN_SINCE_GO", 1.5))
@@ -1761,8 +1795,8 @@ class Controls:
             # -------- 하드 게이트 --------
             # 브레이크 중
             if brake:
-                # 게이트 사유 로깅(저빈도로만 찍고 싶으면 조건 추가)
-                _wd_log("STALL_GATE_BLOCK", gate="brake", brake=True, eb_on=bool(getattr(self, "_eb_active", False)))
+                _wd_log("STALL_GATE_BLOCK", gate="brake",
+                        brake=True, eb_on=bool(getattr(self, "_eb_active", False)))
                 return
             # EB ON
             if bool(getattr(self, "_eb_active", False)):
@@ -1779,15 +1813,15 @@ class Controls:
                 return
             # 쿨다운
             if now_s < float(self._tw_cool_until):
-                _wd_log("STALL_GATE_BLOCK", gate="cooldown", cool_left_s=round(self._tw_cool_until - now_s, 2))
+                _wd_log("STALL_GATE_BLOCK", gate="cooldown",
+                        cool_left_s=round(self._tw_cool_until - now_s, 2))
                 return
 
             # -------- 히스토리 누적(2.0s 창 유지) --------
             self._tw_hist.append((now_s, float(v_ego), float(accel_des), float(pedal_cmd)))
             cutoff = now_s - WIN_S
-            # 창 내로 슬라이스
+            # 창 내로 슬라이스(앞쪽을 한 번에 재구성)
             if self._tw_hist and self._tw_hist[0][0] < cutoff:
-                # 리스트 컴프리헨션보다 while pop(0)이 비용 큼 → 한 번에 재구성
                 self._tw_hist = [(t, v, a, p) for (t, v, a, p) in self._tw_hist if t >= cutoff]
 
             if len(self._tw_hist) < 10:  # 20Hz 가정 시 최소표본 보호
@@ -1813,6 +1847,17 @@ class Controls:
             # 콤마 페달 ≥ P_MIN 유지 비율
             pedal_samples = sum(1 for (_, _, _, p) in self._tw_hist if p >= P_MIN)
             pedal_ratio = pedal_samples / max(1, len(self._tw_hist))
+
+            # --- 추가: a≈0(무가속) 지속 시간 적분 ---
+            a_zero_s = 0.0
+            for i in range(1, len(self._tw_hist)):
+                t_prev, _, a_prev, _ = self._tw_hist[i - 1]
+                t_cur, _, a_cur, _ = self._tw_hist[i]
+                dt_i = max(0.0, t_cur - t_prev)
+                # 두 샘플 모두 |a|가 작으면 그 구간을 a≈0 으로 누적
+                if (abs(a_prev) <= A_ZERO_EPS) and (abs(a_cur) <= A_ZERO_EPS):
+                    a_zero_s += dt_i
+            a_zero_2s = (a_zero_s >= WIN_S)
 
             # -------- 속도 구간별 기준 --------
             if v_ego < LOW_BOUND:
@@ -1845,22 +1890,24 @@ class Controls:
                 self._tw_near_logged = True
                 _wd_log("STALL_NEAR",
                         mode=mode,
-                        v_kph=round(vN * 3.6, 1),
-                        dv_mps=round(dv, 3),
+                        v_kph=round(vN * 3.6, 1),    # "Low" : 저속 구간(18km/h), "NORM": 일반 속도 구간
+                        dv_mps=round(dv, 3),     # 2초 창 동안 실질적 속도 증가가 있었는지를 보는 핵심 지표
                         v_span=round(v_span, 3),
-                        pedal_ratio=round(pedal_ratio, 2),
+                        pedal_ratio=round(pedal_ratio, 2),     # 운전 의지 지표. 값이 클수록 “가속 의지 있음”.
                         a_mean=round(a_mean, 3),
                         p_mean=round(p_mean, 3),
                         a_last=round(aN, 3),
                         p_last=round(pN, 3),
+                        a_zero_s=round(a_zero_s, 2),       # 가속이 없었던 누적 시간
                         hold_s=round(self._tw_near_hold_s, 2),
-                        lead_on=bool(lead_present))
+                        lead_on=bool(lead_present))        # 앞차 유무
 
             if self._tw_near_hold_s < 0.2:
                 self._tw_near_logged = False
 
             # -------- 최종 발화(라치) + 쿨다운 --------
-            fire = poor_gain and demand_ok
+            # 기존 poor_gain+demand_ok OR 무가속 2초 + 의지 충분
+            fire = (poor_gain and demand_ok) or (a_zero_2s and (pedal_ratio >= ratio_min))
             if fire:
                 self.stallDemandOpenroad = True
                 self._stall_openroad_pulse_t0 = now_s
@@ -1876,6 +1923,7 @@ class Controls:
                         p_mean=round(p_mean, 3),
                         a_last=round(aN, 3),
                         p_last=round(pN, 3),
+                        a_zero_s=round(a_zero_s, 2),
                         lead_on=bool(lead_present))
                 return
 
