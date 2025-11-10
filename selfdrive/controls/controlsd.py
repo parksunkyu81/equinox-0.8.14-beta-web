@@ -398,7 +398,7 @@ class Controls:
         self._TW_MIN_SINCE_GO = 1.5  # s
         self._TW_WIN_S = 1.20  # s
         self._TW_DV_MAX = 0.12  # m/s
-        self._TW_PEDAL_MIN = 1.00
+        self._TW_PEDAL_MIN = 0.1
         self._TW_ACCEL_MIN = 0.22  # m/s^2
         self._TW_DEMAND_MIN = 0.70  # 비율
         self._TW_CONSEC_REQ = 2  # 연속 창 수
