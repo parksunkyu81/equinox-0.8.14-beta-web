@@ -435,26 +435,6 @@ class Controls:
         except Exception:
             pass
 
-    def _cause_write_summary(self):
-        import json, os, time, datetime
-        d = self._cause_logger_daydir()
-        if not d: return
-        now = time.time()
-        if (now - self._cause_last_flush_s) < 5.0 and not self._cause_dirty:
-            return
-        payload = {
-            "ts_epoch": now,
-            "ts_event": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-            "counts": dict(self._cause_counts),
-        }
-        try:
-            with open(os.path.join(d, "stall_summary.json"), "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-            self._cause_last_flush_s = now
-            self._cause_dirty = False
-        except Exception:
-            pass
-
     # ================== EB 함수 시작 ======================== #
     # 레벨별 엔진브레이크 통합 처리
     # - EB ON 시 가속/콤마페달 감쇠, EB OFF 직후 소프트 리커버리
