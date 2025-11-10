@@ -1761,7 +1761,7 @@ class Controls:
             COOL_S = float(getattr(self, "_TW_COOL_S", 6.0))
             HYST_DROP = float(getattr(self, "_TW_HYST_DROP", 0.2))  # 해제 지연(초)
             LOW_BOUND = float(getattr(self, "_TW_LOW_BOUND", 5.0))  # m/s (~18 km/h)
-            P_MIN = float(getattr(self, "_TW_PEDAL_MIN", 1.0))  # 콤마 페달 ≥1.0 기준(=100%)
+            P_MIN = float(getattr(self, "_TW_PEDAL_MIN", 0.1))  # 콤마 페달 ≥1.0 기준(=100%)
 
             # 속도별 엄격도
             DV_MAX_LOW = float(getattr(self, "_TW_DV_MAX_LOW", 0.01))
@@ -1823,6 +1823,8 @@ class Controls:
                 return
 
             # -------- 히스토리 누적(2.0s 창 유지) --------
+
+            print("pedal_cmd =============================", pedal_cmd)
             self._tw_hist.append((now_s, float(v_ego), float(accel_des), float(pedal_cmd)))
             cutoff = now_s - WIN_S
             # 창 내로 슬라이스(앞쪽을 한 번에 재구성)
@@ -1849,6 +1851,8 @@ class Controls:
             a_mean = sum(a_vals) / len(a_vals)
             p_mean = sum(p_vals) / len(p_vals)
 
+
+            print("len(self._tw_hist): sample ====================== > ", len(self._tw_hist))
             # 콤마 페달 ≥ P_MIN 유지 비율
             pedal_samples = sum(1 for (_, _, _, p) in self._tw_hist if p >= P_MIN)
             pedal_ratio = pedal_samples / max(1, len(self._tw_hist))
