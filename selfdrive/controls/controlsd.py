@@ -348,6 +348,8 @@ class Controls:
         self._lowspd_same_dir_time = 0.0
         self._lowspd_last_sign = 0.0
 
+        self.comma_pedal_target = 0.0
+
 
         # TODO: no longer necessary, aside from process replay
         self.sm['liveParameters'].valid = True
@@ -1282,6 +1284,9 @@ class Controls:
             except Exception:
                 a_pos_max = 1.6
 
+            # 최종 가속을 상한으로 정규화 → 0.0~1.25 범위
+            self.comma_pedal_target = max(0.0, min(1.25, float(actuators.accel) / max(1e-3, a_pos_max)))
+
             # jerk 여유: LoC에 노출된 값이 있으면 사용, 없으면 안전 기본값
             jerk_floor = getattr(self.LoC, "jerk_min", 1.0)
             jerk_max = getattr(self.LoC, "jerk_max", 1.5)
@@ -1556,7 +1561,7 @@ class Controls:
                 now_s=sec_since_boot(),
                 v_ego=CS.vEgo,
                 accel_des=float(actuators.accel),
-                pedal_cmd=float(self.comma_pedal) / 100.0,  # UI 퍼센트라면 0~1 스케일로 변환
+                pedal_cmd=float(self.comma_pedal_target),   # ← 정규화된 의지(0.0~1.25) 직접 사용
                 brake=bool(CS.brakePressed),
                 lead_present=self._lead_present_from_model(),  # ModelV2 사용 (레이터 없음)
             )
