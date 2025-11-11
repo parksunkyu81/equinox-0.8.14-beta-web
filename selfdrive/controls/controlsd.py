@@ -383,8 +383,6 @@ class Controls:
 
         # 콤마 페달 상태 비정상 동작 최후 보정 (2025-10-31)
         self.stallDemandOpenroad = False
-        # 콤마 페달 1% 이상 상태에서 가속이 2초 동안 안된 경우 보정 (2025-11-11)
-        self.stallMoveDemandOpenroad = False
 
         # -------- Stall 원인 카운터/요약 로거 --------
         # 누적 카운터(프로세스 생존 동안 누적; 요약 JSON은 주기적으로 저장)
@@ -1931,7 +1929,6 @@ class Controls:
             fire = (poor_gain and demand_ok) or (a_zero_2s and (pedal_ratio >= ratio_min))
             if fire:
                 self.stallDemandOpenroad = True
-                self.stallMoveDemandOpenroad = True
                 self._stall_openroad_pulse_t0 = now_s
                 self._tw_cool_until = now_s + COOL_S
 
@@ -2258,9 +2255,7 @@ class Controls:
         controlsState.forceAccelZero = bool(self.sm['dynamicFollowData'].forceAccelZero)
         controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
         # accel zero status (20251031)
-        controlsState.stallDemandOpenroad = bool(self.sm['dynamicFollowData'].stallDemandOpenroad)
-        controlsState.stallMoveDemandOpenroad = bool(self.stallMoveDemandOpenroad)
-
+        #controlsState.stallDemandOpenroad = bool(self.sm['dynamicFollowData'].stallDemandOpenroad)
         controlsState.totalCameraOffset = totalCameraOffset
 
         lat_tuning = self.CP.lateralTuning.which()
