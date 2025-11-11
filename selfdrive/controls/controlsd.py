@@ -1766,7 +1766,7 @@ class Controls:
             # 속도별 엄격도
             DV_MAX_LOW = float(getattr(self, "_TW_DV_MAX_LOW", 0.01))
             SPAN_MAX_LOW = float(getattr(self, "_TW_SPAN_MAX_LOW", 0.05))
-            RATIO_MIN_LOW = float(getattr(self, "_TW_RATIO_MIN_LOW", 0.30))
+            RATIO_MIN_LOW = float(getattr(self, "_TW_RATIO_MIN_LOW", 0.28))
 
             DV_MAX_NORM = float(getattr(self, "_TW_DV_MAX_NORM", 0.03))
             SPAN_MAX_NORM = float(getattr(self, "_TW_SPAN_MAX_NORM", 0.10))
@@ -1866,24 +1866,60 @@ class Controls:
                     a_zero_s += dt_i
             a_zero_2s = (a_zero_s >= WIN_S)
 
-            # -------- 속도 구간별 기준 --------
-            if v_ego < LOW_BOUND:
-                dv_max = DV_MAX_LOW
-                span_max = SPAN_MAX_LOW
-                ratio_min = RATIO_MIN_LOW
-                # 저속은 "지속 의지" 중시(마지막 강한 의지 미요구)
-                demand_ok = (pedal_ratio >= ratio_min)
-                mode = "LOW"
-            else:
-                dv_max = DV_MAX_NORM
-                span_max = SPAN_MAX_NORM
-                ratio_min = RATIO_MIN_NORM
-                last_strong_intent = (aN >= A_LAST_STRONG) or (pN >= P_LAST_STRONG)
-                demand_ok = (pedal_ratio >= ratio_min) or last_strong_intent
-                mode = "NORM"
+            # (2) LOW↔NORM 전이: smoothstep 보간(경계 튐 방지)
+            V0 = LOW_BOUND - 1.0   # 전이 시작
+            V1 = LOW_BOUND + 3.0   # 전이 종료
+            t  = (v_ego - V0) / max(1e-6, (V1 - V0))
+            if t < 0.0: t = 0.0
+            elif t > 1.0: t = 1.0
+            blend = (t * t) * (3.0 - 2.0 * t)  # smoothstep(0..1)
 
-            # '실질적 증가 없음' 판단
-            poor_gain = (dv <= dv_max) and (v_span <= span_max)
+            # ratio_min 보간
+            ratio_min = RATIO_MIN_LOW + (RATIO_MIN_NORM - RATIO_MIN_LOW) * blend
+
+            # dv/span 임계도 연속 보간(원하면 유지 가능)
+            dv_max   = DV_MAX_LOW   + (DV_MAX_NORM   - DV_MAX_LOW)   * blend
+            span_max = SPAN_MAX_LOW + (SPAN_MAX_NORM - SPAN_MAX_LOW) * blend
+
+            # (3) 쿨다운/보호윈도우 해제 직후 0.1~0.2s(≈10프레임) 임시 상향으로 오발 방지
+            _frames_since_cd = int(getattr(self, "_frames_since_cd", 999))
+            if _frames_since_cd < 10:
+                ratio_min = min(0.50, ratio_min + 0.05)
+
+            # (4) 강한 의지(last_strong_intent)는 속도 올라갈수록만 인정
+            allow_strong_intent = (blend >= 0.35)
+            last_strong_intent = (aN >= A_LAST_STRONG) or (pN >= P_LAST_STRONG)
+
+            # 단일 규칙: 기본은 pedal_ratio 기준, 필요 시 strong intent 추가 인정
+            demand_ok = (pedal_ratio >= ratio_min) or (allow_strong_intent and last_strong_intent)
+
+            # 로깅용 모드 태그(분석 편의)
+            mode = "LOW" if blend < 0.5 else "NORM"
+
+            # (5) '실질적 증가 없음' 판단(이름/결측 안전 가드)
+            import math
+            _dv_raw   = locals().get("dv_mps", None)
+            if _dv_raw is None:
+                _dv_raw = locals().get("dv", None)
+            _span_raw = locals().get("v_span", None)
+            if _span_raw is None:
+                _span_raw = locals().get("vspan", None)
+            def _num_or_none(x):
+                try:
+                    x = float(x)
+                    return x if math.isfinite(x) else None
+                except Exception:
+                    return None
+            _dv   = _num_or_none(_dv_raw)
+            _span = _num_or_none(_span_raw)
+            poor_gain = (_dv is not None and _span is not None and
+                         _dv <= dv_max and _span <= span_max)
+            # (선택) 디버그: 결측 원인 로깅
+            if _dv is None or _span is None:
+                try:
+                    cloudlog.info(f"TW_CHECK poor_gain inputs missing dv={_dv_raw} span={_span_raw}")
+                except Exception:
+                    pass
 
             # -------- 히스테리시스(연속성 보장) + NEAR-STALL 로깅 --------
             inst_ok = poor_gain and (pedal_ratio >= min(RATIO_MIN_LOW, RATIO_MIN_NORM))
