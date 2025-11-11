@@ -837,6 +837,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     // EB 상태
     bool forceAccelZero = controls_state.getForceAccelZero();
     bool stallDemandOpenroad = controls_state.getStallDemandOpenroad();  // accel zero status
+    bool stallMoveDemandOpenroad = controls_state.getStallMoveDemandOpenroad();  // accel zero status
     int commaPedalPercent = (int)controls_state.getCommaPedalPercent();
     float accel = car_control.getActuators().getAccel();
 
@@ -847,6 +848,8 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
       p.setBrush(QColor(0, 200, 83, 235));      // EB ON - green
     } else if (stallDemandOpenroad) {
       p.setBrush(QColor(255, 64, 64, 235));    // Accel zero - soft red
+    } else if (stallMoveDemandOpenroad) {
+      p.setBrush(QColor(255, 235, 59, 235));    // Move-demand stall - soft yellow
     } else {
       p.setBrush(QColor(0, 0, 0, 235));         // EB OFF - black
     }
@@ -859,7 +862,9 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     if (forceAccelZero) {
       ebText = "EB: ON";
     } else if (stallDemandOpenroad) {
-      ebText = "ACCEL: 0";
+      ebText = "PEDAL: OFF";
+    } else if (stallMoveDemandOpenroad) {
+      ebText = "PEDAL: 2S";
     } else {
       ebText = "EB: OFF";
     }
