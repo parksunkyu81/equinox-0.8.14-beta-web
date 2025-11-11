@@ -366,6 +366,18 @@ class Controls:
 
         self.comma_pedal_target = 0.0
 
+        # ---- SNG Boost (lead 출발/도심 출발) ----
+        # 부스트 창 동안만 LoC PID의 a_max(양가속 상한)를 20% 상향
+        self.SNG_WINDOW_S   = 2.0     # 유지 시간 (초)
+        self.SNG_BOOST_GAIN = 1.20    # a_max × 1.20
+        self.SNG_A_MAX_CAP  = 2.30    # 안전 캡 (차량/승차감 보호, 차량에 맞게 2.1~2.4)
+        self._sng_boost_until = -1.0  # now_s 기준 종료 시각
+
+        # --- lead dRel 상승 감지를 위한 상태 (앞차 출발 보강) ---
+        self._lead_prev_ts = -1.0
+        self._lead_prev_drel = None
+
+
 
         # TODO: no longer necessary, aside from process replay
         self.sm['liveParameters'].valid = True
@@ -416,7 +428,7 @@ class Controls:
         self._TW_MIN_SINCE_GO = 1.5  # s
         self._TW_WIN_S = 1.20  # s
         self._TW_DV_MAX = 0.12  # m/s
-        self._TW_PEDAL_MIN = 0.1
+        self._TW_PEDAL_MIN = 0.1  # 페달 20% 상승 조건
         self._TW_ACCEL_MIN = 0.22  # m/s^2
         self._TW_DEMAND_MIN = 0.70  # 비율
         self._TW_CONSEC_REQ = 2  # 연속 창 수
@@ -1282,6 +1294,17 @@ class Controls:
             t_since_plan = (self.sm.frame - self.sm.rcv_frame['longitudinalPlan']) * DT_CTRL
 
             #actuators.accel = self.LoC.update(self.active, CS, long_plan, pid_accel_limits, t_since_plan)
+            # --- [SNG Boost 적용 전 준비] 현재 시간 ---
+            _now_s_for_sng = sec_since_boot()
+            # --- [SNG Boost] 창이 열려 있으면 a_max만 일시 상향(LoC 내부 pos_limit 과중복 방지) ---
+            try:
+                if (_now_s_for_sng > 0.0) and (_now_s_for_sng < float(self._sng_boost_until)):
+                    a_min, a_max = float(pid_accel_limits[0]), float(pid_accel_limits[1])
+                    a_max_boost = min(self.SNG_A_MAX_CAP, a_max * self.SNG_BOOST_GAIN)
+                    pid_accel_limits = (a_min, max(a_max, a_max_boost))
+            except Exception:
+                pass
+
             acc = self.LoC.update(self.active, CS, long_plan, pid_accel_limits, t_since_plan)
             try:
                 acc = float(acc)
@@ -1382,23 +1405,70 @@ class Controls:
             if self._eb_quarantine_until > 0.0 and now_s < self._eb_quarantine_until:
                 eb_on = False
 
+            # Tripwire 게이트에서 참조하는 EB 플래그를 동기화
+            self._eb_active = bool(eb_on)
+
             # planner-zero 근접 판정 (현재 accel 명령 기준)
             near_zero_accel = (-0.02 <= float(actuators.accel) <= 0.02)
 
-            # 리드 출발/언더 보조 신호
+            # 리드 출발/언더 보조 신호 (비전 기반: modelV2.leadsV3/leads) - 2025-11-11 ===================#
             lead_present = False
             v_rel = 0.0
+            d_rel = None
+            drel_rise = 0.0
             try:
-                rs = self.sm['radarState']
-                lead_present = bool(getattr(rs, "leadOne", None) and rs.leadOne.status)
-                v_rel = float(getattr(rs, "leadVrel", 0.0) or 0.0)
-            except Exception:
-                pass
+                mv2 = self.sm['modelV2']
+                leads = getattr(mv2, 'leadsV3', None)
+                if not leads:
+                    leads = getattr(mv2, 'leads', None)
 
-            lead_departing = bool(lead_present and (v_rel > 0.0))
+                # 가장 확률 높은 후보 1개 선택 (sanity 필터 포함)
+                best = None
+                best_prob = 0.0
+                prob_th = float(getattr(self, "_LEAD_PROB_TH", 0.50))
+                x_max = float(getattr(self, "_LEAD_X_MAX", 120.0))
+                vrel_abs_max = float(getattr(self, "_LEAD_VREL_ABS_MAX", 50.0))
+
+                if leads:
+                    for ld in leads:
+                        prob = float(getattr(ld, 'prob', 0.0))
+                        x = float(getattr(ld, 'x', 9e9))
+                        # 일부 브랜치에선 v 필드를 쓰기도 함
+                        vrel = float(getattr(ld, 'vRel', getattr(ld, 'v', 0.0)))
+                        if not (0.0 < x <= x_max):
+                            continue
+                        if abs(vrel) > vrel_abs_max:
+                            continue
+                        if prob > best_prob:
+                            best_prob = prob
+                            best = (x, vrel)
+
+                if best and (best_prob >= prob_th):
+                    lead_present = True
+                    d_rel = float(best[0])   # 비전 기반 거리추정 → dRel로 사용
+                    v_rel = float(best[1])   # 상대속도
+                    # 프레임 간 dRel 상승량 계산 (0.5s 이내 샘플만)
+                    if self._lead_prev_ts >= 0.0 and (now_s - self._lead_prev_ts) <= 0.5 and self._lead_prev_drel is not None:
+                        drel_rise = d_rel - self._lead_prev_drel
+                    self._lead_prev_drel = d_rel
+                    self._lead_prev_ts = now_s
+                else:
+                    # 리드 소실 시 이전 상태 초기화(불필요한 rise 방지)
+                    self._lead_prev_ts = -1.0
+                    self._lead_prev_drel = None
+            except Exception:
+                # 모델 신호 불가 시 보수적으로 '없음' 처리
+                self._lead_prev_ts = -1.0
+                self._lead_prev_drel = None
+        # ========================================================================================== #
+
+            # 레이더 vRel>0 OR dRel 상승(>= 0.20m) 중 하나면 출발로 인정
+            GO_DREL_RISE_TH = 0.20
+            GO_VREL_TH = 0.00
+            lead_departing = bool(lead_present and ((v_rel > GO_VREL_TH) or (drel_rise >= GO_DREL_RISE_TH)))
 
             city_launch_window = (CS.vEgo * CV.MS_TO_KPH) <= 15.0
-            intent_go_flag = (lead_present and (v_rel > 0.0)) or city_launch_window
+            intent_go_flag = lead_departing or city_launch_window
 
             # --- GO 즉시 바닥가속 프리킥(launch_floor 우회): 0.9s ---
             if not hasattr(self, "_go_active_t0"):
@@ -1412,9 +1482,13 @@ class Controls:
             if intent_go_flag and (not CS.brakePressed):
                 if (not eb_on) and (not self._go_prev_intent):
                     self._go_active_t0 = now_s
+                    # [ADD] 같은 타이밍에 SNG 부스트 창도 함께 오픈
+                    self._sng_boost_until = now_s + float(self.SNG_WINDOW_S)
             else:
                 # 의도가 사라지면 타이머 리셋
                 self._go_active_t0 = -1.0
+                # 의도 사라지면 SNG 부스트도 종료
+                self._sng_boost_until = -1.0
 
             self._go_prev_intent = bool(intent_go_flag)
 
@@ -2273,7 +2347,8 @@ class Controls:
         controlsState.forceAccelZero = bool(self.sm['dynamicFollowData'].forceAccelZero)
         controlsState.engineBrakeLevel = int(Params().get("EngineBrakeLevel", encoding="utf8"))
         # accel zero status (20251031)
-        controlsState.stallDemandOpenroad = bool(self.sm['dynamicFollowData'].stallDemandOpenroad)
+        controlsState.stallDemandOpenroad = bool(self.stallDemandOpenroad)
+        # accel zero with comma pedal 0 still 2 seconds
         controlsState.stallMoveDemandOpenroad = bool(self.stallMoveDemandOpenroad)
 
         controlsState.totalCameraOffset = totalCameraOffset
