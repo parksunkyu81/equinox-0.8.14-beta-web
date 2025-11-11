@@ -1557,14 +1557,14 @@ class Controls:
                 self.comma_pedal = 0.0
 
             # --- Tripwire: moving stall watchdog ---
-            self._tripwire_stall_when_moving(
+            """self._tripwire_stall_when_moving(
                 now_s=sec_since_boot(),
                 v_ego=CS.vEgo,
                 accel_des=float(actuators.accel),
                 pedal_cmd=float(self.comma_pedal_target),   # ← 정규화된 의지(0.0~1.25) 직접 사용
                 brake=bool(CS.brakePressed),
                 lead_present=self._lead_present_from_model(),  # ModelV2 사용 (레이터 없음)
-            )
+            )"""
 
             # ======================================================================================= #
 
