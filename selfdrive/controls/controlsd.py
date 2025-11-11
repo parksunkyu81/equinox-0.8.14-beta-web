@@ -1766,7 +1766,7 @@ class Controls:
             # 속도별 엄격도
             DV_MAX_LOW = float(getattr(self, "_TW_DV_MAX_LOW", 0.01))
             SPAN_MAX_LOW = float(getattr(self, "_TW_SPAN_MAX_LOW", 0.05))
-            RATIO_MIN_LOW = float(getattr(self, "_TW_RATIO_MIN_LOW", 0.40))
+            RATIO_MIN_LOW = float(getattr(self, "_TW_RATIO_MIN_LOW", 0.80))
 
             DV_MAX_NORM = float(getattr(self, "_TW_DV_MAX_NORM", 0.03))
             SPAN_MAX_NORM = float(getattr(self, "_TW_SPAN_MAX_NORM", 0.10))
