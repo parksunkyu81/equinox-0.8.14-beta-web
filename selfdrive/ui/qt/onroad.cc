@@ -864,7 +864,7 @@ void NvgWindow::drawBottomIcons(QPainter &p) {
     } else if (stallDemandOpenroad) {
       ebText = "PEDAL: OFF";
     } else if (stallMoveDemandOpenroad) {
-      ebText = "PEDAL: 2S";
+      ebText = "PEDAL: MOVE";
     } else {
       ebText = "EB: OFF";
     }
