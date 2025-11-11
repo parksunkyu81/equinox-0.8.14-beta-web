@@ -25,7 +25,7 @@ TURN_CRAWL_SPEED_MAX = 4.5   # m/s (~16.2 km/h)
 TURN_CRAWL_AX_MIN    = 0.25  # m/s^2 (아주 보수적 크롤 가속 하한)
 
 # === 임시 스위치: 파라미터(Agility/Jerk/Glide) 무시하고 MPC 기반으로 추정 === (2025-10-30)
-USE_MPC_TUNING = False
+USE_MPC_TUNING = True
 
 """
 음수 값은 감속(브레이크·엔진브레이크).
@@ -380,6 +380,77 @@ class Planner:
 
     # --- [ADD] MPC 해/주행상태 기반으로 Agility/Glide/Jerk을 추정 ---
 
+  def _derive_tuning_from_mpc(self, v_ego: float, v_cruise: float, has_lead: bool, lead):
+    """
+    - jerk_limit: MPC j_solution의 RMS로 동적 산출 (2.0~4.5)
+    - agility_bump: (v_cruise - v_ego)+ 및 리드 접근성(vRel>0)로 0.02~0.12
+    - glide_aggr:   무리한 가속 억제. 리드 없음 & 속도초과/근접이면 ↑(최대 0.70), 추격이면 ↓(최소 0.40)
+    """
+    # jerk 기반
+    try:
+      j = np.asarray(getattr(self.mpc, "j_solution", []), dtype=float)
+      if j.size > 0:
+        j_rms = float(np.sqrt(np.mean(np.square(j))))
+      else:
+        j_rms = 0.0
+    except Exception:
+      j_rms = 0.0
+    # 활동도 높으면 상향, 정체적이면 보수
+    jerk_lim = 2.0 + 0.9 * min(2.5, j_rms)  # 2.0 ~ 4.25 근사
+    jerk_lim = max(2.0, min(4.5, jerk_lim))
+
+    # 추종/가속 요구량
+    try:
+      speed_err = float(v_cruise - v_ego)
+    except Exception:
+      speed_err = 0.0
+    pos_err = max(0.0, speed_err)
+
+    v_rel = 0.0
+    d_rel = 50.0
+    if has_lead and lead is not None:
+      try:
+        v_rel = float(lead.vRel)
+        d_rel = float(lead.dRel)
+      except Exception:
+        pass
+
+    # agility: 저속/추격일수록 가산. 상한 0.12
+    v_kph = v_ego * CV.MS_TO_KPH
+    base_ag = 0.02 + 0.06 * (1.0 if v_kph < 20.0 else 0.6 if v_kph < 50.0 else 0.3)
+    chase_bonus = 0.04 * min(1.0, max(0.0, pos_err) / 2.5)  # 0~0.04
+    if has_lead and (v_rel > 0.1) and (d_rel > 6.0):
+      chase_bonus += 0.02
+    agility = max(0.02, min(0.12, base_ag + chase_bonus))
+
+    # glide: 무리한 가속 억제. 리드 없고 정속/초과면 ↑, 추격이면 ↓
+    if not has_lead:
+      if speed_err <= 0.2:
+        glide = 0.65  # 정속/초과 → 코스팅 성향↑
+      else:
+        # 추격 요구가 있으면 완화
+        glide = 0.50 - 0.08 * min(1.0, speed_err / 3.0)  # 최대 ~0.42
+    else:
+      # 리드 있을 때는 너무 높지 않게
+      glide = 0.48 if (v_rel > 0.1 and d_rel > 6.0) else 0.52
+    glide = max(0.40, min(0.70, glide))
+
+    self.jerk_limit = jerk_lim
+    self.agility_bump = agility
+    self.glide_aggr = glide
+
+    # MPC에 즉시 반영(지원 시)
+    if hasattr(self.mpc, "set_jerk_limit"):
+      try:
+        self.mpc.set_jerk_limit(self.jerk_limit)
+      except Exception:
+        pass
+    elif hasattr(self.mpc, "jerk_limit"):
+      try:
+        self.mpc.jerk_limit = self.jerk_limit
+      except Exception:
+        pass
+
 
   def _apply_glide_agility_to_limits(self, v_ego: float, v_cruise: float, has_lead: bool, a_limits: list) -> list:
     """
@@ -409,6 +480,18 @@ class Planner:
         a_max *= scale
 
     return [a_min, a_max]
+
+  def _apply_low_speed_accel_floor(self, has_lead: bool, v_ego: float, a_cruise_max: float) -> float:
+    """
+    v_ego < 2.0 m/s & 리드 있을 때 a_cruise_max를 최소 0.80 m/s^2로 보정.
+    (초기 붙임을 확보하여 출발 지연 체감 감소)
+    """
+    try:
+      if has_lead and (float(v_ego) < 2.0):
+        return max(float(a_cruise_max), 0.80)
+    except Exception:
+      pass
+    return a_cruise_max
 
   def update(self, sm):
     v_ego = sm['carState'].vEgo
