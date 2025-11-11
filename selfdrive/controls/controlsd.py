@@ -1831,6 +1831,8 @@ class Controls:
             import os, json as _json
             KST = timezone(timedelta(hours=9))
 
+            self.stallMoveDemandOpenroad = False
+
             def _wd_log(event: str, **fields):
                 try:
                     ts = datetime.now(KST)
