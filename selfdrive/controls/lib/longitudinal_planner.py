@@ -185,19 +185,12 @@ class Planner:
 
     # ----- [ADD] SNG(Stop&Go) 출발 부스트 상태/상수 -----
     self._sng_boost_until = 0.0
-    self.SNG_WINDOW_S        = 1.0    # 부스트 유지 시간(초)
-    self.SNG_AX_MIN          = 0.45   # 출발 가속 하한 (m/s^2)
-    self.SNG_JERK_MIN        = 4.0    # 출발 초기에 보장할 최소 저크 한계
-    # [PATCH] 임계 완화: 미세 출발/근접 정지에서도 창이 바로 열리도록
-    self.SNG_LEAD_VREL_MIN   = 0.05   # 0.20 -> 0.05 (m/s)
-    self.SNG_LEAD_A_MIN      = 0.20   # (유지) (m/s^2)
-    self.SNG_LEAD_DREL_MIN   = 1.0    # 2.5  -> 1.0 (m)
-    # [PATCH] dRel 상승(프레임 간 거리 증가)로도 출발 인지
-    self.SNG_LEAD_DREL_RISE_MIN = 0.20  # m (프레임 간 +20cm 이상 증가 시)
-    # dRel 상승 계산용 이전 프레임 보관
-    self._sng_prev_drel = None
-
-
+    self.SNG_WINDOW_S        = 1.0   # 부스트 유지 시간(초) ← 지연 50% 체감 목표
+    self.SNG_AX_MIN          = 0.45  # 출발 가속 하한 (m/s^2)
+    self.SNG_JERK_MIN        = 4.0   # 출발 초기에 보장할 최소 저크 한계
+    self.SNG_LEAD_VREL_MIN   = 0.20  # 리드 상대속도 시작 판단 (m/s)
+    self.SNG_LEAD_A_MIN      = 0.20  # 리드 가속 시작 판단 (m/s^2)
+    self.SNG_LEAD_DREL_MIN   = 2.5   # 너무 근접하면 부스트 금지 (m)
 
   # ==== [LEAD Fallback Helpers · Planner] =====================================
   def _safe_now_s(self):
@@ -406,27 +399,14 @@ class Planner:
       a_max += self.agility_bump * 0.2
 
     # Glide: 앞차 없고 목표속도 근접/초과면 상한 축소
-    # 현재 충분히 가속 중(또는 목표속도까지 여유 큼)인 경우엔 글라이드 축소를 아예 스킵 -> 가다 말기 방지
-    # 리드 없음에서도 저속(<=30 km/h) 최소 상한 0.15 보장
-    # 리드가 있을 때 상한 0.25 바닥 -> 살짝만 움직여도 계속 밀어줌
     if not has_lead:
       speed_err = v_cruise - v_ego  # m/s
-      # [NEW] '분명한 가속 의지'가 보이면 글라이드 축소를 건너뛴다
-      #  - 현재 출력이 충분히 +로 향하고 있거나(a_desired ≥ 0.25)
-      #  - 아직 목표속도까지 여유가 큼(speed_err > 0.5 m/s)
-      if not ((getattr(self, "a_desired", 0.0) >= 0.25) or (speed_err > 0.5)):
-        if speed_err <= 0.3:
-          scale = max(0.30, 1.0 - 0.5 * self.glide_aggr)  # 최대 50% 축소
-          # 저속(≤15km/h)에서는 축소 폭을 추가로 제한해 멍때림 체감 감소
-          if v_kph <= 15.0:
-            scale = max(scale, 0.55)
-          a_max *= scale
-      # [NEW] 글라이드 적용 후에도 저속에서 최소 양(+) 상한 확보
-      if v_kph <= 30.0:
-        a_max = max(a_max, 0.15)
-    else:
-      # [NEW] 리드가 있으면 글라이드 축소는 적용하지 않되, 상한 바닥을 조금 더 보수적으로 확보
-      a_max = max(a_max, 0.25)
+      if speed_err <= 0.3:
+        scale = max(0.30, 1.0 - 0.5 * self.glide_aggr)  # 최대 50% 축소
+        # 저속(≤15km/h)에서는 축소 폭을 추가로 제한해 멍때림 체감 감소
+        if v_kph <= 15.0:
+          scale = max(scale, 0.55)
+        a_max *= scale
 
     return [a_min, a_max]
 
@@ -467,43 +447,23 @@ class Planner:
     d_rel_cur = 999.0 if (d_rel is None) else float(d_rel)  # m
     a_lead = 0.0  # m/s^2  (기본값 보장)
 
-    drel_rise = None
-
-    # drel_rise 미초기화 에러도 사라지고, 리드가 살짝만 움직여도 빠르게 출발 트리거가 걸립니다. (2025-11-11)
-    # ego 정지 + 리드 있음에서만 노이즈 억제하며 계산(권장), 아주 느리게 굴-굴(0.1~0.3 m/s) 기어가는 경우 dRel 메모리 유지
-    if has_lead and (bool(sm['carState'].standstill) or v_ego <= 0.3):
-      # v_rel 변화율로 a_lead 근사 (가용시)
+    if has_lead and bool(sm['carState'].standstill):
+      # 리드 가속이 직접 측정되지 않는 브랜치가 있으므로 v_rel 변화율로 근사
       prev_vrel = getattr(self, "_sng_prev_vrel", None)
       if prev_vrel is not None:
+        # DT_MDL이 import 되어 있어야 합니다: from common.realtime import DT_MDL
         try:
           a_lead = (v_rel_cur - float(prev_vrel)) / DT_MDL
         except Exception:
           a_lead = 0.0
-      self._sng_prev_vrel = v_rel_cur
-      # 현재 d_rel 확보 (없으면 계산 스킵)
-      d_rel_cur = 999.0 if (d_rel is None) else float(d_rel)
+      self._sng_prev_vrel = v_rel_cur  # 다음 프레임 대비 업데이트
 
-      if self._sng_prev_drel is not None and d_rel_cur != 999.0:
-        drel_rise = d_rel_cur - float(self._sng_prev_drel)  # Δd (m)
-        # [보강] 스파이크 가드: 비현실적 점프는 무시 (센서/연계 필터 보호)
-        if abs(drel_rise) > 3.0:  # 한 프레임에 3m 이상 점프는 오탐 취급
-          drel_rise = None
-      # 다음 프레임 대비 저장
-      if d_rel_cur != 999.0:
-        self._sng_prev_drel = d_rel_cur
-    else:
-      # 정지 아니거나 리드 없으면 프레임 메모리 리셋(선택)
-      self._sng_prev_drel = None
-
-    # 트리거 판정에 활용, 범퍼 - 투 -범퍼에서도 리드가 살짝 움직이면 바로 부스트 창이 열림.
-    drel_rise_ok = (drel_rise is not None) and (drel_rise > self.SNG_LEAD_DREL_RISE_MIN)
-    near_ok = (d_rel_cur > self.SNG_LEAD_DREL_MIN) or (v_rel_cur > 0.15) or drel_rise_ok
-    if ((v_rel_cur > self.SNG_LEAD_VREL_MIN) or
-        (a_lead > self.SNG_LEAD_A_MIN) or
-        drel_rise_ok) and near_ok:
+    # 창 시작 조건: 리드가 멀어지기 시작하거나(속도↑) 리드 가속 근사가 임계 초과, 그리고 너무 가깝지 않을 때
+    if ((v_rel_cur > self.SNG_LEAD_VREL_MIN) or (a_lead > self.SNG_LEAD_A_MIN)) and (
+            d_rel_cur > self.SNG_LEAD_DREL_MIN):
+      # time.monotonic() 사용 시 파일 상단에 import time 필요
       import time
       self._sng_boost_until = time.monotonic() + self.SNG_WINDOW_S
-
 
     # 가/감속 한계
     accel_limits = calc_cruise_accel_limits(v_ego, has_lead)
@@ -532,14 +492,7 @@ class Planner:
       elif hasattr(self.mpc, "jerk_limit"):
         try: self.mpc.jerk_limit = max(getattr(self.mpc, "jerk_limit", self.jerk_limit), self.SNG_JERK_MIN)
         except Exception: pass
-    else:
-      # [보강] 창 종료 시 원래 저크 한계로 복원
-      if hasattr(self.mpc, "set_jerk_limit"):
-        try: self.mpc.set_jerk_limit(self.jerk_limit)
-        except Exception: pass
-      elif hasattr(self.mpc, "jerk_limit"):
-        try: self.mpc.jerk_limit = self.jerk_limit
-        except Exception: pass
+
 
     # 추가 제약
     if force_slow_decel:

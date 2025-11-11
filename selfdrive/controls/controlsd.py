@@ -2,7 +2,6 @@
 import os
 import math
 import numpy as np
-import time
 from numbers import Number
 from math import sqrt
 
@@ -86,21 +85,6 @@ CSID_MAP = {"0": EventName.roadCameraError, "1": EventName.wideRoadCameraError, 
 # 언덕 에서 가속 상승 비율 (20%)
 EBUpAutoBoostGain = 1.20
 EBUpAutoPosCap = 1.20
-
-# ----------------------------------------------------------------------
-# Lead-depart(앞차 출발) 즉시 인지 보강 & EB 격리 단축
-#  - v_rel>0 뿐 아니라 dRel 상승(프레임 간 +0.20m)도 출발로 간주
-#  - EB 격리(Quarantine) 기본 1.8s -> 0.6s 로 단축
-#  - EB ON 중이어도 GO 윈도 타이머는 선행 스타트(적용은 기존 게이트에 따름)
-# ----------------------------------------------------------------------
-GO_DREL_RISE_TH   = 0.20   # m, 프레임 간 거리 증가 임계
-GO_VREL_TH        = 0.00   # m/s, 0을 살짝 넘으면 출발로 인정
-
-# ----------------------------------------------------------------------
-# EB 격리 시간(Quarantine) 전역 상수
-# ----------------------------------------------------------------------
-EB_QUARANTINE_S = 0.6  # (기존 1.8s → 0.6s로 단축)
-
 
 class Controls:
 
@@ -1355,6 +1339,7 @@ class Controls:
                 # (6~8 이상이면 현실적으로 잦은 플랩. 튜닝 여지: 6~10)
                 EB_FLAP_EDGE_N = 8
                 if len(self._eb_edge_times) >= EB_FLAP_EDGE_N:
+                    EB_QUARANTINE_S = 1.8
                     self._eb_quarantine_until = now_s + EB_QUARANTINE_S
 
 
