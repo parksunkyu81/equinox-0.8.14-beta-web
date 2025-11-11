@@ -185,9 +185,12 @@ class Planner:
 
     # ----- [ADD] SNG(Stop&Go) 출발 부스트 상태/상수 -----
     self._sng_boost_until = 0.0
-    self.SNG_WINDOW_S        = 1.0    # 부스트 유지 시간(초)
-    self.SNG_AX_MIN          = 0.45   # 출발 가속 하한 (m/s^2)
-    self.SNG_JERK_MIN        = 4.0    # 출발 초기에 보장할 최소 저크 한계
+    self.SNG_WINDOW_S        = 2.0    # 부스트 유지 시간(초) [1.0s → 2.0s]
+    self.SNG_AX_MIN          = 0.54   # 출발 가속 하한 (m/s^2) [0.45 → 0.54, +20%]
+    self.SNG_JERK_MIN        = 4.8    # 출발 초기에 보장할 최소 저크 한계 [4.0 → 4.8, +20%]
+    # 부스트 이득 및 안전 캡
+    self.SNG_BOOST_GAIN      = 1.20   # 부스트 동안 a_max 20% 상향
+    self.SNG_AX_CAP          = 2.20   # 안전 상한 (m/s^2), 차량/타이어/노면 보호
     # [PATCH] 임계 완화: 미세 출발/근접 정지에서도 창이 바로 열리도록
     self.SNG_LEAD_VREL_MIN   = 0.05   # 0.20 -> 0.05 (m/s)
     self.SNG_LEAD_A_MIN      = 0.20   # (유지) (m/s^2)
@@ -522,8 +525,11 @@ class Planner:
     # === SNG 부스트: 부스트 윈도 동안 a_max/jerk 최소 보장 ===
     now = pytime.monotonic()
     if now < self._sng_boost_until:
-      # 종가속 상한을 최소 보장 (너무 작게 잘리는 것을 방지)
-      accel_limits_turns[1] = max(accel_limits_turns[1], self.SNG_AX_MIN)
+      # 종가속 상한을 최소 보장 + 20% 부스트 적용 (2025-11-11)
+      # 앞차 출발 감지 후 2초 동안 가속 상한이 자동으로 20% 상승 보장, 저크도 20% 상향돼서 "툭 끊김 없이" 더 힘있게 붙는다.
+      boosted_a_max = max(accel_limits_turns[1] * self.SNG_BOOST_GAIN, self.SNG_AX_MIN)
+      # 안전 캡 적용
+      accel_limits_turns[1] = min(boosted_a_max, self.SNG_AX_CAP)
 
       # 저크 한계를 일시 상향 (지원 시)
       if hasattr(self.mpc, "set_jerk_limit"):
