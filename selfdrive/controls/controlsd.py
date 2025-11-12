@@ -86,6 +86,9 @@ CSID_MAP = {"0": EventName.roadCameraError, "1": EventName.wideRoadCameraError, 
 EBUpAutoBoostGain = 1.20
 EBUpAutoPosCap = 1.20
 
+# === 임시 스위치: 차량이 임시 멍때리는 현상이 발생할때 가속 복귀 기능  === (2025-11-12)
+tripwireStallWhenMoving = False
+
 class Controls:
 
     def kph_to_clu(self, kph):
@@ -1587,14 +1590,15 @@ class Controls:
                 self.comma_pedal = 0.0
 
             # --- Tripwire: moving stall watchdog ---
-            self._tripwire_stall_when_moving(
-                now_s=sec_since_boot(),
-                v_ego=CS.vEgo,
-                accel_des=float(actuators.accel),
-                pedal_cmd=float(self.comma_pedal_target),   # ← 정규화된 의지(0.0~1.25) 직접 사용
-                brake=bool(CS.brakePressed),
-                lead_present=self._lead_present_from_model(),  # ModelV2 사용 (레이터 없음)
-            )
+            if tripwireStallWhenMoving:
+                self._tripwire_stall_when_moving(
+                    now_s=sec_since_boot(),
+                    v_ego=CS.vEgo,
+                    accel_des=float(actuators.accel),
+                    pedal_cmd=float(self.comma_pedal_target),   # ← 정규화된 의지(0.0~1.25) 직접 사용
+                    brake=bool(CS.brakePressed),
+                    lead_present=self._lead_present_from_model(),  # ModelV2 사용 (레이터 없음)
+                )
 
             # ======================================================================================= #
 
