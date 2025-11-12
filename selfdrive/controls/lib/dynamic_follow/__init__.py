@@ -410,10 +410,16 @@ class DynamicFollow:
                 import os, json
                 from datetime import datetime, timezone, timedelta
                 KST = timezone(timedelta(hours=9))
-                d = "/data/openpilot/eb_logs"
-                os.makedirs(d, exist_ok=True)
+
+                base_dir = "/data/openpilot/eb_logs"
+                os.makedirs(base_dir, exist_ok=True)
+
+                now_kst = datetime.now(KST)
+                date_str = now_kst.strftime("%Y_%m_%d")  # 예: 2025_11_12
+                daily_file = os.path.join(base_dir, f"wd_debug_{date_str}.jsonl")
+
                 rec = {
-                    "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                    "ts": now_kst.strftime("%Y-%m-%d %H:%M:%S"),
                     "event": "WD_EVAL",
                     "fire": bool(fire),
                     "why_not": (why_not if why_not else []),
@@ -430,9 +436,12 @@ class DynamicFollow:
                     "very_low_speed": bool(very_low_speed),
                     "emerg_fire": bool(emerg_fire),
                 }
-                with open(os.path.join(d, "wd_debug.jsonl"), "a", encoding="utf-8") as f:
+
+                with open(daily_file, "a", encoding="utf-8") as f:
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
             except Exception:
+                # 워치독 로깅 자체는 절대 죽지 않도록
                 pass
 
             # --- 트리거 수행 ---
@@ -635,8 +644,8 @@ class DynamicFollow:
         self._update_car(CS)
         self._get_profiles()
 
-        # --- 워치독: 페달/가속 의지 vs 실제 속도 상승 감시 ---
-        self._wd_monitor_openroad()
+        # --- 워치독: 페달/가속 의지 vs 실제 속도 상승 감시 (2025-11-12) 테스트 확인 ---
+        # self._wd_monitor_openroad()
 
         # 운전자 성향 갱신
         self._update_driver_style(CS)
