@@ -87,7 +87,7 @@ EBUpAutoBoostGain = 1.20
 EBUpAutoPosCap = 1.20
 
 # === 임시 스위치: 차량이 임시 멍때리는 현상이 발생할때 가속 복귀 기능  === (2025-11-12)
-tripwireStallWhenMoving = False
+tripwireStallWhenMoving = True
 
 class Controls:
 
