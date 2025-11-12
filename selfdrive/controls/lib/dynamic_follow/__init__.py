@@ -645,7 +645,7 @@ class DynamicFollow:
         self._get_profiles()
 
         # --- 워치독: 페달/가속 의지 vs 실제 속도 상승 감시 (2025-11-12) 테스트 확인 ---
-        # self._wd_monitor_openroad()
+        self._wd_monitor_openroad()
 
         # 운전자 성향 갱신
         self._update_driver_style(CS)
