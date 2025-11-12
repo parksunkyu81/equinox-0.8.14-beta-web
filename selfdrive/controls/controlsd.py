@@ -1279,13 +1279,25 @@ class Controls:
 
             # --- helper margins for planner-zero detection & lead departure ---
             # a_pos_max: 방금 위에서 받아온 PID 가속 상한
+            #try:
+            #    a_pos_max = float(pid_accel_limits[1])
+            #except Exception:
+            #    a_pos_max = 1.6
+
+            # 최종 가속을 상한으로 정규화 → 0.0~1.25 범위
+            #self.comma_pedal_target = max(0.0, min(1.25, float(actuators.accel) / max(1e-3, a_pos_max)))
+
             try:
                 a_pos_max = float(pid_accel_limits[1])
             except Exception:
                 a_pos_max = 1.6
 
-            # 최종 가속을 상한으로 정규화 → 0.0~1.25 범위
-            self.comma_pedal_target = max(0.0, min(1.25, float(actuators.accel) / max(1e-3, a_pos_max)))
+            # UI 착시 방지: 프레임 pos_limit가 과소일 때는 넉넉한 기준으로 정규화
+            # 진짜로 상한이 낮아서 천천히 가고 있다. 정직하게 보여준다.(2025-11-12)
+            a_pos_ref = max(a_pos_max, 0.80)   # m/s^2 기준 하한
+            self.comma_pedal_target_raw = float(actuators.accel)   # 절대값(로그용)
+            self.comma_pedal_target = max(0.0, min(1.25, self.comma_pedal_target_raw / max(1e-3, a_pos_ref)))
+
 
             # jerk 여유: LoC에 노출된 값이 있으면 사용, 없으면 안전 기본값
             jerk_floor = getattr(self.LoC, "jerk_min", 1.0)

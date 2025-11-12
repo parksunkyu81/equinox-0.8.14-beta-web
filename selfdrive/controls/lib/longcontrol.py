@@ -231,6 +231,22 @@ class LongControl:
     has_lead = getattr(long_plan, "hasLead", False)
     v_kph = CS.vEgo * 3.6
 
+    # [GUARD] 언더슈트인데 accel_max가 프레임 상한 붕괴로 매우 작아진 경우,
+    #         최소한의 절대 상한을 보장해 '페달 100%인데 안 나감' 방지
+    # 저크/글라이드가 세게 눌러도 "언더슈트에서의 절대 상한"이 0.2~0.4 m/s2 밑으로는 잘 안 떨어지게 하여,
+    # 실가속이 체감될 만큼 나오도록 한다.
+    v_err = (v_target - CS.vEgo)
+    if (v_err > 0.2) and (not CS.brakePressed) and (not CS.gasPressed):
+      # 속도별 바닥 상한 (도심 가속 반응 보장)
+      floor = interp(v_kph, [0.0, 10.0, 30.0, 60.0, 100.0],
+                              [0.35, 0.40, 0.32, 0.24, 0.20])  # m/s^2
+      if accel_max < floor:
+        accel_max = floor
+
+
+
+
+
     accel_min, accel_max = self.apply_lead_go_boost_2s(
       CS, long_plan, accel_min, accel_max,
       boost_gain=1.20,  # +20%
@@ -322,7 +338,8 @@ class LongControl:
       v_err = self.v_pid - CS.vEgo
       near_setpoint = abs(v_err) < interp(v_kph, [0.0, 50.0], [0.30, 0.15])
       small_ff      = a_target <= 0.30
-      if near_setpoint and small_ff:
+      # 언더슈트가 큰 경우엔 글라이드 억제 (빠른 재가속 허용)
+      if near_setpoint and small_ff and (v_err < 0.25):
         glide_scale = 1.0 - 0.25 * clip(self.glide_aggr, 0.0, 1.0)  # 최대 25% 감쇄
         cand = min(output_accel, raw_accel * glide_scale)
         output_accel = self._accel_cmd_prev + np.clip(cand - self._accel_cmd_prev, -max_da, max_da)
