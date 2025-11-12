@@ -1301,6 +1301,29 @@ class Controls:
             self.comma_pedal_target_raw = float(actuators.accel)   # 절대값(로그용)
             self.comma_pedal_target = max(0.0, min(1.25, self.comma_pedal_target_raw / max(1e-3, a_pos_ref)))
 
+            # [DEBUG] 페달 100% 근처인데 체감 가속이 더딘 프레임 로깅 (2025-11-12)
+            try:
+                v_err = max(0.0, float(getattr(self.LoC, "v_pid", CS.vEgo)) - float(CS.vEgo))
+                if (self.comma_pedal_target >= 0.99) and (v_err >= 0.30):
+                    # 파일 로깅 (/data/openpilot/eb_logs/pedal100_but_slow_gain.log)
+                    import os, json
+                    from datetime import datetime  # KST는 파일 상단에서 선언됨
+                    log_dir = "/data/openpilot/eb_logs"
+                    os.makedirs(log_dir, exist_ok=True)
+                    rec = {
+                        "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
+                        "event": "PEDAL100_BUT_SLOW_GAIN",
+                        "accel": float(actuators.accel),
+                        "accel_max": float(a_pos_max),
+                        "state": str(self.LoC.long_control_state),
+                        "v_err": float(v_err),
+                        "v_kph": float(CS.vEgo * 3.6),
+                    }
+                    with open(os.path.join(log_dir, "pedal100_but_slow_gain.log"), "a", encoding="utf-8") as f:
+                        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            except Exception:
+                pass
+
 
             # jerk 여유: LoC에 노출된 값이 있으면 사용, 없으면 안전 기본값
             jerk_floor = getattr(self.LoC, "jerk_min", 1.0)

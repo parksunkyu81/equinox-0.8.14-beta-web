@@ -31,6 +31,10 @@ def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
 
   # 시작 판단 완화(약한 가속 의도 + 브레이크 미압 + 리드가 있거나 크루즈 스탠드스틸 아님)
   starting_soft_gate = (v_target > 0.3) or (v_target_future > max(CP.vEgoStarting * 0.5, 0.3))
+  # [GUARD] 무리드·저속이면 더 느슨하게(정지잔류 탈출), 정지잔류가 줄고, 출발 가속이 더 일찍 붙음 (2025-11-12)
+  if (not has_lead) and (v_ego < 4.0) and (not brake_pressed):
+    starting_soft_gate = starting_soft_gate or (v_target_future > 0.20)
+
   starting_condition = accelerating and starting_soft_gate and (not brake_pressed) and \
                        ((not cruise_standstill) or has_lead)
 
