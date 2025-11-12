@@ -1298,8 +1298,26 @@ class Controls:
             planner_zero = (near_zero_accel and accel_headroom and jerk_margin_ok)
 
             # 저속 브레이크 중 울컥 방지: 12 km/h 이하에서 브레이크 들어오면 +가속 금지
-            if CS.brakePressed and (CS.vEgo * CV.MS_TO_KPH <= 12.0):
+            #if CS.brakePressed and (CS.vEgo * CV.MS_TO_KPH <= 12.0):
+            #    actuators.accel = min(0.0, float(actuators.accel))
+
+            # 저속 브레이크 중 울컥 방지: 12 km/h 이하에서 브레이크 들어오면 +가속 금지 (2025-11-12)
+            # (버그수정) 브레이크 스위치 튕김으로 순간 accel=0 클립되는 현상을 막기 위해 디바운스(≥0.10s) 적용
+            try:
+                now_s = self._safe_now_s()
+                if not hasattr(self, "_brk_state_prev"):
+                    self._brk_state_prev = CS.brakePressed
+                    self._brk_state_t0 = now_s
+                # 상태 변하면 타임스탬프 갱신
+                if CS.brakePressed != self._brk_state_prev:
+                    self._brk_state_prev = CS.brakePressed
+                    self._brk_state_t0 = now_s
+                brk_true_dur = (now_s - self._brk_state_t0) if CS.brakePressed else 0.0
+            except Exception:
+                brk_true_dur = 0.0
+            if CS.brakePressed and (CS.vEgo * CV.MS_TO_KPH <= 12.0) and (brk_true_dur >= 0.10):
                 actuators.accel = min(0.0, float(actuators.accel))
+
 
             # ---------- STALL/PLANNER-ZERO RECOVERY (open-road) ----------
             # 조건: 브레이크 X, EB X, 플래너 가속 ~0, 도로 여건이 GO 쪽(리드 출발/언더/리드 v_rel>0)
@@ -1985,7 +2003,7 @@ class Controls:
             # 발화 불가 사유 로그(게이트는 위에서 기록했으므로, 여기선 조건 미충족 사유만)
             if poor_gain and (not demand_ok):
                 _wd_log("STALL_GATE_BLOCK",
-                        gate="demand_not_ok",
+                        gate="demand_not_ok",  # 차가 안 빨라지긴 했지만, 운전자/시스템의 가속 의지가 기준에 못 미쳐서
                         mode=mode,
                         pedal_ratio=round(pedal_ratio, 2),
                         ratio_min=RATIO_MIN_LOW if mode == "LOW" else RATIO_MIN_NORM,
@@ -1993,7 +2011,7 @@ class Controls:
 
             elif (not poor_gain) and (pedal_ratio >= ratio_min):
                 _wd_log("STALL_GATE_BLOCK",
-                        gate="gain_ok_not_met",
+                        gate="gain_ok_not_met",  # 의지도 있고, 실제로도 속도가 늘었으니 STALL 라치 조건이 안 됨
                         mode=mode,
                         dv_mps=round(dv, 3),
                         v_span=round(v_span, 3),

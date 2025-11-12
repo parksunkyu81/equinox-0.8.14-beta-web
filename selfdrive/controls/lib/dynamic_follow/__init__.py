@@ -1829,15 +1829,21 @@ class DynamicFollow:
                     (vlead_rise >= go_vlead_rise_th) or (a_lead >= go_alead_th) or (v_lead >= go_vlead_abs_th)
             )
 
-            go_frames_need = max(1, int(lin(v_kph, v_pts, (0.20, 0.22, 0.24, 0.25)) * loop_hz))
+            # ★ 즉시 해제 모드: 프레임 카운트 없이 바로 해제 (2025-11-12)
             if (now >= getattr(self, "_eb_min_release_t", 0.0)) and go_cond_now and (not gap_sustain_ok):
-                self._go_open_frames = min(go_frames_need, self._go_open_frames + 1)
-            else:
-                self._go_open_frames = 0
-
-            if self._go_open_frames >= go_frames_need:
-                # ★ 재래치 깜빡임 방지: 해제 후 쿨다운 확대
                 do_release("lead_go_now", int(0.50 * loop_hz))
+            # 프레임 카운터는 항상 리셋
+            self._go_open_frames = 0
+
+            #go_frames_need = max(1, int(lin(v_kph, v_pts, (0.20, 0.22, 0.24, 0.25)) * loop_hz))
+            #if (now >= getattr(self, "_eb_min_release_t", 0.0)) and go_cond_now and (not gap_sustain_ok):
+            #    self._go_open_frames = min(go_frames_need, self._go_open_frames + 1)
+            #else:
+            #    self._go_open_frames = 0
+
+            #if self._go_open_frames >= go_frames_need:
+                # ★ 재래치 깜빡임 방지: 해제 후 쿨다운 확대
+            #    do_release("lead_go_now", int(0.50 * loop_hz))
 
             # ★ 플래너 미세 가속도 의지로 인식되도록 임계 완화(저속 가중)
             # [TUNE] 플래너 약한 의지도 해제 신호로 인정(저속 가중)
@@ -1891,20 +1897,24 @@ class DynamicFollow:
                 )
 
                 # 누적 카운터 준비
-                if not hasattr(self, "_fz_driver_override_frames"):
-                    self._fz_driver_override_frames = 0
+                #if not hasattr(self, "_fz_driver_override_frames"):
+                #    self._fz_driver_override_frames = 0
 
-                if accel_intent_override or ghost_lead_clear:
-                    self._fz_driver_override_frames += 1
-                else:
-                    self._fz_driver_override_frames = 0
+                #if accel_intent_override or ghost_lead_clear:
+                #    self._fz_driver_override_frames += 1
+                #else:
+                #    self._fz_driver_override_frames = 0
 
                 # 약 0.1초 정도(필요하면 조정 가능) 연속으로 "해제해!"라는 의지가 있으면 해제
-                need_override_frames = max(1, int(0.10 * loop_hz))
+                #need_override_frames = max(1, int(0.10 * loop_hz))
 
-                if (self._fz_latch_frames > 0) and (self._fz_driver_override_frames >= need_override_frames):
+                #if (self._fz_latch_frames > 0) and (self._fz_driver_override_frames >= need_override_frames):
+                #    do_release("driver_override_unlock", int(0.18 * loop_hz))
+                #    self._fz_driver_override_frames = 0  # 해제 후 카운터 리셋
+
+                # ★ 즉시 해제 모드: 누적 프레임 없이 바로 해제 (2025-11-12)
+                if (self._fz_latch_frames > 0) and (accel_intent_override or ghost_lead_clear):
                     do_release("driver_override_unlock", int(0.18 * loop_hz))
-                    self._fz_driver_override_frames = 0  # 해제 후 카운터 리셋
 
             # =====================================================================
             # === 방어 로직 끝 =====================================================
