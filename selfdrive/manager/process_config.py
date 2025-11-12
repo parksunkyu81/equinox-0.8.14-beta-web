@@ -49,7 +49,7 @@ procs = [
   PythonProcess("rawgpsd", "selfdrive.sensord.rawgps.rawgpsd", enabled=os.path.isfile("/persist/comma/use-quectel-rawgps")),
 
   # ----- Flask 웹 서버 (controlweb) 통합 -----
-  PythonProcess(
+  """PythonProcess(
     name="controlweb",  # manager에서 사용할 프로세스 이름
     module="selfdrive.webui.openpilot_control_web",  # Python 모듈 경로
     enabled=True,  # 항상 실행
@@ -57,7 +57,7 @@ procs = [
     driverview=False,  # 드라이버뷰 관련 여부
     unkillable=False,  # 강제 종료 불가 여부
     sigkill=False  # SIGKILL 사용 여부
-  ),
+  ),"""
 ]
 
 managed_processes = {p.name: p for p in procs}
