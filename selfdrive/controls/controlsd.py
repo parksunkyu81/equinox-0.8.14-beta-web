@@ -1282,48 +1282,13 @@ class Controls:
 
             # --- helper margins for planner-zero detection & lead departure ---
             # a_pos_max: 방금 위에서 받아온 PID 가속 상한
-            #try:
-            #    a_pos_max = float(pid_accel_limits[1])
-            #except Exception:
-            #    a_pos_max = 1.6
-
-            # 최종 가속을 상한으로 정규화 → 0.0~1.25 범위
-            #self.comma_pedal_target = max(0.0, min(1.25, float(actuators.accel) / max(1e-3, a_pos_max)))
-
             try:
                 a_pos_max = float(pid_accel_limits[1])
             except Exception:
                 a_pos_max = 1.6
 
-            # UI 착시 방지: 프레임 pos_limit가 과소일 때는 넉넉한 기준으로 정규화
-            # 진짜로 상한이 낮아서 천천히 가고 있다. 정직하게 보여준다.(2025-11-12)
-            a_pos_ref = max(a_pos_max, 0.80)   # m/s^2 기준 하한
-            self.comma_pedal_target_raw = float(actuators.accel)   # 절대값(로그용)
-            self.comma_pedal_target = max(0.0, min(1.25, self.comma_pedal_target_raw / max(1e-3, a_pos_ref)))
-
-            # [DEBUG] 페달 100% 근처인데 체감 가속이 더딘 프레임 로깅 (2025-11-12)
-            try:
-                v_err = max(0.0, float(getattr(self.LoC, "v_pid", CS.vEgo)) - float(CS.vEgo))
-                if (self.comma_pedal_target >= 0.99) and (v_err >= 0.30):
-                    # 파일 로깅 (/data/openpilot/eb_logs/pedal100_but_slow_gain.log)
-                    import os, json
-                    from datetime import datetime  # KST는 파일 상단에서 선언됨
-                    log_dir = "/data/openpilot/eb_logs"
-                    os.makedirs(log_dir, exist_ok=True)
-                    rec = {
-                        "ts": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-                        "event": "PEDAL100_BUT_SLOW_GAIN",
-                        "accel": float(actuators.accel),
-                        "accel_max": float(a_pos_max),
-                        "state": str(self.LoC.long_control_state),
-                        "v_err": float(v_err),
-                        "v_kph": float(CS.vEgo * 3.6),
-                    }
-                    with open(os.path.join(log_dir, "pedal100_but_slow_gain.log"), "a", encoding="utf-8") as f:
-                        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            except Exception:
-                pass
-
+            # 최종 가속을 상한으로 정규화 → 0.0~1.25 범위
+            self.comma_pedal_target = max(0.0, min(1.25, float(actuators.accel) / max(1e-3, a_pos_max)))
 
             # jerk 여유: LoC에 노출된 값이 있으면 사용, 없으면 안전 기본값
             jerk_floor = getattr(self.LoC, "jerk_min", 1.0)
@@ -1336,26 +1301,8 @@ class Controls:
             planner_zero = (near_zero_accel and accel_headroom and jerk_margin_ok)
 
             # 저속 브레이크 중 울컥 방지: 12 km/h 이하에서 브레이크 들어오면 +가속 금지
-            #if CS.brakePressed and (CS.vEgo * CV.MS_TO_KPH <= 12.0):
-            #    actuators.accel = min(0.0, float(actuators.accel))
-
-            # 저속 브레이크 중 울컥 방지: 12 km/h 이하에서 브레이크 들어오면 +가속 금지 (2025-11-12)
-            # (버그수정) 브레이크 스위치 튕김으로 순간 accel=0 클립되는 현상을 막기 위해 디바운스(≥0.10s) 적용
-            try:
-                now_s = self._safe_now_s()
-                if not hasattr(self, "_brk_state_prev"):
-                    self._brk_state_prev = CS.brakePressed
-                    self._brk_state_t0 = now_s
-                # 상태 변하면 타임스탬프 갱신
-                if CS.brakePressed != self._brk_state_prev:
-                    self._brk_state_prev = CS.brakePressed
-                    self._brk_state_t0 = now_s
-                brk_true_dur = (now_s - self._brk_state_t0) if CS.brakePressed else 0.0
-            except Exception:
-                brk_true_dur = 0.0
-            if CS.brakePressed and (CS.vEgo * CV.MS_TO_KPH <= 12.0) and (brk_true_dur >= 0.10):
+            if CS.brakePressed and (CS.vEgo * CV.MS_TO_KPH <= 12.0):
                 actuators.accel = min(0.0, float(actuators.accel))
-
 
             # ---------- STALL/PLANNER-ZERO RECOVERY (open-road) ----------
             # 조건: 브레이크 X, EB X, 플래너 가속 ~0, 도로 여건이 GO 쪽(리드 출발/언더/리드 v_rel>0)

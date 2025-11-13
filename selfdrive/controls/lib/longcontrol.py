@@ -31,10 +31,6 @@ def long_control_state_trans(CP, active, long_control_state, v_ego, v_target,
 
   # 시작 판단 완화(약한 가속 의도 + 브레이크 미압 + 리드가 있거나 크루즈 스탠드스틸 아님)
   starting_soft_gate = (v_target > 0.3) or (v_target_future > max(CP.vEgoStarting * 0.5, 0.3))
-  # [GUARD] 무리드·저속이면 더 느슨하게(정지잔류 탈출), 정지잔류가 줄고, 출발 가속이 더 일찍 붙음 (2025-11-12)
-  if (not has_lead) and (v_ego < 4.0) and (not brake_pressed):
-    starting_soft_gate = starting_soft_gate or (v_target_future > 0.20)
-
   starting_condition = accelerating and starting_soft_gate and (not brake_pressed) and \
                        ((not cruise_standstill) or has_lead)
 
@@ -234,22 +230,6 @@ class LongControl:
     accel_min, accel_max = accel_limits
     has_lead = getattr(long_plan, "hasLead", False)
     v_kph = CS.vEgo * 3.6
-
-    # [GUARD] 언더슈트인데 accel_max가 프레임 상한 붕괴로 매우 작아진 경우,
-    #         최소한의 절대 상한을 보장해 '페달 100%인데 안 나감' 방지
-    # 저크/글라이드가 세게 눌러도 "언더슈트에서의 절대 상한"이 0.2~0.4 m/s2 밑으로는 잘 안 떨어지게 하여,
-    # 실가속이 체감될 만큼 나오도록 한다.
-    v_err = (v_target - CS.vEgo)
-    if (v_err > 0.2) and (not CS.brakePressed) and (not CS.gasPressed):
-      # 속도별 바닥 상한 (도심 가속 반응 보장)
-      floor = interp(v_kph, [0.0, 10.0, 30.0, 60.0, 100.0],
-                              [0.35, 0.40, 0.32, 0.24, 0.20])  # m/s^2
-      if accel_max < floor:
-        accel_max = floor
-
-
-
-
 
     accel_min, accel_max = self.apply_lead_go_boost_2s(
       CS, long_plan, accel_min, accel_max,
